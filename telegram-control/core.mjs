@@ -9,7 +9,7 @@ import {intakeView,controlView,queueView,accountView} from "./intake.mjs";
 import {recordReceipt} from "./receipt.mjs";
 import {requestedSettingsIn,acknowledgeSettingsIn} from "./settings-sync.mjs";
 import {defaultCatalogue,writeModels,readModels} from "./model-settings.mjs";
-import {verifiedCatalogue} from "./model-prices.mjs";
+import {refreshCatalogue,verifiedCatalogue} from "./model-prices.mjs";
 import {runProbe} from "./probe.mjs";
 import {requestStage} from "./stage-intent.mjs";
 import {notifyReceipt} from "./notifications.mjs";
@@ -130,7 +130,7 @@ export class CoreHandler {
    const {current:claudy,movement}=await this.claudyTelemetry(key,now);
    return Response.json({...budget,providers:{claudy:{...claudy,movement,credentialRole:"chat",balanceScope:"account",paidChatEnabled:Boolean(key)&&(await readAgentSettings(this.storage)).provider==="claudy",settlement:"monthly_counter_delta_single_flight"}}});
   }
-  if(request.method==="GET"&&url.pathname=="/core/models")return Response.json(await readModels(this.storage));
+  if(request.method==="GET"&&url.pathname=="/core/models"){await refreshCatalogue(this.storage,this.env,defaultCatalogue().map(m=>m.id));return Response.json(await readModels(this.storage));}
   if(request.method==="GET"&&url.pathname==="/core/jobs"){
    const [jobs,readiness,budget,ops,settings]=await Promise.all([jobsView(this.storage),productionReadiness(),
     readBudget(this.storage,now),opsState(this.storage),this.state()]);
@@ -147,7 +147,7 @@ export class CoreHandler {
   if(request.method!=="POST")return new Response("Not found",{status:404});
   const d=await request.json();
   if(url.pathname==="/core/developer/action"){const result=await developerAction(this.storage,d,now);return Response.json(result,{status:result.status??200});}
-  if(url.pathname=="/core/models/settings"){
+  if(url.pathname=="/core/models/settings"){await refreshCatalogue(this.storage,this.env,defaultCatalogue().map(m=>m.id),now);
    // The owner changes the requested model policy; existing orders keep their own pin.
    const r=await writeModels(this.storage,d,now);
    return Response.json(r.body,{status:r.status});
