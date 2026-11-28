@@ -1,9 +1,10 @@
 // Versioned editorial executor synchronization. Opus limits are separate.
-import {POLICY_KEY,ACK_KEY,HISTORY_PREFIX,ROLES,policyHash,initialPolicy,validateReasoning} from "./model-settings.mjs";
+import {POLICY_KEY,ACK_KEY,HISTORY_PREFIX,ROLES,entryHashOK,initialPolicy,validateReasoning} from "./model-settings.mjs";
 export const SETTINGS_SCHEMA="zen-core/settings-v1";
 export const SYNC_KINDS=Object.freeze(["models"]);
 export const isHash=v=>typeof v==="string"&&/^[0-9a-f]{64}$/.test(v);
-const wire=({revision,hash,value,reasoning})=>({models:{revision,hash,value},reasoning});
+// providers appears only when a role is routed to Claudy (see normalizeProviders).
+const wire=({revision,hash,value,reasoning,providers})=>({models:{revision,hash,value},reasoning,...(providers?{providers}:{})});
 const valid=s=>Number.isSafeInteger(s?.revision)&&s.revision>=0&&isHash(s.hash);
 export function validateSettingsReport(report){
  if(!report||typeof report!=="object"||Array.isArray(report)||Object.keys(report).length!==1||!valid(report.models))return {ok:false,error:"invalid_settings_report"};
@@ -12,8 +13,8 @@ export function validateSettingsReport(report){
 async function resolveIn(tx,spec){
  if(!valid(spec))return null;
  const entry=spec.revision===0?await initialPolicy():await tx.get(HISTORY_PREFIX+String(spec.revision).padStart(12,"0"));
- if(!entry||entry.revision!==spec.revision||entry.hash!==spec.hash||!entry.models||Object.keys(entry.models).length!==ROLES.length||ROLES.some(r=>typeof entry.models[r.id]!=="string")||!entry.reasoning||await policyHash(entry.models,entry.reasoning)!==spec.hash)return null;
- return {revision:spec.revision,hash:spec.hash,value:Object.fromEntries(ROLES.map(r=>[r.id,entry.models[r.id]])),reasoning:{...entry.reasoning}};
+ if(!entry||entry.revision!==spec.revision||entry.hash!==spec.hash||!entry.models||Object.keys(entry.models).length!==ROLES.length||ROLES.some(r=>typeof entry.models[r.id]!=="string")||!entry.reasoning||!await entryHashOK(entry))return null;
+ return {revision:spec.revision,hash:spec.hash,value:Object.fromEntries(ROLES.map(r=>[r.id,entry.models[r.id]])),reasoning:{...entry.reasoning},...(entry.providers?{providers:{...entry.providers}}:{})};
 }
 export async function effectiveSettingsIn(tx){
  const ack=await tx.get(ACK_KEY),resolved=await resolveIn(tx,ack||await initialPolicy());
@@ -26,7 +27,7 @@ export async function requestedSettingsIn(tx){
  return wire(resolved);
 }
 export async function financialHoldIn(tx){
- if(await tx.get("agent:charge-hold")||await tx.get("account:production-hold"))return "financial_hold";
+ if(await tx.get("agent:charge-hold")||await tx.get("account:production-hold")||await tx.get("account:claudy-editorial-hold"))return "financial_hold";
  if((await tx.get("budget:executor-report"))?.budget?.unsettledRequest)return "in_flight_paid_request";
  return null;
 }

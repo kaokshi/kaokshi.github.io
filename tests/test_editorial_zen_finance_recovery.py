@@ -105,3 +105,34 @@ class RecoveryTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ClaudyLaneRecoveryTest(unittest.TestCase):
+    """The Claudy editorial lock is recovered on its own lane, never as the RouterAI hold."""
+    def setUp(self):
+        self.cloud = CloudCore(Store())
+        self.cloud.access(lambda c: c.submit({"id": "fixture", "plan": {"items": [
+            {"channel": "science", "count": 1}], "day": None, "instructions": ""}}), change=True)
+        self.events = []
+
+    def account(self, action, *args, lane=None):
+        if action == "status":
+            return {"schema": "zen-core/account-status-v1", "observedAt": NOW, "executionEnabled": False,
+                    "production": None, "chat": None,
+                    "claudyEditorial": {"id": "fixture", "operation": OP, "startedAt": NOW - 10000}}
+        self.events.append((action, *args, lane))
+        return {"closed": True}
+
+    def test_lane_hold_is_inspected_and_closed_with_its_lane(self):
+        self.cloud.access(lambda c: c.reserve_call(OP, "fixture/science/1", "plan", "new_article", "2"), change=True)
+        self.assertEqual(inspect(self.cloud, self.account, NOW)["productionRecovery"], "no_hold")
+        report = inspect(self.cloud, self.account, NOW, lane="claudy_editorial")
+        self.assertEqual(report["productionRecovery"], "unsettled_requires_evidence")
+        with self.assertRaises(CoreBlocked):
+            recover(self.cloud, self.account, confirm=True, expected_operation=OP, now=NOW, lane="claudy_editorial")
+        waived = recover_owner_waived(self.cloud, self.account, confirm=True, expected_reserve="2", now=NOW,
+                                      lane="claudy_editorial")
+        self.assertEqual((waived["status"], waived["confirmedRub"]), ("owner_waived", None))
+        self.assertEqual(self.events, [("close", "fixture", OP, "bounded_uncertain", "claudy_editorial")])
+        with self.assertRaises(CoreBlocked):
+            inspect(self.cloud, self.account, NOW, lane="other")

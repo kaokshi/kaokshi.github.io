@@ -16,10 +16,30 @@ export function compareChatBalances(productionBefore, chat, productionAfter){
  return Math.abs(Number(chat)-Number(productionBefore))>=0.01?"distinct":"same";
 }
 const LOCK="account:production-hold";
+// Claudy editorial executor: a separate account and a dedicated key, so its own
+// single-flight lock. The counter-delta settlement rule needs exactly one request
+// on CLAUDY_EDITORIAL_API_KEY between the two /v1/me reads.
+export const CLAUDY_EDITORIAL_LANE="claudy_editorial";
+export const CLAUDY_EDITORIAL_LOCK="account:claudy-editorial-hold";
+const CLAUDY_LAST_CLOSE="account:claudy-editorial-last-close";
+// Same as CLAUDY_IN_FLIGHT_MS in claudy-chat.mjs: a released uncertain request
+// may still be charged upstream, so the next baseline waits this long.
+export const CLAUDY_EDITORIAL_IN_FLIGHT_MS=120000;
+const laneOK=d=>d.lane===undefined||d.lane===CLAUDY_EDITORIAL_LANE;
 const valid=d=>typeof d?.operation==="string"&&/^[-a-zA-Z0-9:_/]{1,180}$/.test(d.operation)&&typeof d.id==="string"&&/^[-a-zA-Z0-9:]{1,120}$/.test(d.id)&&d.operation.startsWith(d.id+"/");
 const fail=(status,error)=>({status,body:{error}});
-export async function claimProduction(tx,d,now){
- if(!valid(d))return fail(400,"invalid_account_operation");
+export async function claimProduction(tx,d,now,{claudyEnabled=false}={}){
+ if(!valid(d)||!laneOK(d))return fail(400,"invalid_account_operation");
+ if(d.lane===CLAUDY_EDITORIAL_LANE){
+  // Neither the RouterAI production hold nor a chat hold is on this account.
+  if(claudyEnabled!==true)return fail(409,"claudy_editorial_disabled");
+  if(await tx.get(CLAUDY_EDITORIAL_LOCK))return fail(409,"account_charge_hold");
+  if(await tx.get("account:closed:"+d.operation))return fail(409,"account_operation_seen");
+  const last=await tx.get(CLAUDY_LAST_CLOSE);
+  if(last?.outcome==="bounded_uncertain"&&now-last.closedAt<CLAUDY_EDITORIAL_IN_FLIGHT_MS)return fail(409,"claudy_request_may_be_in_flight");
+  await tx.put(CLAUDY_EDITORIAL_LOCK,{id:d.id,operation:d.operation,startedAt:now,lane:CLAUDY_EDITORIAL_LANE});
+  return {status:200,body:{schema:"zen-core/account-v1",claimed:true,lane:CLAUDY_EDITORIAL_LANE}};
+ }
  const chat=await tx.get("agent:charge-hold");
  // A chat hold on a different account (verified dedicated RouterAI chat, or the
  // separate Claudy account) does not block production on the shared RouterAI account.
@@ -30,19 +50,22 @@ export async function claimProduction(tx,d,now){
  return {status:200,body:{schema:"zen-core/account-v1",claimed:true}};
 }
 export async function closeProduction(tx,d,now){
- if(!valid(d)||!["settled","not_sent","bounded_uncertain"].includes(d.outcome))return fail(400,"invalid_account_outcome");
+ if(!valid(d)||!laneOK(d)||!["settled","not_sent","bounded_uncertain"].includes(d.outcome))return fail(400,"invalid_account_outcome");
  const key="account:closed:"+d.operation,old=await tx.get(key);
- if(old)return old.outcome===d.outcome?{status:200,body:{closed:true,replay:true}}:fail(409,"account_outcome_conflict");
- const hold=await tx.get(LOCK);
+ if(old)return old.outcome===d.outcome&&(old.lane??null)===(d.lane??null)?{status:200,body:{closed:true,replay:true}}:fail(409,"account_outcome_conflict");
+ const lock=d.lane===CLAUDY_EDITORIAL_LANE?CLAUDY_EDITORIAL_LOCK:LOCK;
+ const hold=await tx.get(lock);
  if(!hold||hold.operation!==d.operation||hold.id!==d.id)return fail(409,"account_hold_mismatch");
- await tx.put(key,{outcome:d.outcome,closedAt:now});
- await tx.delete(LOCK);
+ await tx.put(key,d.lane?{outcome:d.outcome,closedAt:now,lane:d.lane}:{outcome:d.outcome,closedAt:now});
+ if(d.lane)await tx.put(CLAUDY_LAST_CLOSE,{outcome:d.outcome,closedAt:now,operation:d.operation});
+ await tx.delete(lock);
  return {status:200,body:{closed:true,replay:false}};
 }
 
 export async function accountStatus(tx,now,executionEnabled=false){
- const production=await tx.get(LOCK),chat=await tx.get("agent:charge-hold");
+ const production=await tx.get(LOCK),chat=await tx.get("agent:charge-hold"),claudy=await tx.get(CLAUDY_EDITORIAL_LOCK);
  return {status:200,body:{schema:"zen-core/account-status-v1",observedAt:now,
  production:production?{id:production.id,operation:production.operation,startedAt:production.startedAt}:null,
+ claudyEditorial:claudy?{id:claudy.id,operation:claudy.operation,startedAt:claudy.startedAt}:null,
  chat:chat?{id:chat.id,startedAt:chat.startedAt,status:chat.status}:null,executionEnabled:executionEnabled===true}};
 }

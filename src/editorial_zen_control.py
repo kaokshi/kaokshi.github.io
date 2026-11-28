@@ -69,10 +69,15 @@ def configured_account():
     target = endpoint.removesuffix("/control") + "/account"
     opener = bridge_opener()
 
-    def account(action, job_id=None, operation=None, outcome=None):
+    def account(action, job_id=None, operation=None, outcome=None, *, lane=None):
         data = {"action": action, "id": job_id, "operation": operation}
         if outcome is not None:
             data["outcome"] = outcome
+        if lane is not None:
+            # Separate Claudy editorial lock; RouterAI requests never carry a lane.
+            if lane != "claudy_editorial":
+                raise CoreBlocked("invalid_account_lane")
+            data["lane"] = lane
         req = Request(target, method="POST", data=json.dumps(data).encode(),
                       headers={"Authorization": "Bearer " + secret, "Content-Type": "application/json"})
         try:
