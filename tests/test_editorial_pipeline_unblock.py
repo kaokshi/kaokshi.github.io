@@ -1,0 +1,48 @@
+"""Synthetic fixtures only: press-gallery parsing, anchor and science visual rules."""
+import unittest
+
+from src.editorial_cinema_press import film_title, parse_gallery
+from src.editorial_length import length_policy
+from src.editorial_routerai_two_articles import anchor_in_section
+
+
+def slide(i, caption, name, alt="", region="0%2C0%2C3000%2C2000"):
+    return (f'<li class="content-container" data-id="id{i}" data-index="{i}" aria-label="Slide: {caption} | {i} of 9">'
+            f'<div><img class="gallery-image" src="https://lumiere-a.akamaihd.net/v1/images/{name}.jpeg?region={region}" '
+            f'alt="{alt}"/></div></li>')
+
+
+class PressGalleryTest(unittest.TestCase):
+    def page(self, extra=""):
+        rows = [slide(i, f"Actor {i} in SYNTHETIC FILM. © 2031 Fixture Studios", f"still_{i}") for i in range(8)]
+        rows.append(slide(9, "Synthetic Film logo", "logo_tt"))
+        rows.append(slide(10, "Character poster", "poster_a", region="0%2C0%2C2000%2C3000"))
+        return "<h1>Synthetic Film Logos and Key Art</h1>" + "".join(rows) + extra
+
+    def test_stills_are_kept_and_logos_posters_dropped(self):
+        result = parse_gallery(self.page())
+        self.assertEqual((result["original_title"], result["year"], len(result["stills"])), ("Synthetic Film", 2031, 8))
+        self.assertTrue(all("still_" in row["asset_url"] for row in result["stills"]))
+
+    def test_too_few_stills_is_not_a_film(self):
+        html = "<h1>Tiny Images</h1>" + "".join(slide(i, "x", f"s{i}") for i in range(3))
+        self.assertIsNone(parse_gallery(html))
+        self.assertEqual(film_title("<h1>Some Film - Poster, Stills &amp; Images</h1>"), "Some Film")
+
+
+class PlanRulesTest(unittest.TestCase):
+    TEXT = "Ночью во дворе загорелся старый фонарь у котельной, и тени поползли по мокрому асфальту."
+
+    def test_anchor_paraphrase_is_accepted_only_for_new_orders(self):
+        anchor = "загорелся старый фонарь у котельной"
+        with length_policy("v2"):
+            self.assertTrue(anchor_in_section("Загорелся  старый фонарь у котельной", self.TEXT))
+            self.assertTrue(anchor_in_section("старый фонарь загорелся у котельной ночью", self.TEXT))
+            self.assertFalse(anchor_in_section("пожарная машина приехала к школе", self.TEXT))
+        with length_policy("v1"):
+            self.assertTrue(anchor_in_section(anchor, self.TEXT))
+            self.assertFalse(anchor_in_section("Загорелся  старый фонарь у котельной", self.TEXT))
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -23,7 +23,7 @@ from .editorial_cinema import (MIN_RELEASE_YEAR, PREFERRED_RELEASE_YEARS, eligib
                                evidence as film_evidence, fetch_still, registered_stills, still_candidates)
 from .editorial_layout import arrange
 from .editorial_memory import digest
-from .editorial_no_repeat import topic_duplicate_reason
+from .editorial_no_repeat import normalize, topic_duplicate_reason, words
 from .editorial_http import Blocked, ProviderError, request
 from .editorial_length import active_policy
 from .editorial_review import (
@@ -309,6 +309,18 @@ def check_text(raw, channel, history, final=False, *, strict=False):
     return article, checks
 
 
+def anchor_in_section(anchor, text):
+    """Policy v2: the anchor counts when it appears after normalisation, or when at
+    least 80% of its significant words are in the section (light paraphrase).
+    v1 keeps the exact substring rule; it is part of saved checkpoint replays."""
+    if active_policy() != "v2":
+        return anchor in text
+    if normalize(anchor) in normalize(text):
+        return True
+    tokens = words(anchor)
+    return len(tokens) >= 2 and len(tokens & words(text)) / len(tokens) >= 0.8
+
+
 def plan_images(answer, sections, *, science=False, cinema=False, legacy=False, licensed_photos=False):
     visual = field(answer, "style", 950)
     scenes = answer.get("images")
@@ -325,7 +337,7 @@ def plan_images(answer, sections, *, science=False, cinema=False, legacy=False, 
                  "brief": field(row, "brief", 900), "kind": kind}
         if not legacy:
             anchor = field(row, "anchor", 350)
-            if slot and anchor not in " ".join(sections[slot - 1]["paragraphs"]):
+            if slot and not anchor_in_section(anchor, " ".join(sections[slot - 1]["paragraphs"])):
                 raise UnsafeToTest("image_plan_anchor_outside_section")
             scene["anchor"] = anchor
         if kind == "photo" and not cinema:
@@ -342,7 +354,10 @@ def plan_images(answer, sections, *, science=False, cinema=False, legacy=False, 
     expected = {"photo", "diagram"} if licensed_photos else {"illustration", "photo", "diagram"}
     if licensed_photos and not science and not cinema and kinds != {"photo"}:
         raise UnsafeToTest("licensed_photos_required")
-    if science and not legacy and kinds != expected:
+    # Policy v2: a science article may be illustrated with verified photos only when
+    # its topic has no diagram template; a diagram stays welcome but is not required.
+    mixed_ok = ("photo" in kinds and kinds <= expected) if active_policy() == "v2" else kinds == expected
+    if science and not legacy and not mixed_ok:
         raise UnsafeToTest("science_visual_mix_required")
     if len(set(row["brief"].casefold() for row in result)) != len(result):
         raise UnsafeToTest("image_plan_duplicate_brief")
@@ -856,9 +871,15 @@ def evaluate_channel(channel, spend, save, report, index, path, catalogue, prior
                 "Приложи проверяемые URL студий или независимых источников о выбранной версии фильма.")
     if channel == "science" and not resume:
         # Only offer topics with an implemented, source-backed schematic template.
-        catalogue = [row for row in catalogue
-                     if sources_with_diagrams.intersection(row["sources"])
-                     and not topic_duplicate_reason(channel, row["title"], history_titles)]
+        with_diagrams = [row for row in catalogue
+                         if sources_with_diagrams.intersection(row["sources"])
+                         and not topic_duplicate_reason(channel, row["title"], history_titles)]
+        if not with_diagrams and active_policy() == "v2":
+            # Owner decision 2026-11-29: when every diagram topic is used, offer the
+            # remaining verified-source topics; they are illustrated with photos.
+            with_diagrams = [row for row in catalogue
+                             if not topic_duplicate_reason(channel, row["title"], history_titles)]
+        catalogue = with_diagrams
         if not catalogue:
             raise UnsafeToTest("science_topic_without_verified_diagram_template")
     options = json.dumps([{"title": row["title"], "angle": row["angle"]} for row in catalogue],

@@ -449,7 +449,13 @@ class Session:
         return self._assets[path]
 
     def cinema_registry(self):
-        raw = self.read("inputs/cinema-sources.json")
+        key = "inputs/cinema-sources.json"
+        raw = self.read(key)
+        if raw is not None and self.read("requests/plan.json") is None:
+            # No paid plan request was made from the frozen list yet: use one refreshed
+            # snapshot of the catalogue instead (owner decision 2026-11-29).
+            key = "inputs/cinema-sources-refreshed.json"
+            raw = self.read(key)
         if raw is not None:
             return {qid: row for qid, row in json.loads(raw).items() if eligible_year(row.get("year"))}
         raw = self.core.store.read("sources/cinema.json")[0]
@@ -478,7 +484,7 @@ class Session:
             if not has_usable_stills(film, registry, private_read=self.shared_asset):
                 registry.pop(qid)
         if registry:
-            self.save("inputs/cinema-sources.json", json_bytes(registry))
+            self.save(key, json_bytes(registry))
         return registry
 
     def cinema_correction_options(self, film, options):
