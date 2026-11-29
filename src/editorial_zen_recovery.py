@@ -73,7 +73,12 @@ OWNER_ONLY = {"paid_checkpoint_input_changed", "routerai_connection_failed", "qw
               "account_gate_unavailable", "image_plan_template_invalid",
               # Parallel commit race before the 2026-11-29 storage retry.
               "cloud_immutable_artifact_conflict", "editorial_field_invalid_anchor",
-              "article_quality_or_layout_blocked", "quality_gate_incomplete", "editorial_json_invalid"}
+              "article_quality_or_layout_blocked", "editorial_json_invalid"}
+
+# Quality-gate failures never become automatic retries (recovery_status keeps them
+# blocked), but the owner may release them explicitly after fixing the cause,
+# e.g. the missing Model A weights of 2026-11-29.
+OWNER_FORCE_RELEASE = {"quality_gate_incomplete"}
 
 # Reasons that stop the lane but have neither an automatic nor a claimable path.
 # They require an explicit owner release after the blocker is verifiably gone.
@@ -87,10 +92,11 @@ def release_blocked_stage(core, article, stage, reason, *, confirm=False):
     """
     if confirm is not True:
         raise CoreBlocked("explicit_release_confirmation_required")
-    if reason not in OWNER_RELEASE:
+    if reason not in OWNER_RELEASE and reason not in OWNER_FORCE_RELEASE:
         raise CoreBlocked("recovery_reason_not_releasable")
     state = recovery_status(core, article)
-    if (state.get("status") != "recheck_required" or state.get("stage") != stage
+    expected = "blocked" if reason in OWNER_FORCE_RELEASE else "recheck_required"
+    if (state.get("status") != expected or state.get("stage") != stage
             or state.get("reason") != reason):
         raise CoreBlocked("recovery_state_changed")
     advisories = _budget_advisories(core, article, stage, reason)
