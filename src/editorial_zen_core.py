@@ -475,7 +475,10 @@ class Core:
                     raise CoreBlocked("image_slot_already_passed")
                 prior = self.db.execute("SELECT count(*) FROM spend WHERE article=? AND stage='images' AND slot=?",
                                         (article, slot)).fetchone()[0]
-                if prior >= 1 + self.policy["max_image_retries"]:
+                job = self.db.execute("SELECT intent FROM jobs WHERE id=?", (article.split("/", 1)[0],)).fetchone()
+                # Policy v2 orders get two more image attempts (owner decision 2026-11-29).
+                extra = 2 if job and json.loads(job[0]).get("lengthPolicy") == "v2" else 0
+                if prior >= 1 + self.policy["max_image_retries"] + extra:
                     raise CoreBlocked("image_retry_limit")
                 if reason != ("image_correction" if prior else "missing_image"):
                     raise CoreBlocked("invalid_image_attempt_reason")

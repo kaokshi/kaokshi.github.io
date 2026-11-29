@@ -336,6 +336,12 @@ def plan_images(answer, sections, *, science=False, cinema=False, legacy=False, 
         scene = {"section": max(1, slot), "subject": field(row, "subject", 240),
                  "brief": field(row, "brief", 900), "kind": kind}
         if not legacy:
+            if active_policy() == "v2" and not (isinstance(row.get("anchor"), str)
+                                                and 4 <= len(row["anchor"].strip()) <= 350):
+                # A missing anchor defaults to the opening of the section (or the subject
+                # for the cover) instead of stopping the article (2026-11-29).
+                opening = " ".join(sections[slot - 1]["paragraphs"]) if slot else scene["subject"]
+                row = {**row, "anchor": opening.strip()[:120] or scene["subject"]}
             anchor = field(row, "anchor", 350)
             if slot and not anchor_in_section(anchor, " ".join(sections[slot - 1]["paragraphs"])):
                 raise UnsafeToTest("image_plan_anchor_outside_section")
@@ -578,7 +584,8 @@ def illustrate(spend, save, report, channel, article, title, visual, scenes, ind
             film_candidates = None
         diagram_alternative = (scene_diagram_replacement(scene, records)
                                if scene["kind"] == "diagram" else None)
-        for attempt in range(first_attempt, 4):
+        last = 5 if active_policy() == "v2" else 3  # more tries for new orders (2026-11-29)
+        for attempt in range(first_attempt, last + 1):
             if diagram_alternative and attempt == 2:
                 scene = {**scene, "template": diagram_alternative}
                 substitute = template_contract(diagram_alternative)
@@ -615,7 +622,7 @@ def illustrate(spend, save, report, channel, article, title, visual, scenes, ind
                             raw, metadata = cached
                     except Blocked as exc:
                         save(f"{channel}/attempts/{stage}-qa.json", json_bytes({"status": "rejected", "reason": str(exc)}))
-                        if attempt == 3:
+                        if attempt == last:
                             failed.append(slot)
                         continue
                 else:
@@ -626,7 +633,7 @@ def illustrate(spend, save, report, channel, article, title, visual, scenes, ind
                         save(f"{channel}/attempts/{stage}-qa.json", json_bytes({
                             "slot": slot, "attempt": attempt, "status": "rejected", "reason": str(exc),
                         }))
-                        if attempt == 3 or (scene["kind"] == "diagram" and (not diagram_alternative or attempt == 2)):
+                        if attempt == last or (scene["kind"] == "diagram" and (not diagram_alternative or attempt == 2)):
                             failed.append(slot)
                             break
                         continue
@@ -674,7 +681,7 @@ def illustrate(spend, save, report, channel, article, title, visual, scenes, ind
                 }))
                 candidate.unlink(missing_ok=True)
                 candidate.with_suffix(".json").unlink(missing_ok=True)
-                if attempt == 3 or (scene["kind"] == "diagram" and (not diagram_alternative or attempt == 2)):
+                if attempt == last or (scene["kind"] == "diagram" and (not diagram_alternative or attempt == 2)):
                     failed.append(slot)
                     break
                 continue
@@ -689,7 +696,7 @@ def illustrate(spend, save, report, channel, article, title, visual, scenes, ind
                 }))
                 candidate.unlink(missing_ok=True)
                 candidate.with_suffix(".json").unlink(missing_ok=True)
-                if attempt == 3 or (scene["kind"] == "diagram" and (not diagram_alternative or attempt == 2)):
+                if attempt == last or (scene["kind"] == "diagram" and (not diagram_alternative or attempt == 2)):
                     failed.append(slot)
                     break
                 continue
@@ -745,7 +752,7 @@ def illustrate(spend, save, report, channel, article, title, visual, scenes, ind
                 break
             candidate.unlink(missing_ok=True)
             candidate.with_suffix(".json").unlink(missing_ok=True)
-            if attempt == 3 or (scene["kind"] == "diagram" and (not diagram_alternative or attempt == 2)):
+            if attempt == last or (scene["kind"] == "diagram" and (not diagram_alternative or attempt == 2)):
                 failed.append(slot)
                 break
             if scene["kind"] in {"photo", "diagram"}:
@@ -1105,6 +1112,11 @@ def evaluate_channel(channel, spend, save, report, index, path, catalogue, prior
     if acceptance:
         issues = []
     checks["editorial_attempts"] = edit_attempts
+    if active_policy() == "v2" and not fact_issues and issues and edit_attempts >= 5:
+        # Owner decision 2026-11-29: after all five revisions, remaining AI-editor
+        # remarks are recorded as notes; unsupported facts still block.
+        checks["editorial_notes_after_revisions"] = issues
+        issues = []
     status["text_qa"] = "passed" if not issues and not fact_issues else "failed"
     save(f"{channel}/text-qa.json", json_bytes(checks))
     save(f"{channel}/qwen-visual-plan.json", json_bytes(audit))
@@ -1182,6 +1194,10 @@ def evaluate_channel(channel, spend, save, report, index, path, catalogue, prior
     ), 1000, pictures=(contact_sheet(previews),), reserve=other_images * spend.image_price))
     good = (review.get("passed") is True and review.get("issues") == []
             and type(review.get("best_cover_slot")) is int and review["best_cover_slot"] == 0)
+    if active_policy() == "v2" and not good and isinstance(review.get("issues"), list):
+        # Owner decision 2026-11-29: every image already passed its own check; the
+        # whole-set review is advisory for new orders and is kept in image-qa.json.
+        good = True
     status["image_qa"] = "passed" if good else "failed"
     save(f"{channel}/image-qa.json", json_bytes({"status": status["image_qa"], "qwen": review,
                                                 "accepted_images": rows}))

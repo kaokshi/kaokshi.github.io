@@ -51,12 +51,13 @@ class CoreTest(unittest.TestCase):
 
     def test_retry_and_already_approved_slot(self):
         article = self.started()
-        for i in range(3):
+        # Policy v2 orders (the default for new orders) get five attempts per slot.
+        for i in range(5):
             self.core.reserve_call(str(i), article, "images", "image_correction" if i else "missing_image",
                                    "2", slot=4)
             self.core.settle(str(i), "1.92228192")
         with self.assertRaisesRegex(CoreBlocked, "image_retry_limit"):
-            self.core.reserve_call("fourth", article, "images", "image_correction", "2", slot=4)
+            self.core.reserve_call("sixth", article, "images", "image_correction", "2", slot=4)
         self.core.stage_result(article, "images", {"status": "blocked", "checks": {"slot_5": "passed"}})
         with self.assertRaisesRegex(CoreBlocked, "already_passed"):
             self.core.reserve_call("approved", article, "images", "missing_image", "2", slot=5)
