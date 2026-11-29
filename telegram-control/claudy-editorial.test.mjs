@@ -34,7 +34,8 @@ test("Claudy editorial lane is single flight, separate from RouterAI production 
  assert.equal((await closeProduction(s,{...op,outcome:"settled"},now)).status,409);
  assert.equal((await closeProduction(s,{...op,outcome:"settled",lane},now)).status,200);
  assert.equal((await closeProduction(s,{...op,outcome:"settled",lane},now)).body.replay,true);
- assert.equal((await closeProduction(s,{...op,outcome:"settled"},now)).status,409);
+ // A replayed close is idempotent and touches no lock.
+ assert.equal((await closeProduction(s,{...op,outcome:"settled"},now)).body.replay,true);
  assert.equal(await s.get(CLAUDY_EDITORIAL_LOCK),undefined);
  assert.equal((await s.get("account:production-hold")).id,"agent:other");
  assert.equal((await claim({...op,lane})).body.error,"account_operation_seen");

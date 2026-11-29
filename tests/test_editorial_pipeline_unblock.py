@@ -46,3 +46,14 @@ class PlanRulesTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class CinemaFormatTest(unittest.TestCase):
+    def test_unknown_format_becomes_a_spoiler_free_review(self):
+        from src.editorial_routerai_two_articles import resolve_cinema_plan
+        row = {"title": "Синтетический фильм", "original_title": "Synthetic Film", "year": 2031, "qid": "Q1"}
+        plan = {"film_title": row["title"], "original_title": row["original_title"], "year": 2031, "qid": "Q1",
+                "format": "article", "spoilers": True}
+        self.assertEqual(resolve_cinema_plan(plan, [row])["format"], "review")
+        self.assertFalse(resolve_cinema_plan(plan, [row])["spoilers"])
+        self.assertEqual(resolve_cinema_plan({**plan, "format": "critique"}, [row])["format"], "critique")

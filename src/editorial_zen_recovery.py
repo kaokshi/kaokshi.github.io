@@ -68,7 +68,9 @@ OWNER_ONLY = {"paid_checkpoint_input_changed", "routerai_connection_failed", "qw
               # Released after the 2026-11-29 catalogue and plan-check changes; no paid
               # request was made from these blocked states.
               "cinema_verified_stills_unavailable", "science_topic_without_verified_diagram_template",
-              "image_plan_anchor_outside_section"}
+              "image_plan_anchor_outside_section", "cinema_plan_missing_exact_identity_or_format",
+              # A replayed close refused by the worker before the 2026-11-29 lane fix.
+              "account_gate_unavailable"}
 
 # Reasons that stop the lane but have neither an automatic nor a claimable path.
 # They require an explicit owner release after the blocker is verifiably gone.

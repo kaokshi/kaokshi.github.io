@@ -816,6 +816,9 @@ def cinema_key(film):
     return f"{film['original_title']} ({film['year']})"
 
 
+from .editorial_cinema import FORMATS as CINEMA_FORMATS  # noqa: E402
+
+
 def resolve_cinema_plan(plan, options):
     identity_fields = ("film_title", "original_title", "year", "qid")
     if not any(key in plan for key in identity_fields):
@@ -831,6 +834,10 @@ def resolve_cinema_plan(plan, options):
     if not any(tuple(plan.get(key) for key in identity_fields) ==
                (row["title"], row["original_title"], row["year"], row["qid"]) for row in options):
         raise UnsafeToTest("cinema_film_outside_approved_catalogue")
+    if plan.get("format") not in CINEMA_FORMATS:
+        # The plan prompt does not list the formats; an unknown value ("article")
+        # becomes the safest one, a spoiler-free review (owner decision 2026-11-29).
+        plan = {**plan, "format": "review", "spoilers": False}
     return plan
 
 
