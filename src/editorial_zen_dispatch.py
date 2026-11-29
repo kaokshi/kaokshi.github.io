@@ -10,7 +10,7 @@ def select_stage(core, article, *, now=None):
     if stage is None:
         return {"status": "complete"}
     budget = core.budget(core.day())
-    if budget["unsettledRequest"] or budget["overrun"] or budget["rollingOverrun"]:
+    if core.unsettled_in(article.split("/")[1]) or budget["overrun"] or budget["rollingOverrun"]:
         return {"status": "blocked", "reason": "financial_reconciliation_required"}
     if not core.policy.get("execution_enabled") is True:
         return {"status": "blocked", "reason": "execution_disabled"}

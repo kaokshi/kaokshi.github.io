@@ -1,4 +1,5 @@
 import {readAgentSettings} from "./agent-settings.mjs";
+import {anyProductionHold} from "./account.mjs";
 // Owner budget policy. Monetary arithmetic uses integer kopecks.
 // The owner sets the daily main budget here; the executor reads it at the start of
 // every production run (executor-settings action "budget") and caps 30 days at 30x.
@@ -28,7 +29,7 @@ export async function readBudget(storage,now=Date.now()){
  const fresh=Boolean(latest&&latest.budget?.day===day&&now-latest.observedAt<=300000&&latest.observedAt<=now+30000);
  const chat=await storage.get("agent:budget:"+day)||{reserved:0,calls:0};
  const agent=await readAgentSettings(storage);
- const [productionHold,chatHold]=await Promise.all([storage.get("account:production-hold"),storage.get("agent:charge-hold")]);
+ const [productionHold,chatHold]=await Promise.all([storage.get("account:production-hold").then(async h=>h||(await anyProductionHold(storage)?{startedAt:null}:null)),storage.get("agent:charge-hold")]);
  const holdInfo=hold=>hold?{active:true,startedAt:Number.isSafeInteger(hold.startedAt)&&hold.startedAt>0?hold.startedAt:null,generationRecorded:typeof hold.generationId==="string"&&/^rai-[A-Za-z0-9_-]{1,180}$/.test(hold.generationId)}:{active:false,startedAt:null,generationRecorded:false};
  // The executor report is matched when it ran with the owner's current daily budget.
  const reportedKop=fresh?Math.round(Number(latest.budget?.mainDailyRub)*100):null;

@@ -41,8 +41,9 @@ def accept_cycle(core, endpoint, secret, production, *, consume=drain):
     return result
 
 
-def recover_recorded_response(core, account):
-    hold = account("status").get("production")
+def recover_recorded_response(core, account, lane=None):
+    state = account("status")
+    hold = state.get("production") if lane is None else (state.get("productionLanes") or {}).get(lane)
     if not hold:
         return
     if not isinstance(hold, dict):
@@ -62,7 +63,10 @@ def recover_recorded_response(core, account):
     response = json.loads(raw)
     actual = response["answer"]["usage"]["cost"]
     core.access(lambda c: c.settle(op, actual), change=True)
-    account("close", hold["id"], op, "settled")
+    if lane is None:
+        account("close", hold["id"], op, "settled")
+    else:
+        account("close", hold["id"], op, "settled", lane=lane)
 
 
 # Owner decision 2026-11-29: a confirmed pilot runs to completion in one workflow run.
@@ -74,14 +78,16 @@ PILOT_AUTO_PASSES = 40
 
 
 def dispatch_cycle(core, endpoint, secret, token, *, guard, account, job_scope=None,
-                   advance=dispatch_one, deliver=push_receipt, executor=execute, per_cycle=2):
-    recover_recorded_response(core, account)
+                   advance=dispatch_one, deliver=push_receipt, executor=execute, per_cycle=2, channel=None):
+    recover_recorded_response(core, account, channel)
     jobs = core.access(lambda c: c.snapshot())["jobs"]
     candidates = sorted(a["id"] for j in jobs if not job_scope or j["id"] == job_scope for a in j["articles"]
-                        if any(s["status"] != "passed" for s in a["stages"]))
+                        if any(s["status"] != "passed" for s in a["stages"])
+                        and (channel is None or a["id"].split("/")[1] == channel))
     if not candidates:
         return {"attempted": 0, "receipts": 0}
-    raw, rev = core.store.read(DISPATCH_CURSOR)
+    cursor = DISPATCH_CURSOR if channel is None else f"dispatch-cursor-{channel}.json"
+    raw, rev = core.store.read(cursor)
     last = json.loads(raw)["after"] if raw else ""
     if not isinstance(last, str) or last and not re.fullmatch(r"[-a-zA-Z0-9:]{1,120}/(?:cinema|legends|science)/[1-9]", last):
         raise CoreBlocked("dispatch_cursor_invalid")
@@ -135,14 +141,14 @@ def dispatch_cycle(core, endpoint, secret, token, *, guard, account, job_scope=N
         except HTTPError as exc:
             if exc.code not in (404, 409):
                 raise
-        core.store.write(DISPATCH_CURSOR, json.dumps({"after": article}).encode(), rev)
-        _, rev = core.store.read(DISPATCH_CURSOR)
+        core.store.write(cursor, json.dumps({"after": article}).encode(), rev)
+        _, rev = core.store.read(cursor)
         if attempted >= per_cycle:
             break
     return {"attempted": attempted, "receipts": receipts}
 
 
-def owner_releases(core, raw, job_scope):
+def owner_releases(core, raw, job_scope, channel=None):
     """Owner-requested release of blocked stages of the pilot before dispatch.
 
     Bookkeeping only (release_blocked_stage): no provider call, no charge, nothing
@@ -157,6 +163,8 @@ def owner_releases(core, raw, job_scope):
         match = re.fullmatch(r"(cinema|legends|science)/([1-9]):([a-z_]{2,20}):([a-z0-9_]{1,80})", item.strip())
         if not match:
             raise CoreBlocked("invalid_release_request")
+        if channel is not None and match[1] != channel:
+            continue
         article = f"{job_scope}/{match[1]}/{match[2]}"
         result = core.access(lambda c: release_blocked_stage(c, article, match[3], match[4], confirm=True), change=True)
         done.append({"article": article.split("/", 1)[1], "stage": result["stage"],
@@ -165,15 +173,18 @@ def owner_releases(core, raw, job_scope):
 
 
 def dispatch_passes(core, endpoint, secret, token, *, guard, account, job_scope, count, deliver,
-                    per_cycle=2, minutes=25):
+                    per_cycle=2, minutes=25, channel=None):
     """Run bounded passes for one explicit pilot, with the same per-stage controls."""
     totals = {"attempted": 0, "receipts": 0}
     cutoff = monotonic() + minutes * 60
     executor = partial(execute, paid_call_cutoff=cutoff) if count > 1 else execute
+    if channel is not None:
+        executor = partial(executor, lane=channel)
     for number in range(count):
         started = monotonic()
         result = dispatch_cycle(core, endpoint, secret, token, guard=guard,
-                                account=account, job_scope=job_scope, executor=executor, per_cycle=per_cycle)
+                                account=account, job_scope=job_scope, executor=executor, per_cycle=per_cycle,
+                                channel=channel)
         for field in totals:
             totals[field] += result[field]
         if count > 1:
@@ -184,12 +195,15 @@ def dispatch_passes(core, endpoint, secret, token, *, guard, account, job_scope,
         if count == 1 or not result["attempted"] or monotonic() >= cutoff:
             break
         budget = snapshot["budget"]
-        if budget["unsettledRequest"] or budget["overrun"] or budget["rollingOverrun"]:
+        unsettled = (budget["unsettledRequest"] if channel is None
+                     else core.access(lambda c: c.unsettled_in(channel)))
+        if unsettled or budget["overrun"] or budget["rollingOverrun"]:
             break
         job = next(job for job in snapshot["jobs"] if job["id"] == job_scope)
         if job["mode"] != "autonomous" or not any(
                 next((stage["status"] for stage in article["stages"] if stage["status"] != "passed"), None)
-                in ("not_started", "released") for article in job["articles"]):
+                in ("not_started", "released") for article in job["articles"]
+                if channel is None or article["id"].split("/")[1] == channel):
             break
     return totals
 
@@ -211,7 +225,8 @@ def main():
     if settings_only and (production or os.getenv("ZEN_CORE_PILOT_JOB")
                           or os.getenv("ZEN_CORE_PILOT_PASSES", "1") not in ("1", "auto")):
         raise CoreBlocked("settings_only_requires_execution_disabled")
-    if settings_only or os.getenv("ZEN_CORE_SETTINGS_SYNC_ENABLED") == "true":
+    if settings_only or (os.getenv("ZEN_CORE_SETTINGS_SYNC_ENABLED") == "true"
+                         and os.getenv("ZEN_CORE_CHANNEL", "") in ("", "cinema")):
         token = os.getenv("ROUTERAI_API_KEY")
         if not token:
             raise CoreBlocked("routerai_api_key_missing")
@@ -223,7 +238,13 @@ def main():
     if production:
         # Owner daily budget from ZEN CONTROL, applied to every ledger access in this run.
         os.environ["ZEN_CORE_OWNER_MAIN_DAILY_RUB"] = owner_budget(endpoint, secret)
-    intake = accept_cycle(core, endpoint, secret, production)
+    # Owner decision 2026-11-29: a pilot runs as three parallel channel jobs. Only the
+    # cinema (or unscoped) job accepts intents; each job dispatches its own channel.
+    channel = os.getenv("ZEN_CORE_CHANNEL", "") or None
+    if channel not in (None, "cinema", "legends", "science"):
+        raise CoreBlocked("invalid_runner_channel")
+    intake = (accept_cycle(core, endpoint, secret, production) if channel in (None, "cinema")
+              else {"delivered": 0})
     pilot = os.getenv("ZEN_CORE_PILOT_JOB", "")
     if pilot:
         if not production or not re.fullmatch(r"agent:[a-f0-9-]{36}", pilot):
@@ -233,7 +254,9 @@ def main():
         if job is None or {row["channel"]: row["count"] for row in job["items"]} != {
                 "cinema": 2, "legends": 2, "science": 2}:
             raise CoreBlocked("confirmed_six_article_pilot_required")
-    releases = owner_releases(core, os.getenv("ZEN_CORE_RELEASE", ""), pilot) if production else []
+    if channel is not None and not pilot:
+        raise CoreBlocked("channel_requires_pilot_job")
+    releases = owner_releases(core, os.getenv("ZEN_CORE_RELEASE", ""), pilot, channel) if production else []
     if releases:
         print(json.dumps({"ownerReleases": releases}, ensure_ascii=False), flush=True)
     count = os.getenv("ZEN_CORE_PILOT_PASSES", "1")
@@ -247,7 +270,8 @@ def main():
     def deliver(snapshot):
         job = next((job for job in snapshot["jobs"] if job["id"] == delivery_job), None)
         if job:
-            result = deliver_documents(core.store, job["articles"], delivery_job,
+            articles = [a for a in job["articles"] if channel is None or a["id"].split("/")[1] == channel]
+            result = deliver_documents(core.store, articles, delivery_job,
                                        os.getenv("TELEGRAM_BOT_TOKEN"), os.getenv("TELEGRAM_OWNER_ID"))
             documents["sent"] += result["sent"]
             documents["unconfirmed"] = result["unconfirmed"]
@@ -256,7 +280,7 @@ def main():
                             guard=configured_guard(), account=configured_account(), job_scope=pilot,
                             count=int(count), deliver=deliver,
                             per_cycle=PILOT_PER_CYCLE if pilot else 2,
-                            minutes=PILOT_MINUTES if pilot else 25) if production else {}
+                            minutes=PILOT_MINUTES if pilot else 25, channel=channel) if production else {}
     if production and delivery_job:
         steps["telegramDocuments"] = documents
     print(json.dumps({"intakeDelivered": intake["delivered"], **steps,
