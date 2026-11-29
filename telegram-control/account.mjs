@@ -64,7 +64,9 @@ export async function claimProduction(tx,d,now,{claudyEnabled=false}={}){
 export async function closeProduction(tx,d,now){
  if(!valid(d)||!laneOK(d)||!["settled","not_sent","bounded_uncertain"].includes(d.outcome))return fail(400,"invalid_account_outcome");
  const key="account:closed:"+d.operation,old=await tx.get(key);
- if(old)return old.outcome===d.outcome&&(old.lane??null)===(d.lane??null)?{status:200,body:{closed:true,replay:true}}:fail(409,"account_outcome_conflict");
+ // A replayed close is idempotent by operation and outcome: a step first closed on the
+ // shared hold may be replayed later from a channel lane (parallel runs, 2026-11-29).
+ if(old)return old.outcome===d.outcome?{status:200,body:{closed:true,replay:true}}:fail(409,"account_outcome_conflict");
  const lock=d.lane===CLAUDY_EDITORIAL_LANE?CLAUDY_EDITORIAL_LOCK:d.lane?laneLock(d.lane):LOCK;
  const hold=await tx.get(lock);
  if(!hold||hold.operation!==d.operation||hold.id!==d.id)return fail(409,"account_hold_mismatch");

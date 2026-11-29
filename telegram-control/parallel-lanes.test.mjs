@@ -33,3 +33,12 @@ test("receipts accept an owner budget above 300 RUB and its 30x ceiling",async()
  assert.ok(!src.includes("Number(b.mainDailyRub)!==300"));
  assert.ok(!src.includes("Number(b.rollingCapRub)!==9000"));
 });
+
+test("a step closed on the shared hold can be replayed from a channel lane",async()=>{
+ const s=store(),d={id:"agent:lanes",operation:"agent:lanes/legends/1/plan"};
+ assert.equal((await claimProduction(s,d,now)).status,200);
+ assert.equal((await closeProduction(s,{...d,outcome:"settled"},now)).status,200);
+ const replay=await closeProduction(s,{...d,lane:"legends",outcome:"settled"},now);
+ assert.equal(replay.status,200);assert.equal(replay.body.replay,true);
+ assert.equal((await closeProduction(s,{...d,lane:"legends",outcome:"not_sent"},now)).status,409);
+});
