@@ -7,6 +7,7 @@
   "production_channels": ["cinema", "legends", "science"],
   "max_image_retries": 2,
   "image_sources": "licensed_photos",
+  "seedream_channels": ["legends"],
   "private_executor_available": true,
   "execution_enabled": false,
   "publication_enabled": false,

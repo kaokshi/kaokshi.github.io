@@ -349,6 +349,7 @@ class Session:
         self.core, self.article, self.target = core, article, target
         self._assets = {}
         self.paid_call_cutoff = None
+        self.seedream_private = False
         self.guard = guard
         self.account = account
         self.plan, self.next_stage = core.access(lambda c: c.article_work(article))
@@ -609,6 +610,14 @@ class Session:
             checks["film_still_provenance"] = all(
                 row.get("kind") == "photo" and row.get("rights_status") == "not_checked"
                 and row.get("film_id") == evidence["film"]["qid"] for row in rows)
+        if self.seedream_private and not seed_verified:
+            # Generated frames carry their own provenance; rights are not checked yet.
+            del checks["rights"]
+            checks["generated_image_provenance"] = all(
+                row.get("source") == "RouterAI" and row.get("rights_status") == "rights_review_pending"
+                if row.get("model") == MODELS["image"] else
+                row.get("rights_status") in {"license_metadata_verified", "original_programmatic_graphic"}
+                for row in rows)
         statuses = {key: "passed" if ok else "blocked" for key, ok in checks.items()}
         if not all(checks.values()):
             self.core.access(lambda c: c.stage_result(
@@ -633,8 +642,17 @@ def execute(core, article, token, *, target=None, transport=call, balance=credit
         raise CoreBlocked("invalid_image_sources")
     if image_policy == "seedream" and not seed_rights_verified(core.store):
         raise CoreBlocked("seedream_commercial_terms_unverified")
+    # Owner decision 2026-11-29: channels in "seedream_channels" (legends) generate their
+    # illustrations with Seedream for new orders (length policy v2). Like cinema stills,
+    # unattested rights are recorded as not checked in the private package; publication
+    # stays disabled. Older orders keep their original image path and checkpoints.
+    channels = json.loads(CONFIG.read_bytes()).get("seedream_channels", [])
+    if not isinstance(channels, list) or any(c not in ("legends", "science") for c in channels):
+        raise CoreBlocked("invalid_seedream_channels")
+    session.seedream_private = (image_policy != "seedream" and session.channel in channels
+                                and session.plan.get("lengthPolicy") == "v2")
     router = MeteredRouter(session, token, transport=transport, balance=balance,
-                           use_seedream=image_policy == "seedream",
+                           use_seedream=image_policy == "seedream" or session.seedream_private,
                            claudy=claudy if claudy is not None else configured_claudy())
     from .editorial_archive import archive
 
