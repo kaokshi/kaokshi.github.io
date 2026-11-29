@@ -1,6 +1,6 @@
 import {developerView,developerAction} from "./developer.mjs";
 import {opsState,opsView,updateOps,notifyTimer} from "./ops.mjs";
-import {readBudget,writeBudget} from "./budget.mjs";
+import {readBudget,writeBudget,ownerBudgetView,initialBudget} from "./budget.mjs";
 import {readClaudyStatus,balanceMovement} from "./claudy-monitor.mjs";
 import {claudyRoleKey} from "./claudy-role-keys.mjs";
 import {saveJob,jobsView,cancelJob,productionReadiness,validateJob,STAGES} from "./production.mjs";
@@ -134,7 +134,8 @@ export class CoreHandler {
   if(request.method==="GET"&&url.pathname==="/core/jobs"){
    const [jobs,readiness,budget,ops,settings]=await Promise.all([jobsView(this.storage),productionReadiness(),
     readBudget(this.storage,now),opsState(this.storage),this.state()]);
-   const budgetConflict=!Number.isFinite(readiness.configuredDailyRub)||Math.round(readiness.configuredDailyRub*100)!==budget.policy.mainKop;
+   // The executor takes the owner budget at run start; only a fresh report that ran on a different budget conflicts.
+   const budgetConflict=budget.production.policyMismatch===true;
    const verified=budget.production.ledgerConnected===true;
    const reported=budget.production.reported?.budget;
    const canExecute=this.env?.ZEN_CORE_EXECUTION_ENABLED==="true"&&readiness.privateExecutionConfigured===true&&
@@ -165,6 +166,7 @@ export class CoreHandler {
   if(url.pathname==="/core/executor-settings"){
    const r=await this.storage.transaction(async tx=>{
     if(d.action==="read")return {status:200,body:{schema:"zen-core/settings-v1",settings:await requestedSettingsIn(tx),executionEnabled:false,publicationAuthorized:false,rssEnabled:false}};
+    if(d.action==="budget"){const view=ownerBudgetView(await tx.get("budget:policy")||initialBudget());return view?{status:200,body:view}:{status:409,body:{error:"invalid_owner_budget"}};}
     if(d.action==="catalogue"){
      const snapshot=d.snapshot;
      if(!snapshot||snapshot.source!=="routerai:/models"||!Number.isSafeInteger(snapshot.observedAt)||snapshot.observedAt>now||now-snapshot.observedAt>300000||!Array.isArray(snapshot.data)||snapshot.data.length>16)return {status:400,body:{error:"invalid_catalogue_snapshot"}};

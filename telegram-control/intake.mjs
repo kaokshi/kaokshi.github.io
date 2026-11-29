@@ -4,6 +4,7 @@ import {opsState} from "./ops.mjs";
 import {pendingStage} from "./stage-intent.mjs";
 import {claimProduction,closeProduction,accountStatus} from "./account.mjs";
 import {settingsForPinIn} from "./settings-sync.mjs";
+import {validateBudget} from "./budget.mjs";
 const encoder=new TextEncoder();
 async function matches(secret,header){
  if(typeof secret!=="string"||! /^[a-fA-F0-9]{64}$/.test(secret)||typeof header!=="string"||!/^Bearer [a-fA-F0-9]{64}$/.test(header))return false;
@@ -70,7 +71,8 @@ async function controlSnapshot(tx,id,now,executionEnabled=false){
   const mode=modeFor(ops),transition=transitionFor(ops),settings=await tx.get("core:settings");
   const effective=transition?job?.executorReceipt?.effectiveMode:intent?.mode;
   const policy=await tx.get("budget:policy");
-  const mismatch=Boolean(policy&&(policy.mainKop!==30000||policy.reserveKop!==5000));
+  // Any valid owner budget is allowed; the executor applies it at the start of each run.
+  const mismatch=Boolean(policy&&!validateBudget(policy));
   let settingsBlocked=false;
   if(job?.settingsPin){
    try{

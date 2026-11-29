@@ -1,10 +1,12 @@
 import {readAgentSettings} from "./agent-settings.mjs";
 // Owner budget policy. Monetary arithmetic uses integer kopecks.
-// No production charges are authorized until a shared reconciled ledger is connected.
+// The owner sets the daily main budget here; the executor reads it at the start of
+// every production run (executor-settings action "budget") and caps 30 days at 30x.
 export const RESERVE_KOP=5000;
 export const DEFAULT_MAIN_KOP=30000;
 export const initialBudget=()=>({version:0,mainKop:DEFAULT_MAIN_KOP,reserveKop:RESERVE_KOP,timezone:"Europe/Moscow",updatedAt:null,ownerSaved:false});
 const isMoney=x=>Number.isSafeInteger(x)&&x>=0&&x<=100000000;
+export const ownerBudgetView=policy=>{const v=validateBudget(policy);return v?{schema:"zen-core/budget-policy-v1",mainKop:v.mainKop,reserveKop:v.reserveKop,version:Number.isSafeInteger(policy.version)?policy.version:0,ownerSaved:policy.ownerSaved===true}:null;};
 export function validateBudget(value){
  if(!value||!Number.isInteger(value.mainKop)||value.mainKop<100||value.mainKop>1000000||value.reserveKop!==RESERVE_KOP)return null;
  return {mainKop:value.mainKop,reserveKop:RESERVE_KOP,timezone:"Europe/Moscow"};
@@ -28,14 +30,16 @@ export async function readBudget(storage,now=Date.now()){
  const agent=await readAgentSettings(storage);
  const [productionHold,chatHold]=await Promise.all([storage.get("account:production-hold"),storage.get("agent:charge-hold")]);
  const holdInfo=hold=>hold?{active:true,startedAt:Number.isSafeInteger(hold.startedAt)&&hold.startedAt>0?hold.startedAt:null,generationRecorded:typeof hold.generationId==="string"&&/^rai-[A-Za-z0-9_-]{1,180}$/.test(hold.generationId)}:{active:false,startedAt:null,generationRecorded:false};
- const matched=fresh&&policy.mainKop===DEFAULT_MAIN_KOP;
+ // The executor report is matched when it ran with the owner's current daily budget.
+ const reportedKop=fresh?Math.round(Number(latest.budget?.mainDailyRub)*100):null;
+ const matched=fresh&&reportedKop===policy.mainKop;
  const remaining=(field)=>matched?Math.floor(Number(latest.budget[field])*100+1e-8):null;
  const mainLeft=remaining("mainRemainingRub"),reserveLeft=remaining("reserveRemainingRub");
  return {policy,day,totalKop:policy.mainKop+RESERVE_KOP,production:{
   ledgerConnected:matched,meteredRub:matched?latest.budget.meteredRub:null,rollingMeteredRub:matched?latest.budget.rollingMeteredRub??null:null,mainSpentKop:mainLeft===null?null:policy.mainKop-mainLeft,
   reserveSpentKop:reserveLeft===null?null:RESERVE_KOP-reserveLeft,reserveRemainingKop:reserveLeft,
   activationReason:matched?latest.reserveReasons?.map(x=>x.reason).join(", ")||null:null,
-  reported:latest?{...latest,stale:!fresh}:null,policyMismatch:policy.mainKop!==DEFAULT_MAIN_KOP
+  reported:latest?{...latest,stale:!fresh}:null,policyMismatch:fresh&&reportedKop!==policy.mainKop
  },financialStatus:{mode:"read_only",observedAt:now,production:holdInfo(productionHold),chat:holdInfo(chatHold),ledgerReportFresh:fresh,providerFinality:"not_verified_by_panel"},chat:{limitRub:agent.dailyRub,opusDailyRub:agent.opusDailyRub,opusAccountedRub:chat.opusAccountedRub??(chat.calls?null:0),confirmedRub:chat.confirmedRub??(chat.calls?null:0),accountedRub:chat.reserved,calls:chat.calls,chargeHold:Boolean(chatHold),productionHold:Boolean(productionHold)},executionEnabled:false};
 }
 export async function writeBudget(storage,data,now=Date.now()){
