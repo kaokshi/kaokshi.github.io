@@ -1,6 +1,6 @@
 # Claudy migration: billing acceptance gate
 
-Status: owner chat may use Claudy as an owner-selected provider (settlement by monthly-counter delta, see the 2026-11-28 owner decision below). Production, development and the Python editorial executor stay staged with no paid Claudy dispatch. Existing RouterAI holds and receipts are not changed.
+Status: owner chat may use Claudy as an owner-selected provider (settlement by monthly-counter delta, see the 2026-11-28 owner decision below). The Python editorial executor can route individual Claude roles through Claudy behind an explicit opt-in (see "Editorial executor route", owner decision 2026-11-28/29). RouterAI stays the default; orders without a Claudy role keep byte-identical bodies, fingerprints and receipts. Development stays staged.
 
 ## Verified
 - Native Messages API for Sonnet and Opus worked in isolated tests.
@@ -58,3 +58,38 @@ The earlier statement that counter differences must not be labelled as individua
 - The adapter's per-model rates are estimates used only for the bound. If Claudy raises prices above them, requests show as overruns and block the day.
 - A Claudy chat hold shares `agent:charge-hold` with RouterAI, so an unresolved Claudy hold also blocks RouterAI chat and model-policy changes (`financial_hold`). It does not block production claims (`claimProduction`), which run on the separate RouterAI account.
 - An unknown hold whose counter later cannot prove attribution (for example, more spend on the key) cannot be reconciled from the counter. It then needs a separate owner decision; the code does not offer a manual override.
+
+## Editorial executor route, owner decision 2026-11-28/29
+Owner quotes: "Что касается Claudy - да", "подключи Claudy сразу". Scope: the Python article executor (`src/editorial_zen_executor.py`), roles `plan`, `draft`, `edit` and `visual_plan` (the visual plan, article visual review and every image check). Images stay on RouterAI/Seedream. Publication, RSS and thresholds are unchanged.
+
+### Selection (hash-pinned, per order)
+- The owner policy (`telegram-control/model-settings.mjs`) may carry `providers: {role: "routerai" | "claudy"}`. It is stored, hashed and sent **only when at least one role is `claudy`**. The hash input becomes `[[role, model, reasoning, provider], ...]`; without a Claudy role it stays `[[role, model, reasoning], ...]`, so every existing revision, ack and order pin keeps its hash. Python twin: `validate_providers` / `settings_canonical` in `src/editorial_zen_core.py`. A shared test vector (`ca5d5f35…6511`) checks parity in both languages.
+- A role may use Claudy only for a model with configured adapter rates (Claude Sonnet 5.5, Claude Opus 5.5) and only while the Worker binding `ZEN_CLAUDY_EDITORIAL_ENABLED=true` is set. Images can never be Claudy. `draft` and `edit` must still be different models.
+- Each order keeps the policy revision pinned at submission. The executor reads the route from that pin only; changing the policy later never moves a running order.
+
+### Keys and gates
+- Key: `CLAUDY_EDITORIAL_API_KEY`, the production-role key from `claudy-role-keys.mjs`. It is exposed to the runner only when the repository variable `ZEN_CLAUDY_EDITORIAL_ENABLED` is `true` (`.github/workflows/zen-core-intake-runner.yml`) and is never bound to the Worker. Without it, an order that pins a Claudy role blocks with `claudy_execution_disabled` before any call.
+- Single flight: a separate Worker lock `account:claudy-editorial-hold` (`account.mjs`, lane `claudy_editorial`). Claudy is a separate account, so this lock does not take or wait for the RouterAI production hold or the chat hold, and vice versa. A Claudy hold does block model-policy changes (`financial_hold`), like the other holds. The local ledger still allows one unsettled request at a time across all providers.
+- After an owner releases an uncertain Claudy operation (`bounded_uncertain`), the next Claudy claim waits 120 s so a late upstream charge cannot land in the next baseline.
+
+### Exact settlement rule (`MeteredRouter.claudy_request`, `counter_settlement` in `src/editorial_claudy.py`)
+1. No saved reply and no saved baseline: read `GET /v1/me`; require a consistent key counter (`left = limit - spent` within 0.02 RUB), `key.left >= bound + hold` and account balance `>= bound + hold`.
+2. Reserve the bound in the ledger (`reserve_call`, `request_already_seen` unchanged), then claim the Claudy lane.
+3. Inside the lane read `GET /v1/me` again and repeat the check, re-check owner control, then persist this read immutably as `requests/<stage>.claudy-before.json`. If anything fails before that write, the request was not sent: the reservation is released (`release_unsent`) and the lane closed `not_sent`.
+4. Send one `POST /v1/messages` with the native body. Never resend. No HTTP answer: the reservation and lane stay (`claudy_transport_unconfirmed`); a later run sees the baseline without a reply and stops with `claudy_reply_missing_after_dispatch`.
+5. Persist the reply (or the HTTP failure status) as `requests/<stage>.json` with fingerprint `digest(json_bytes({"path": "claudy:/v1/messages", "body": native_body}))`, then read `GET /v1/me` and persist it as `requests/<stage>.claudy-after.json`.
+6. `delta = after.spent_this_month - before.spent_this_month`. **Settled** only if both reads are ok and consistent, same UTC month and `monthly_limit`, reads at most 100 s apart, `0 <= delta <= bound` (the reservation), and not (`delta = 0` while the reply reported output tokens). The settlement is written as `requests/<stage>.claudy-settlement.json`, booked with `settle`, and the lane closed `settled`. HTTP failures are settled the same way and then stop the stage (`claudy_http_<status>`).
+7. **Overrun** (`delta > bound`) and **unknown** (anything else) are never booked: the reservation stays unsettled, the lane stays held, the stage stops with `claudy_counter_overrun` or `claudy_settlement_<reason>`. Replays reuse the saved reply and counters and reach the same outcome without a new request or a new counter read.
+
+### Owner reconciliation
+- `python -m src.editorial_zen_finance_recovery audit --lane claudy_editorial` shows the Claudy hold.
+- `close-settled --lane claudy_editorial --operation <op> --confirm` closes a lane whose ledger entry is already settled (e.g. a lost close receipt).
+- `owner-waive --lane claudy_editorial --expected-reserve <rub> --confirm` releases an overrun/unknown operation, keeps the full reservation as a risk buffer and records it as not final. `close-bounded` is RouterAI-only.
+
+### Residual risks
+- Attribution rests on the editorial key being used only by this executor. Spend from the cabinet or another tool on the same key between the two reads is charged to the article if it fits the bound, or turns into an overrun. Both directions overstate, never understate.
+- A partial counter lag (counter updated with a smaller amount by the second read) cannot be detected. A full lag with output tokens stays unknown.
+- The reservation uses the adapter's estimated rates (30/150 and 45/225 RUB per million for Sonnet/Opus), doubled input and the full `max_tokens` including the thinking headroom (low +2000, medium +4000, high +8000). Image bytes are counted as input tokens, which overstates image checks. If Claudy prices rise above these rates, requests show as overruns and stop the lane until reconciled.
+- Claudy's billing month boundary and timezone are undocumented; a reset between the reads is detected (spent decreases or the UTC month changes) and stays unknown.
+- There is no counter-based owner reconcile for the executor yet: an unknown operation is closed only by the owner waiver.
+- No paid Claudy editorial request has been run. The first live run should be a single plan stage with the owner watching the counter in the Claudy cabinet.

@@ -9,6 +9,9 @@ from time import monotonic
 from threading import Lock
 from types import SimpleNamespace
 
+from .editorial_claudy import (CLAUDY_PATH, EDITORIAL_LANE, RATES as CLAUDY_RATES, ClaudyUnconfirmed,
+                               configured_claudy, counter_eligible, counter_settlement, editorial_request,
+                               inspect_response, request_bound)
 from .editorial_cinema import (archive_film_identity, archive_source_record, eligible_year, has_usable_stills,
                                verify_original_year)
 from .editorial_images import ImageIndex
@@ -18,7 +21,8 @@ from .editorial_http import Blocked
 from .editorial_review import qa, sources
 from .editorial_no_repeat import topic_duplicate_reason
 from .editorial_routerai import UnsafeToTest, call, credits
-from .editorial_routerai_two_articles import MODELS, ROOT, Spend, cinema_key, evaluate_channel, json_bytes, money, safe_reason
+from .editorial_routerai_two_articles import (MODELS, ROOT, SYSTEM, Spend, cinema_key, evaluate_channel, json_bytes,
+                                              money, safe_reason)
 from .editorial_zen_cloud import CloudCore, GitHubStore
 from .editorial_zen_core import CONFIG, STAGES, CoreBlocked
 from .editorial_zen_recovery import release_blocked_stage
@@ -77,12 +81,15 @@ def seed_rights_verified(store):
 
 class MeteredRouter(Spend):
     """Use the shared provider payloads, with durable reservations and response replay."""
-    def __init__(self, session, token, *, transport=call, balance=credits, use_seedream=True):
+    def __init__(self, session, token, *, transport=call, balance=credits, use_seedream=True, claudy=None):
         if not token:
             raise CoreBlocked("routerai_api_key_missing")
         self.session, self.token, self.transport, self.balance = session, token, transport, balance
         self.report = {"calls": []}
         self.models = dict(MODELS)
+        # Executor role -> "claudy" only when the order's pinned settings chose it.
+        self.providers = {}
+        self.claudy = None
         self.reasoning = {"brain": "off", "draft": "low", "edit": "low", "visual_plan": "low"}
         spec = getattr(session, "plan", {}).get("editorialSettings")
         if spec is not None:
@@ -97,10 +104,23 @@ class MeteredRouter(Spend):
                 raise CoreBlocked("unsupported_pinned_model_route")
             self.models.update(brain=selected["plan"], draft=selected["draft"], edit=selected["edit"],
                                 visual_plan=selected["visual_plan"])
-            if any(self.models[r] not in WRITE_MODELS["/chat/completions"] for r in ("brain", "draft", "edit", "visual_plan")):
+            if "providers" in checked:
+                pinned = checked["providers"]
+                self.providers = {role: "claudy" for role, name in (("brain", "plan"), ("draft", "draft"),
+                                                                    ("edit", "edit"), ("visual_plan", "visual_plan"))
+                                  if pinned[name] == "claudy"}
+                if any(self.models[r] not in CLAUDY_RATES for r in self.providers):
+                    raise CoreBlocked("claudy_model_not_configured")
+                if claudy is None:
+                    raise CoreBlocked("claudy_execution_disabled")
+                self.claudy = claudy
+            if any(self.models[r] not in WRITE_MODELS["/chat/completions"]
+                   for r in ("brain", "draft", "edit", "visual_plan") if r not in self.providers):
                 raise CoreBlocked("routerai_model_not_allowlisted")
         catalog = transport("/models", token, limit=8_000_000, exact_numbers=True).get("data", [])
-        required = set(self.models.values()) if use_seedream else set(self.models.values()) - {self.models["image"]}
+        # Only models routed through RouterAI need a RouterAI catalogue price.
+        routed = {self.models[r] for r in self.models if r not in self.providers}
+        required = routed if use_seedream else routed - {self.models["image"]}
         self.prices = {}
         for row in catalog:
             if row.get("id") in required:
@@ -116,7 +136,121 @@ class MeteredRouter(Spend):
     def chat(self, channel, stage, role, prompt, cap, **kwargs):
         if role == "brain" and "visual_plan" in self.models and classify(stage, role)[0] != "plan":
             role = "visual_plan"
+        if self.providers.get(role) == "claudy":
+            return self.claudy_chat(channel, stage, role, prompt, cap, **kwargs)
         return super().chat(channel, stage, role, prompt, cap, **kwargs)
+
+    def claudy_chat(self, channel, stage, role, prompt, cap, *, pictures=(), reserve=0):
+        model = self.models[role]
+        try:
+            body = editorial_request(model, SYSTEM, prompt, pictures, self.reasoning.get(role, "off"), cap)
+            bound = money(request_bound(model, body)["estimated_upper_rub"])
+        except ValueError as exc:
+            raise CoreBlocked(str(exc)) from None
+        answer = self.claudy_request(channel, stage, role, body, bound, reserve=reserve)
+        # Settlement is independent of content quality: a charged reply is booked first.
+        checked = inspect_response(model, body, answer)
+        self.report["calls"][-1]["finish_reason"] = "stop" if checked["accepted"] else "other"
+        if not checked["accepted"]:
+            raise UnsafeToTest(checked["reason"])
+        return checked["text"]
+
+    def claudy_request(self, channel, stage, role, body, bound, *, reserve=0):
+        """One Claudy call settled from the editorial key's monthly counter delta.
+
+        Never resent and never settled from an estimate. Durable immutable artifacts
+        per stage: the counter read before dispatch, the reply (or HTTP failure),
+        the counter read after it, and the settlement record.
+        """
+        phase, reason, slot = classify(stage, "brain" if role == "visual_plan" else role)
+        operation = self.session.article + "/" + stage
+        fingerprint = digest(json_bytes({"path": CLAUDY_PATH, "body": body}))
+        name, before_name = f"requests/{stage}.json", f"requests/{stage}.claudy-before.json"
+        after_name, settled_name = f"requests/{stage}.claudy-after.json", f"requests/{stage}.claudy-settlement.json"
+        needed = bound + money(reserve)
+        response = self.session.read(name)
+        if response is None:
+            if self.session.read(before_name) is not None:
+                # Dispatched without a durable reply: it may have been charged. Never resend.
+                raise CoreBlocked("claudy_reply_missing_after_dispatch")
+            if self.session.account is None:
+                raise CoreBlocked("claudy_single_flight_unavailable")
+            if self.session.paid_call_cutoff is not None and monotonic() >= self.session.paid_call_cutoff:
+                raise Pause("pilot_paid_call_deadline")
+            self.session.permit(phase)
+            if not counter_eligible(self.claudy.counter(), needed):
+                raise CoreBlocked("claudy_balance_or_counter_unverified")
+            self.session.core.access(
+                lambda core: core.reserve_call(operation, self.session.article, phase, reason, bound, slot=slot,
+                                               hold=reserve), change=True)
+            try:
+                self.session.account_call("claim", operation, lane=EDITORIAL_LANE)
+            except CoreBlocked as exc:
+                if str(exc) == "account_claim_rejected":
+                    self.session.core.access(lambda core: core.release_unsent(operation), change=True)
+                raise
+            try:
+                # The single-flight lane is held: this read is the attribution baseline.
+                before = self.claudy.counter()
+                if not counter_eligible(before, needed):
+                    raise CoreBlocked("claudy_balance_or_counter_unverified")
+                self.session.check_control()
+                self.session.save(before_name, json_bytes({
+                    "schema": "zen-core/claudy-counter-v1", "operation": operation, "model": body["model"],
+                    "fingerprint": fingerprint, "boundRub": str(bound), "counter": before}))
+            except Exception:
+                # Definitely not sent while no baseline is persisted. Release the lane at zero.
+                if self.session.read(before_name) is None:
+                    self.session.core.access(lambda core: core.release_unsent(operation), change=True)
+                    self.session.account_call("close", operation, "not_sent", lane=EDITORIAL_LANE)
+                raise
+            try:
+                status, answer, request_id = self.claudy.send(body)
+            except ClaudyUnconfirmed:
+                # Keep the reservation and the lane until the owner reconciles.
+                raise CoreBlocked("claudy_transport_unconfirmed") from None
+            record = {"fingerprint": fingerprint, "provider": "claudy", "httpStatus": status,
+                      "requestId": request_id, "answer": answer}
+            self.session.save(name, json.dumps(record, ensure_ascii=False, default=str).encode())
+            after = self.claudy.counter()
+            self.session.save(after_name, json_bytes({"schema": "zen-core/claudy-counter-v1",
+                                                      "operation": operation, "counter": after}))
+        else:
+            record = json.loads(response)
+            if record.get("fingerprint") != fingerprint or record.get("provider") != "claudy":
+                raise CoreBlocked("paid_checkpoint_input_changed")
+        answer = record["answer"] if isinstance(record.get("answer"), dict) else {}
+        prior = self.session.read(settled_name)
+        if prior is not None:
+            actual = money(json.loads(prior)["costRub"])
+        else:
+            saved_before, saved_after = self.session.read(before_name), self.session.read(after_name)
+            if saved_before is None or saved_after is None:
+                raise CoreBlocked("claudy_settlement_counter_missing")
+            baseline = json.loads(saved_before)
+            if baseline.get("fingerprint") != fingerprint or money(baseline.get("boundRub")) != bound:
+                raise CoreBlocked("paid_checkpoint_input_changed")
+            usage = answer.get("usage") if isinstance(answer.get("usage"), dict) else {}
+            # A missing usage block on a 200 counts as output, so a lagging counter stays unknown.
+            produced = usage["output_tokens"] if type(usage.get("output_tokens")) is int else (
+                1 if record.get("httpStatus") == 200 else 0)
+            result = counter_settlement(baseline["counter"], json.loads(saved_after)["counter"], bound,
+                                        responded=True, output_tokens=produced)
+            if result["outcome"] == "overrun":
+                raise CoreBlocked("claudy_counter_overrun")
+            if result["outcome"] != "settled":
+                raise CoreBlocked("claudy_settlement_" + result["reason"])
+            actual = money(result["cost_rub"])
+            self.session.save(settled_name, json_bytes({
+                "schema": "zen-core/claudy-settlement-v1", "operation": operation, "costRub": str(actual),
+                "boundRub": str(bound), "source": result["source"], "requestId": record.get("requestId")}))
+        self.session.core.access(lambda core: core.settle(operation, actual), change=True)
+        self.session.account_call("close", operation, "settled", lane=EDITORIAL_LANE)
+        self.report["calls"].append({"operation": operation, "model": self.models[role], "provider": "claudy",
+                                     "cost_rub": str(actual), "replayed": response is not None})
+        if record.get("httpStatus") != 200:
+            raise CoreBlocked("claudy_http_" + str(record.get("httpStatus")))
+        return answer
 
     def price(self, role, name, unit):
         row = self.prices[self.models[role]]
@@ -260,9 +394,11 @@ class Session:
             "SELECT 1 FROM spend s JOIN bounded_uncertain_charges b ON b.request = s.id "
             "WHERE s.id=? AND s.article=? AND s.actual IS NULL", (operation, self.article)).fetchone() is not None)
 
-    def account_call(self, action, operation, outcome=None):
+    def account_call(self, action, operation, outcome=None, *, lane=None):
         if self.account is not None:
-            return self.account(action, self.article.split("/", 1)[0], operation, outcome)
+            if lane is None:
+                return self.account(action, self.article.split("/", 1)[0], operation, outcome)
+            return self.account(action, self.article.split("/", 1)[0], operation, outcome, lane=lane)
 
     def check_control(self):
         if self.guard is not None:
@@ -481,7 +617,7 @@ class Session:
         self.permit("package")
 
 
-def execute(core, article, token, *, target=None, transport=call, balance=credits, pipeline=evaluate_channel, guard=None, account=None, paid_call_cutoff=None):
+def execute(core, article, token, *, target=None, transport=call, balance=credits, pipeline=evaluate_channel, guard=None, account=None, paid_call_cutoff=None, claudy=None):
     if target is not None and target not in STAGES:
         raise CoreBlocked("unknown_target_stage")
     session = Session(core, article, target=target, guard=guard or configured_guard())
@@ -496,7 +632,8 @@ def execute(core, article, token, *, target=None, transport=call, balance=credit
     if image_policy == "seedream" and not seed_rights_verified(core.store):
         raise CoreBlocked("seedream_commercial_terms_unverified")
     router = MeteredRouter(session, token, transport=transport, balance=balance,
-                           use_seedream=image_policy == "seedream")
+                           use_seedream=image_policy == "seedream",
+                           claudy=claudy if claudy is not None else configured_claudy())
     from .editorial_archive import archive
 
     report = {"articles": {}}

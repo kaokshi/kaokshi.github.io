@@ -122,6 +122,9 @@ async function main(){
   const value=process.env[name];
   if(value)bindings.push({type:"secret_text",name,text:value});
  }
+ // Owner opt-in for the Claudy editorial lane (account claim + model settings). No key is bound here.
+ if(["true","false"].includes(process.env.ZEN_CLAUDY_EDITORIAL_ENABLED))
+  bindings.push({type:"plain_text",name:"ZEN_CLAUDY_EDITORIAL_ENABLED",text:process.env.ZEN_CLAUDY_EDITORIAL_ENABLED});
  if(["true","false"].includes(process.env.ZEN_STUDIO_SYNC_ENABLED))
   bindings.push({type:"plain_text",name:"ZEN_STUDIO_SYNC_ENABLED",text:process.env.ZEN_STUDIO_SYNC_ENABLED});
  const hasJournal=Array.isArray(settings?.bindings)&&settings.bindings.some(b=>b.name==="REVIEW_JOURNAL"&&b.type==="durable_object_namespace"&&b.class_name==="ReviewJournal");

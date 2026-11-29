@@ -130,7 +130,7 @@ export class CoreHandler {
    const {current:claudy,movement}=await this.claudyTelemetry(key,now);
    return Response.json({...budget,providers:{claudy:{...claudy,movement,credentialRole:"chat",balanceScope:"account",paidChatEnabled:Boolean(key)&&(await readAgentSettings(this.storage)).provider==="claudy",settlement:"monthly_counter_delta_single_flight"}}});
   }
-  if(request.method==="GET"&&url.pathname=="/core/models"){await refreshCatalogue(this.storage,this.env,defaultCatalogue().map(m=>m.id));return Response.json(await readModels(this.storage));}
+  if(request.method==="GET"&&url.pathname=="/core/models"){await refreshCatalogue(this.storage,this.env,defaultCatalogue().map(m=>m.id));return Response.json(await readModels(this.storage,undefined,{claudyEnabled:this.env?.ZEN_CLAUDY_EDITORIAL_ENABLED==="true"}));}
   if(request.method==="GET"&&url.pathname==="/core/jobs"){
    const [jobs,readiness,budget,ops,settings]=await Promise.all([jobsView(this.storage),productionReadiness(),
     readBudget(this.storage,now),opsState(this.storage),this.state()]);
@@ -149,7 +149,7 @@ export class CoreHandler {
   if(url.pathname==="/core/developer/action"){const result=await developerAction(this.storage,d,now);return Response.json(result,{status:result.status??200});}
   if(url.pathname=="/core/models/settings"){await refreshCatalogue(this.storage,this.env,defaultCatalogue().map(m=>m.id),now);
    // The owner changes the requested model policy; existing orders keep their own pin.
-   const r=await writeModels(this.storage,d,now);
+   const r=await writeModels(this.storage,d,now,undefined,{claudyEnabled:this.env?.ZEN_CLAUDY_EDITORIAL_ENABLED==="true"});
    return Response.json(r.body,{status:r.status});
   }
   if(url.pathname==="/core/probe"){const r=await runProbe(this.storage,d,now);return Response.json(r.body,{status:r.status});}
@@ -159,7 +159,7 @@ export class CoreHandler {
   if(url.pathname==="/core/ops/settings"){const r=await updateOps(this.storage,d,now,initial);if(r.status===200)await this.scheduleAlarm(now);return Response.json(r.body,{status:r.status});}
   if(url.pathname==="/core/budget/settings"){const r=await writeBudget(this.storage,d,now);return Response.json(r.body,{status:r.status});}
   if(url.pathname==="/core/receipt"){const r=await recordReceipt(this.storage,d,now);if(r.receipt&&r.events?.length){try{await notifyReceipt(this.storage,this.env,r.receipt,r.events,now);}catch{}}return Response.json(r.body,{status:r.status});}
-  if(url.pathname==="/core/account"){const r=await accountView(this.storage,d,now,this.env?.ZEN_CORE_EXECUTION_ENABLED==="true");return Response.json(r.body,{status:r.status});}
+  if(url.pathname==="/core/account"){const r=await accountView(this.storage,d,now,this.env?.ZEN_CORE_EXECUTION_ENABLED==="true",this.env?.ZEN_CLAUDY_EDITORIAL_ENABLED==="true");return Response.json(r.body,{status:r.status});}
   if(url.pathname==="/core/queue"){const r=await queueView(this.storage,d.cursor??null);return Response.json(r.body,{status:r.status});}
   if(url.pathname==="/core/control"){const r=await controlView(this.storage,d.id,now,this.env?.ZEN_CORE_EXECUTION_ENABLED==="true");return Response.json(r.body,{status:r.status});}
   if(url.pathname==="/core/executor-settings"){

@@ -25,7 +25,7 @@ async function renderModelPolicy(root){
  e("h3","Политика редакции · ревизия "+d.requested.revision,head);
  e("p",d.pendingSync||d.executorSync!=="acknowledged"?"Исполнитель ещё не подтвердил эту ревизию.":"Исполнитель работает на подтверждённой ревизии "+d.effective.revision+".",head);
  const note=e("p",null,root);note.className="muted";
- note.textContent="Действующий маршрут исполнителя: RouterAI. Claude через Claudy — подготовленный маршрут, платное исполнение пока отключено. Уже созданные заказы сохраняют свою ревизию.";
+ note.textContent=d.claudyExecutionEnabled?"RouterAI — маршрут по умолчанию. Claude Sonnet и Opus можно направить через Claudy для отдельных ролей: стоимость запроса — изменение месячного счётчика редакционного ключа до и после одного запроса; при сомнении списание остаётся на сверке. Уже созданные заказы сохраняют свою ревизию.":"Действующий маршрут исполнителя: RouterAI. Claude через Claudy — подготовленный маршрут, платное исполнение пока отключено. Уже созданные заказы сохраняют свою ревизию.";
  const providers=new Map((d.providerPlan||[]).map(m=>[m.id,m]));
  const roles=e("div",null,root);roles.className="core-row";
  for(const role of d.roles){
@@ -33,20 +33,37 @@ async function renderModelPolicy(root){
   e("h2",role.role,block);
   const current=d.requested.models[role.id];
   const line=e("p",null,block);line.className="muted";
-  line.textContent="Текущая настройка: "+modelName(current)+" · "+(d.requested.reasoning[role.id]||"off")+" · действующий маршрут RouterAI";
+  const currentRoute=(d.requested.providers||{})[role.id]||"routerai";
+  line.textContent="Текущая настройка: "+modelName(current)+" · "+(d.requested.reasoning[role.id]||"off")+" · маршрут "+(currentRoute==="claudy"?"Claudy":"RouterAI");
   const target=providers.get(current);
-  if(target?.targetProvider==="claudy")e("p","Целевой маршрут: Claudy · платное исполнение отключено",block).className="muted";
+  if(target?.targetProvider==="claudy"&&currentRoute!=="claudy")e("p",d.claudyExecutionEnabled?"Эту роль можно выполнять через Claudy":"Целевой маршрут: Claudy · платное исполнение отключено",block).className="muted";
   const pick=e("select",null,block);pick.className="review-input";pick.setAttribute("aria-label","Модель роли "+role.role);
   const catalogue=new Map(d.catalogue.map(m=>[m.id,m]));
+  const claudyReady=id=>d.claudyExecutionEnabled===true&&role.capability==="text"&&providers.get(id)?.executionEnabled===true&&providers.get(id)?.rateStatus==="configured_estimate";
   for(const id of role.candidates){
    const model=catalogue.get(id);
    const option=e("option",null,pick);
    option.value=id;
    const planned=providers.get(id);
-   option.textContent=modelName(id)+" · RouterAI"+(planned?.targetProvider==="claudy"?" → Claudy (план)":"")+(model?.priceVerified?"":" · тариф RouterAI не подтверждён");
-   option.disabled=id!==current&&(!model||model.available!==true||model.priceVerified!==true);
+   const viaRouter=Boolean(model&&model.available===true&&model.priceVerified===true);
+   option.textContent=modelName(id)+" · RouterAI"+(planned?.targetProvider==="claudy"?(claudyReady(id)?" или Claudy":" → Claudy (план)"):"")+(model?.priceVerified?"":" · тариф RouterAI не подтверждён");
+   option.disabled=id!==current&&!viaRouter&&!claudyReady(id);
    if(id===current)option.selected=true;
   }
+  const route=e("select",null,block);route.className="review-input";route.setAttribute("aria-label","Маршрут роли "+role.role);
+  for(const p of ["routerai","claudy"]){
+   const option=e("option",null,route);option.value=p;option.textContent=p==="claudy"?"Маршрут: Claudy · списание по счётчику ключа":"Маршрут: RouterAI · списание по чеку";
+   if(p===currentRoute)option.selected=true;
+  }
+  const syncRoute=()=>{
+   const claudy=route.querySelector?route.querySelector("option[value=claudy]"):null;
+   const ok=claudyReady(pick.value);
+   if(claudy)claudy.disabled=!ok&&currentRoute!=="claudy";
+   if(!ok&&route.value==="claudy"&&currentRoute!=="claudy")route.value="routerai";
+  };
+  syncRoute();
+  pick.addEventListener("change",syncRoute);
+  if(role.capability==="image")route.disabled=true;
   const level=e("select",null,block);level.className="review-input";level.setAttribute("aria-label","Уровень мышления роли "+role.role);
   if(role.capability==="image"){
    const option=e("option",null,level);option.value="off";option.textContent="Мышление не применяется";option.selected=true;level.disabled=true;
@@ -59,11 +76,12 @@ async function renderModelPolicy(root){
   const apply=e("button","Сохранить роль",block);apply.className="review-action";
   apply.addEventListener("click",async()=>{
    const models={...d.requested.models},reasoning={...d.requested.reasoning};
-   models[role.id]=pick.value;reasoning[role.id]=level.value;
-   if(!window.confirm("Сохранить выбранную модель и уровень мышления для новых заказов?"))return;
+   const routes=Object.fromEntries(d.roles.map(r=>[r.id,(d.requested.providers||{})[r.id]||"routerai"]));
+   models[role.id]=pick.value;reasoning[role.id]=level.value;routes[role.id]=route.value;
+   if(!window.confirm("Сохранить выбранную модель, маршрут и уровень мышления для новых заказов?"))return;
    apply.disabled=true;
    try{
-    await coreRequest("/api/core/models/settings",{confirm:true,revision:d.requested.revision,action:"set",models,reasoning});
+    await coreRequest("/api/core/models/settings",{confirm:true,revision:d.requested.revision,action:"set",models,reasoning,providers:routes});
     await renderModelPolicy(root);
    }catch(err){apply.disabled=false;window.alert(err.message);}
   });
@@ -85,8 +103,8 @@ async function renderModelPolicy(root){
   line.textContent=modelName(model.id)+": "+(parts.join(" · ")||"тариф не указан");
  }
  const future=e("article",null,prices);future.className="mode-panel";
- e("h2","Claudy · целевой маршрут",future);
- e("p","Расчётные тарифы адаптера, не подтверждение фактического списания. Платный запуск ещё отключён.",future).className="muted";
+ e("h2",d.claudyExecutionEnabled?"Claudy · маршрут по выбору":"Claudy · целевой маршрут",future);
+ e("p",d.claudyExecutionEnabled?"Расчётные тарифы адаптера задают только резерв. Фактическое списание — изменение месячного счётчика редакционного ключа.":"Расчётные тарифы адаптера, не подтверждение фактического списания. Платный запуск ещё отключён.",future).className="muted";
  for(const p of providers.values())if(p.targetProvider==="claudy"){
   const rate=p.rateStatus==="configured_estimate"?"ввод "+money2(p.inputRubPerMillion)+" / млн · вывод "+money2(p.outputRubPerMillion)+" / млн":"тариф и маршрут не настроены";
   e("p",modelName(p.id)+": "+rate,future).className="muted";
@@ -99,7 +117,8 @@ async function renderModelPolicy(root){
   const line=e("p",null,historyBlock);line.className="muted";
   const models=Object.keys(entry.models).map(id=>id+" → "+modelName(entry.models[id])).join(", ");
   const levels=Object.keys(entry.reasoning||{}).map(id=>id+" "+entry.reasoning[id]).join(", ");
-  line.textContent="Ревизия "+entry.revision+": "+models+" (мышление: "+levels+")";
+  const routed=Object.keys(entry.providers||{}).filter(id=>entry.providers[id]==="claudy");
+  line.textContent="Ревизия "+entry.revision+": "+models+" (мышление: "+levels+")"+(routed.length?" · через Claudy: "+routed.join(", "):"");
  }
 }
 async function renderAgentSettings(root){

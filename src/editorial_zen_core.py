@@ -29,8 +29,30 @@ MODEL_ROLES = ("plan", "draft", "edit", "visual_plan", "images")
 REASONING_LEVELS = ("off", "low", "medium", "high")
 
 
+PROVIDERS = ("routerai", "claudy")
+
+
+def validate_providers(providers, models):
+    """Optional per-role provider map. Present only when at least one role uses Claudy,
+    so every settings envelope without it keeps its original hash and meaning."""
+    from .editorial_claudy import RATES
+    if (not isinstance(providers, dict) or set(providers) != set(MODEL_ROLES)
+            or any(providers[r] not in PROVIDERS for r in MODEL_ROLES)
+            or "claudy" not in providers.values() or providers["images"] != "routerai"
+            or any(providers[r] == "claudy" and models[r] not in RATES for r in MODEL_ROLES)):
+        raise CoreBlocked("invalid_editorial_settings")
+    return dict(providers)
+
+
+def settings_canonical(models, reasoning, providers=None):
+    """Hash input shared with telegram-control/model-settings.mjs (policyHash)."""
+    rows = [[r, models[r], reasoning[r]] + ([providers[r]] if providers else []) for r in MODEL_ROLES]
+    return json.dumps(rows, separators=(",", ":"), ensure_ascii=False)
+
+
 def validate_editorial_settings(settings):
-    if not isinstance(settings, dict) or set(settings) != {"models", "reasoning"}:
+    if not isinstance(settings, dict) or set(settings) not in ({"models", "reasoning"},
+                                                                {"models", "reasoning", "providers"}):
         raise CoreBlocked("invalid_editorial_settings")
     spec = settings["models"]
     if not isinstance(spec, dict) or set(spec) != {"revision", "hash", "value"}:
@@ -46,11 +68,14 @@ def validate_editorial_settings(settings):
             or any(level not in REASONING_LEVELS for level in reasoning.values())
             or reasoning["images"] != "off"):
         raise CoreBlocked("invalid_editorial_settings")
-    canonical = json.dumps([[r, models[r], reasoning[r]] for r in MODEL_ROLES], separators=(",", ":"), ensure_ascii=False)
-    if hashlib.sha256(canonical.encode()).hexdigest() != sha:
+    providers = validate_providers(settings["providers"], models) if "providers" in settings else None
+    if hashlib.sha256(settings_canonical(models, reasoning, providers).encode()).hexdigest() != sha:
         raise CoreBlocked("editorial_settings_hash_mismatch")
-    return {"models": {"revision": revision, "hash": sha, "value": dict(models)},
-            "reasoning": dict(reasoning)}
+    checked = {"models": {"revision": revision, "hash": sha, "value": dict(models)},
+               "reasoning": dict(reasoning)}
+    if providers is not None:
+        checked["providers"] = providers
+    return checked
 
 
 def amount(value):

@@ -28,19 +28,31 @@ def audit(core):
             "budget": core.budget(core.day())}
 
 
-def inspect(cloud, account, now=None):
+LANES = {None: "production", "claudy_editorial": "claudyEditorial"}
+
+
+def close(account, hold, operation, outcome, lane):
+    if lane is None:
+        return account("close", hold["id"], operation, outcome)
+    return account("close", hold["id"], operation, outcome, lane=lane)
+
+
+def inspect(cloud, account, now=None, *, lane=None):
+    if lane not in LANES:
+        raise CoreBlocked("invalid_account_lane")
     now = int(time.time() * 1000) if now is None else now
     state = account("status")
     if (not isinstance(state, dict) or state.get("schema") != "zen-core/account-status-v1"
             or state.get("executionEnabled") is not False
             or type(state.get("observedAt")) is not int
             or not now - 30000 <= state["observedAt"] <= now + 5000
-            or "production" not in state or "chat" not in state):
+            or "production" not in state or "chat" not in state or LANES[lane] not in state):
         raise CoreBlocked("account_status_invalid")
     # Never mistake a missing cloud checkpoint for an empty, reconciled ledger.
     if cloud.store.read(STATE)[0] is None:
         raise CoreBlocked("cloud_ledger_missing")
-    hold = state["production"]
+    # The Claudy editorial lane has its own lock on a separate account and key.
+    hold = state[LANES[lane]]
     if hold is not None and (not isinstance(hold, dict)
             or not isinstance(hold.get("id"), str) or not re.fullmatch(r"[-a-zA-Z0-9:]{1,120}", hold["id"])
             or not isinstance(hold.get("operation"), str)
@@ -73,16 +85,16 @@ def inspect(cloud, account, now=None):
             "executionEnabled": False, "publicationAuthorized": False}
 
 
-def recover(cloud, account, *, confirm=False, expected_operation=None, now=None):
+def recover(cloud, account, *, confirm=False, expected_operation=None, now=None, lane=None):
     if confirm is not True or not isinstance(expected_operation, str):
         raise CoreBlocked("explicit_recovery_confirmation_required")
-    report = inspect(cloud, account, now=now)
+    report = inspect(cloud, account, now=now, lane=lane)
     hold = report["productionHold"]
     if (not hold or hold["operation"] != expected_operation
             or report["productionRecovery"] != "settled_hold_can_close"):
         raise CoreBlocked("recovery_requires_settled_matching_operation")
     # Server checks the exact operation atomically, even if another hold appeared.
-    account("close", hold["id"], hold["operation"], "settled")
+    close(account, hold, hold["operation"], "settled", lane)
     return {"closedOperation": expected_operation, "confirmedRub": report["confirmedRub"],
             "executed": False, "publicationAuthorized": False}
 
@@ -117,7 +129,7 @@ def recover_bounded(cloud, account, evidence, *, confirm=False, now=None):
             "reservedRub": report["reservedRub"], "executed": False, "publicationAuthorized": False}
 
 
-def recover_owner_waived(cloud, account, *, confirm=False, expected_reserve=None, now=None):
+def recover_owner_waived(cloud, account, *, confirm=False, expected_reserve=None, now=None, lane=None):
     """Explicit owner write-off, not evidence of provider billing finality.
 
     Keep the reservation in budget as a conservative risk buffer; exclude it from
@@ -126,7 +138,7 @@ def recover_owner_waived(cloud, account, *, confirm=False, expected_reserve=None
     """
     if confirm is not True or expected_reserve is None:
         raise CoreBlocked("explicit_recovery_confirmation_required")
-    report = inspect(cloud, account, now=now)
+    report = inspect(cloud, account, now=now, lane=lane)
     hold = report["productionHold"]
     if (not hold or len(report["pending"]) != 1
             or report["productionRecovery"] not in
@@ -143,7 +155,7 @@ def recover_owner_waived(cloud, account, *, confirm=False, expected_reserve=None
     cloud.store.immutable("billing-evidence/" + sha + ".json", record)
     cloud.access(lambda core: core.retain_bounded_uncertain(
         operation, amount(expected_reserve), sha), change=True)
-    account("close", hold["id"], operation, "bounded_uncertain")
+    close(account, hold, operation, "bounded_uncertain", lane)
     return {"status": "owner_waived", "confirmedRub": None,
             "riskBufferRub": report["reservedRub"], "billingFinal": False,
             "executed": False, "publicationAuthorized": False}
@@ -156,21 +168,25 @@ def main():
     p.add_argument("--expected-reserve")
     p.add_argument("--evidence", type=Path)
     p.add_argument("--confirm", action="store_true")
+    p.add_argument("--lane", choices=("claudy_editorial",))
     args = p.parse_args()
     try:
         cloud = CloudCore(GitHubStore(os.getenv("EDITORIAL_PRIVATE_TOKEN")))
         account = configured_account()
         if args.command == "owner-waive":
             result = recover_owner_waived(cloud, account, confirm=args.confirm,
-                                          expected_reserve=args.expected_reserve)
+                                          expected_reserve=args.expected_reserve, lane=args.lane)
         elif args.command == "close-bounded":
+            if args.lane is not None:
+                raise CoreBlocked("claudy_lane_requires_close_settled_or_owner_waive")
             if not args.confirm or args.evidence is None:
                 raise CoreBlocked("explicit_recovery_confirmation_required")
             result = recover_bounded(cloud, account, args.evidence.read_bytes(), confirm=True)
         elif args.command == "close-settled":
-            result = recover(cloud, account, confirm=args.confirm, expected_operation=args.operation)
+            result = recover(cloud, account, confirm=args.confirm, expected_operation=args.operation,
+                             lane=args.lane)
         else:
-            result = inspect(cloud, account)
+            result = inspect(cloud, account, lane=args.lane)
         print(json.dumps(result, ensure_ascii=False))
         return 0
     except CoreBlocked as exc:

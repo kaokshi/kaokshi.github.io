@@ -82,14 +82,14 @@ async function controlSnapshot(tx,id,now,executionEnabled=false){
   const reason=ops.stopped?"emergency_paused":job?.status==="cancelled"?"job_cancelled":!intent?"job_unavailable":job.origin==="schedule"&&settings?.paused!==false?"schedule_paused":transition&&job.executorReceipt?.modeRevision!==transition.revision?"mode_sync_pending":effective!==mode?"mode_changed":mismatch?"budget_policy_mismatch":settingsBlocked?"model_settings_sync_pending":null;
   return {status:200,body:{schema:"zen-core/control-v1",jobId:id,observedAt:now,version:ops.version,mode,jobMode:effective??null,modeRevision:transition?.revision??0,stopped:ops.stopped,controlClear:reason===null,reason,executionEnabled:executionEnabled===true,publicationAuthorized:false,rssEnabled:false}};
 }
-export async function accountView(storage,d,now=Date.now(),executionEnabled=false){
+export async function accountView(storage,d,now=Date.now(),executionEnabled=false,claudyEnabled=false){
  if(d?.action==="status")return storage.transaction(tx=>accountStatus(tx,now,executionEnabled));
  if(!d||typeof d.id!=="string"||!/^[-a-zA-Z0-9:]{1,120}$/.test(d.id)||!["claim","close"].includes(d.action))return {status:400,body:{error:"invalid_account_request"}};
  return storage.transaction(async tx=>{
   if(d.action==="close")return closeProduction(tx,d,now);
   const control=(await controlSnapshot(tx,d.id,now,executionEnabled)).body;
   if(!control.controlClear||control.executionEnabled!==true)return {status:409,body:{error:"execution_disabled"}};
-  return claimProduction(tx,d,now);
+  return claimProduction(tx,d,now,{claudyEnabled});
  });
 }
 export async function bridgeRequest(request,env){
