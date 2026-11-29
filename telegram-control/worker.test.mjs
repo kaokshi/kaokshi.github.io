@@ -1,3 +1,4 @@
+import {chatMaxTokens} from "./agent-settings.mjs";
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import worker,{authorized,command} from './worker.mjs';
@@ -235,7 +236,7 @@ test("Qwen chat consent, persistent receipt, duplicate protection and confirmed 
   if(url.endsWith("/models"))return Response.json({data:[priceRow]});
   if(url.endsWith("/credits"))return Response.json({data:{credits:100}});
   assert.ok(url.endsWith("/chat/completions"));paid++;
-  const payload=JSON.parse(opts.body);assert.equal(payload.model,MODEL);assert.equal(payload.max_tokens,700);assert.deepEqual(JSON.parse(payload.messages[1].content).editorialMemory,notes);
+  const payload=JSON.parse(opts.body);assert.equal(payload.model,MODEL);assert.equal(payload.max_tokens,chatMaxTokens("medium"));assert.deepEqual(JSON.parse(payload.messages[1].content).editorialMemory,notes);
   return Response.json({model:MODEL,usage:{cost:0.01},choices:[{finish_reason:"stop",message:{content:JSON.stringify({reply:"Предлагаю расписание",proposal:plan})}}]});
  };
  try{

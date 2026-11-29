@@ -1,4 +1,5 @@
 // Synthetic fixtures only: fake keys, fake counters, fake replies. No network, no paid calls.
+import {chatMaxTokens} from "./agent-settings.mjs";
 import {test} from "node:test";
 import assert from "node:assert/strict";
 import {AgentHandler,dayKey} from "./agent.mjs";
@@ -277,7 +278,7 @@ test("the RouterAI default path is unchanged and never touches Claudy",async()=>
   if(url.endsWith("/models"))return Response.json({data:[{id:SONNET,pricing_units:{prompt:"token",completion:"token"},pricing:{prompt:"0.00001",completion:"0.00004"}}]});
   if(url.endsWith("/credits"))return Response.json({data:{credits:100}});
   const body=JSON.parse(opts.body);
-  assert.equal(body.max_tokens,700);
+  assert.equal(body.max_tokens,chatMaxTokens("medium"));
   return Response.json({model:SONNET,usage:{cost:0.02},choices:[{finish_reason:"stop",message:{content:JSON.stringify(reply)}}]});
  };
  try{
