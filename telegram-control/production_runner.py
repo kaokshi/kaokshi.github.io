@@ -251,9 +251,12 @@ def main():
             raise CoreBlocked("invalid_production_pilot_job")
         jobs = core.access(lambda c: c.snapshot())["jobs"]
         job = next((job for job in jobs if job["id"] == pilot), None)
-        if job is None or {row["channel"]: row["count"] for row in job["items"]} != {
-                "cinema": 2, "legends": 2, "science": 2}:
-            raise CoreBlocked("confirmed_six_article_pilot_required")
+        # Owner decision 2026-11-29: any confirmed order of up to six articles, at most
+        # two per channel, may run as a pilot (e.g. the articles still missing).
+        counts = {row["channel"]: row["count"] for row in job["items"]} if job else {}
+        if (job is None or not counts or set(counts) - {"cinema", "legends", "science"}
+                or any(type(n) is not int or not 1 <= n <= 2 for n in counts.values())):
+            raise CoreBlocked("confirmed_pilot_order_required")
     if channel is not None and not pilot:
         raise CoreBlocked("channel_requires_pilot_job")
     waive = os.getenv("ZEN_CORE_WAIVE_LANE", "")
