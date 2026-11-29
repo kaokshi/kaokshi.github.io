@@ -72,14 +72,23 @@ class FactExcerptsTest(unittest.TestCase):
         self.assertEqual(issues, [])
         self.assertEqual(len(verified), 1)
 
-    def test_paraphrased_or_too_many_excerpts_are_rejected(self):
-        for quote in (["Released in 2031", "Director: Fixture Person"],
-                      ["Release year: 2031", "Director: Fixture Person", "Cast: Another Fixture", "Synthetic card"],
-                      ["Director: Fixture Person"]):
+    def test_too_many_excerpts_or_unsourced_claims_are_rejected(self):
+        for claim, quote in (
+                ("The synthetic film from 2031 is directed by Fixture Person.",
+                 ["Release year: 2031", "Director: Fixture Person", "Cast: Another Fixture", "Synthetic card"]),
+                ("The synthetic film from 2032 is directed by Fixture Person.", ["Released in 2032"]),
+                ("The synthetic film is directed by Invented Somebody.", ["Director: Invented Somebody"])):
+            audit = {"claims": [{"claim": claim, "source": "S1", "quote": quote, "verdict": "supported"}]}
+            _, issues = fact_evidence(claim, audit, self.RECORDS)
+            self.assertTrue(issues, quote)
+
+    def test_paraphrased_quote_of_sourced_facts_is_accepted(self):
+        # Owner decision 2026-11-29: a paraphrased quote is fine when the names and
+        # numbers of the claim are all in the source.
+        for quote in (["Released in 2031", "Director: Fixture Person"], ["Director: Fixture Person"]):
             audit = {"claims": [{"claim": "The synthetic film from 2031 is directed by Fixture Person.",
                                  "source": "S1", "quote": quote, "verdict": "supported"}]}
-            _, issues = fact_evidence(self.TEXT, audit, self.RECORDS)
-            self.assertTrue(issues, quote)
+            self.assertEqual(fact_evidence(self.TEXT, audit, self.RECORDS)[1], [], quote)
 
     def test_single_string_quote_keeps_the_original_rule(self):
         audit = {"claims": [{"claim": "The synthetic film from 2031 is directed by Fixture Person.", "source": "S1",
