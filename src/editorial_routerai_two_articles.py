@@ -340,6 +340,13 @@ def plan_images(answer, sections, *, science=False, cinema=False, legacy=False, 
             if slot and not anchor_in_section(anchor, " ".join(sections[slot - 1]["paragraphs"])):
                 raise UnsafeToTest("image_plan_anchor_outside_section")
             scene["anchor"] = anchor
+        if (kind == "diagram" and science and active_policy() == "v2"
+                and template_contract(str(row.get("template", "")).strip()) is None):
+            # Policy v2: a schematic without an implemented template becomes a verified
+            # photo search for the same subject (owner decision 2026-11-29).
+            kind = scene["kind"] = "photo"
+            if not (isinstance(row.get("query"), str) and 4 <= len(row["query"].strip()) <= 130):
+                row = {**row, "query": scene["subject"][:130]}
         if kind == "photo" and not cinema:
             scene["query"] = field(row, "query", 130)
         if kind == "diagram":
