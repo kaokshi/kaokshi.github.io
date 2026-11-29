@@ -1,0 +1,152 @@
+"""Discover modern films with official editorial press stills on Disney UK Press.
+
+Owner decision 2026-11-29: the Wikimedia video catalogue has almost no films from
+1999 onwards, so recent films come from official press galleries ("Film still
+from <title>", editorial use). Each film is matched to exactly one Wikidata film
+item by its English label and the year in the gallery copyright line. Every still
+is downloaded, decoded and pinned by SHA-256; rights stay "not_checked" in the
+private package exactly as for the existing press stills.
+"""
+from collections import Counter
+from html import unescape
+import json
+import re
+from urllib.parse import urlencode, urlsplit
+
+from .editorial_cinema import DISNEY_IMAGE_CDN, DISNEY_PRESS, eligible_year
+from .editorial_http import Blocked, request
+from .editorial_memory import digest
+
+SITEMAP = f"https://{DISNEY_PRESS}/sitemap.xml"
+QUERY = "https://query.wikidata.org/sparql"
+SKIP = re.compile(r"premiere|event|chapter|episode|-s[0-9]+-|-1[0-9]{2}$|-[0-9]{3}$|jeff-goldblum|muppets-now|"
+                  r"high-school-musical|secrets-of-the-whales|love-victor|cast-photos|press-conference|pixar-fest|"
+                  r"inside-pixar|theme-park|parks|merch")
+SLIDE = re.compile(r'<li[^>]*data-id="([^"]+)"[^>]*aria-label="Slide: ([^"]*)"[^>]*>.*?'
+                   r'<img[^>]*src="(https://lumiere-a\.akamaihd\.net/v1/images/[^"]+)"[^>]*alt="([^"]*)"', re.S)
+MAX_GALLERIES = 400
+MAX_STILL_BYTES = 8_000_000
+
+
+def gallery_urls(fetch=request):
+    """Gallery pages from the press sitemap, newest last in the file, so read it backwards."""
+    index = fetch(SITEMAP, (DISNEY_PRESS,), timeout=15, limit=200_000).decode("utf-8", "replace")
+    urls = []
+    for sitemap in re.findall(r"<loc>([^<]+)</loc>", index):
+        if urlsplit(sitemap).hostname != DISNEY_PRESS:
+            continue
+        body = fetch(unescape(sitemap), (DISNEY_PRESS,), timeout=20, limit=3_000_000).decode("utf-8", "replace")
+        urls += [unescape(u) for u in re.findall(r"<loc>([^<]+/gallery/[^<]+)</loc>", body)]
+    picked = [u for u in reversed(urls) if not SKIP.search(u)]
+    return list(dict.fromkeys(picked))
+
+
+TITLE_SUFFIX = re.compile(r"\s*[-–:]?\s*(logos?( and | & )(key art|images)|logo|poster,? stills.*|key art( and images)?|"
+                          r"images|assets|stills|photos)\s*$", re.I)
+NOT_STILL = re.compile(r"logo|poster|tt|key ?art|title treatment|character|teaser|banner|payoff|one.?sheet|"
+                       r"billboard|social|quad|lockup|wordmark", re.I)
+
+
+def film_title(html):
+    heading = re.findall(r"<h1[^>]*>(.*?)</h1>", html, re.S)
+    if not heading:
+        return None
+    title = unescape(re.sub(r"<[^>]+>", "", heading[0])).replace(" ", " ").strip()
+    for _ in range(2):
+        title = TITLE_SUFFIX.sub("", title).strip()
+    return title if 2 <= len(title) <= 120 else None
+
+
+def landscape(url):
+    region = re.search(r"region=(\d+)%2C(\d+)%2C(\d+)%2C(\d+)", url)
+    return region is None or int(region[3]) >= 1.3 * int(region[4])
+
+
+def parse_gallery(html):
+    """Film title, copyright year (if stated) and landscape film stills of a gallery page."""
+    title = film_title(html)
+    if not title:
+        return None
+    slides = SLIDE.findall(html)
+    years = Counter(int(y) for _, caption, _, _ in slides
+                    for y in re.findall(r"©\s*((?:19|20)\d{2})", unescape(caption)))
+    stills = []
+    for ident, caption, src, alt in slides:
+        src, caption, alt = unescape(src), unescape(caption), unescape(alt)
+        name = urlsplit(src).path.rsplit("/", 1)[-1]
+        if (NOT_STILL.search(" ".join((caption, alt, name))) or name.lower().endswith(".png")
+                or not landscape(src)):
+            continue
+        stills.append({"id": ident, "asset_url": src, "scene": (caption.split(" | ")[0].strip() or alt)[:300]})
+    unique = list({row["asset_url"]: row for row in stills}.values())
+    if len(unique) < 7:
+        return None
+    return {"original_title": title, "year": years.most_common(1)[0][0] if years else None, "stills": unique}
+
+
+# The galleries belong to Disney UK Press, so the film must be produced or distributed
+# by a Disney studio; this rules out same-titled films (e.g. "Wish" 2009 vs 2023).
+DISNEY_FAMILY = ("FILTER EXISTS { ?film (wdt:P272|wdt:P750) ?co. ?co rdfs:label ?cl. "
+                 "FILTER(LANG(?cl) = \"en\" && REGEX(?cl, \"Disney|Marvel|Lucasfilm|Pixar|20th Century|"
+                 "Searchlight|Touchstone|Hulu\", \"i\")) }")
+
+
+def wikidata_film(title, year=None, fetch=request):
+    """Exactly one Wikidata film with this English label (and year when known), else None.
+
+    Returns (qid, russian_or_english_title, release_year)."""
+    label = json.dumps(title, ensure_ascii=False)
+    year_filter = f"FILTER(YEAR(?d) = {int(year)})" if year else "FILTER(YEAR(?d) >= 1999)"
+    query = ("SELECT ?film ?ru (MIN(YEAR(?d)) AS ?y) WHERE { ?film wdt:P31 wd:Q11424; rdfs:label " + label + "@en; "
+             "wdt:P577 ?d. " + year_filter + " " + DISNEY_FAMILY + " OPTIONAL { ?film rdfs:label ?ru. FILTER(LANG(?ru) = \"ru\") } } "
+             "GROUP BY ?film ?ru LIMIT 3")
+    raw = fetch(QUERY + "?" + urlencode({"format": "json", "query": query}), ("query.wikidata.org",),
+                timeout=20, limit=200_000)
+    rows = json.loads(raw)["results"]["bindings"]
+    films = {row["film"]["value"].rsplit("/", 1)[-1]: (row.get("ru", {}).get("value"), int(row["y"]["value"]))
+             for row in rows}
+    if len(films) != 1:
+        return None
+    qid, (ru, release) = next(iter(films.items()))
+    return (qid, ru or title, release) if re.fullmatch(r"Q[1-9][0-9]*", qid) else None
+
+
+def press_films(known, *, fetch=request, decode=None, limit=8):
+    """Yield (qid, entry) for new films with at least seven decodable stills."""
+    if decode is None:
+        from .editorial_images import decode_candidate as decode
+    found = 0
+    for url in gallery_urls(fetch)[:MAX_GALLERIES]:
+        if found >= limit:
+            break
+        try:
+            page = parse_gallery(fetch(url, (DISNEY_PRESS,), timeout=20, limit=3_000_000).decode("utf-8", "replace"))
+            if not page or (page["year"] is not None and not eligible_year(page["year"])):
+                continue
+            match = wikidata_film(page["original_title"], page["year"], fetch)
+        except (Blocked, KeyError, ValueError, OSError):
+            continue
+        if not match or match[0] in known or not eligible_year(match[2]):
+            continue
+        qid, title, year = match
+        page["year"] = year
+        stills = []
+        for row in page["stills"]:
+            asset = urlsplit(row["asset_url"])
+            if asset.hostname != DISNEY_IMAGE_CDN or not asset.path.startswith("/v1/images/"):
+                continue
+            try:
+                raw = fetch(row["asset_url"], (DISNEY_IMAGE_CDN,), timeout=20, limit=MAX_STILL_BYTES)
+                decode(raw)
+            except (Blocked, TypeError, ValueError, OSError):
+                continue
+            stills.append({"source_page": url, "asset_url": row["asset_url"], "year": page["year"],
+                           "original_title": page["original_title"], "source_type": "official_press",
+                           "scene": row["scene"] or "Film still from " + page["original_title"],
+                           "sha256": digest(raw), "attribution": "Disney UK Press",
+                           "license": "Editorial use only", "license_url": url})
+        if len({row["sha256"] for row in stills}) < 7:
+            continue
+        known.add(qid)
+        found += 1
+        yield qid, {"title": title, "original_title": page["original_title"], "year": page["year"], "stills": stills}

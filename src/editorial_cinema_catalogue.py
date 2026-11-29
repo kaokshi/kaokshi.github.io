@@ -18,6 +18,7 @@ UPLOAD = "upload.wikimedia.org"
 QUERY = "https://query.wikidata.org/sparql"
 MAX_VIDEO_BYTES = 160_000_000
 MAX_FILMS = 4
+PRESS_PER_REFRESH = 10
 QUERY_TEXT = """
 SELECT ?film ?video ?release ?title ?ru WHERE {
   ?film wdt:P31 wd:Q11424; wdt:P10 ?video; wdt:P577 ?release; rdfs:label ?title.
@@ -149,7 +150,7 @@ def authorized_archives(qid, source, identity):
     archive_source_record(source["source_page"])
 
 
-def refresh_catalogue(store, *, sources=None, extract=video_frames, verify=authorized_archives):
+def refresh_catalogue(store, *, sources=None, extract=video_frames, verify=authorized_archives, press=False):
     if sources is None:
         sources = (
             ("commons_film", (UPLOAD,), film_links, commons_video),
@@ -160,6 +161,17 @@ def refresh_catalogue(store, *, sources=None, extract=video_frames, verify=autho
     rows = json.loads(raw) if raw else {}
     eligible = {qid: row for qid, row in rows.items() if eligible_year(row.get("year"))}
     added = 0
+    # Modern films from official press galleries first (owner decision 2026-11-29).
+    # Used films stay in the catalogue; topic history excludes them at planning time.
+    if press:
+        from .editorial_cinema_press import press_films
+        known = set(rows)
+        try:
+            for qid, entry in press_films(known, limit=PRESS_PER_REFRESH):
+                rows[qid] = entry
+                added += 1
+        except (Blocked, KeyError, ValueError, OSError):
+            pass
     known = {entry.get("source_page") for entry in eligible.values()}
     for source_type, domains, discover, lookup in sources:
         if len(eligible) >= MAX_FILMS:
@@ -205,4 +217,4 @@ if __name__ == "__main__":
     from os import environ
     from .editorial_zen_cloud import GitHubStore
 
-    print(json.dumps(refresh_catalogue(GitHubStore(environ["EDITORIAL_PRIVATE_TOKEN"]))))
+    print(json.dumps(refresh_catalogue(GitHubStore(environ["EDITORIAL_PRIVATE_TOKEN"]), press=True)))
