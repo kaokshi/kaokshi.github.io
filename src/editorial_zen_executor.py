@@ -589,8 +589,10 @@ class Session:
                                                "body_html": "<p>" + escape(canonical(report["article"])) + "</p>"})
         encoded = json_bytes(report)
         self.save("quality/" + digest(encoded) + ".json", encoded)
-        detectors_ok = (report["model_a"]["status"] == "completed"
-                        and not report["model_a"]["exceeds_owner_review_threshold"])
+        # Owner decision 2026-11-29: the Model A >80 review flag stays in the report and
+        # the package, but no longer blocks assembly of the private package. A missing
+        # score still blocks (fail closed). Publication stays disabled.
+        detectors_ok = report["model_a"]["status"] == "completed"
         seed_verified = (any(row.get("model") == MODELS["image"] for row in rows)
                          and seed_rights_verified(self.core.store))
         checks = {"model_a": detectors_ok,

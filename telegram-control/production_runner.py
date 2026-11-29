@@ -19,7 +19,7 @@ from src.editorial_zen_control import configured_account, configured_guard
 from src.editorial_zen_core import CoreBlocked
 from src.editorial_zen_dispatch import dispatch_one
 from src.editorial_zen_executor import execute
-from src.editorial_zen_recovery import AUTO_RETRY
+from src.editorial_zen_recovery import AUTO_RETRY, release_blocked_stage
 from src.editorial_routerai import UnsafeToTest
 from src.editorial_http import Blocked
 
@@ -134,6 +134,28 @@ def dispatch_cycle(core, endpoint, secret, token, *, guard, account, job_scope=N
     return {"attempted": attempted, "receipts": receipts}
 
 
+def owner_releases(core, raw, job_scope):
+    """Owner-requested release of blocked stages of the pilot before dispatch.
+
+    Bookkeeping only (release_blocked_stage): no provider call, no charge, nothing
+    marked passed. Format: "<channel>/<n>:<stage>:<reason>", comma separated.
+    """
+    if not raw:
+        return []
+    if not job_scope:
+        raise CoreBlocked("release_requires_pilot_job")
+    done = []
+    for item in raw.split(",")[:6]:
+        match = re.fullmatch(r"(cinema|legends|science)/([1-9]):([a-z_]{2,20}):([a-z0-9_]{1,80})", item.strip())
+        if not match:
+            raise CoreBlocked("invalid_release_request")
+        article = f"{job_scope}/{match[1]}/{match[2]}"
+        result = core.access(lambda c: release_blocked_stage(c, article, match[3], match[4], confirm=True), change=True)
+        done.append({"article": article.split("/", 1)[1], "stage": result["stage"],
+                     "releasedReason": result["releasedReason"]})
+    return done
+
+
 def dispatch_passes(core, endpoint, secret, token, *, guard, account, job_scope, count, deliver):
     """Run bounded passes for one explicit pilot, with the same per-stage controls."""
     totals = {"attempted": 0, "receipts": 0}
@@ -201,6 +223,9 @@ def main():
         if job is None or {row["channel"]: row["count"] for row in job["items"]} != {
                 "cinema": 2, "legends": 2, "science": 2}:
             raise CoreBlocked("confirmed_six_article_pilot_required")
+    releases = owner_releases(core, os.getenv("ZEN_CORE_RELEASE", ""), pilot) if production else []
+    if releases:
+        print(json.dumps({"ownerReleases": releases}, ensure_ascii=False), flush=True)
     count = os.getenv("ZEN_CORE_PILOT_PASSES", "1")
     if not re.fullmatch(r"[1-8]", count) or (count != "1" and not pilot):
         raise CoreBlocked("invalid_production_pilot_passes")
