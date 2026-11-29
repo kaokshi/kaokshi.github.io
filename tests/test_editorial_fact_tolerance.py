@@ -56,3 +56,14 @@ class OwnerReleaseTest(unittest.TestCase):
                 owner_releases(None, bad, "agent:x")
         with self.assertRaisesRegex(CoreBlocked, "release_requires_pilot_job"):
             owner_releases(None, "cinema/1:visual_plan:qwen_text_or_source_qa_failed", "")
+
+
+class PilotOneRunTest(unittest.TestCase):
+    def test_pilot_cycle_takes_one_stage_of_every_article(self):
+        import sys
+        sys.path.insert(0, "telegram-control")
+        import production_runner as runner
+        self.assertEqual((runner.PILOT_PER_CYCLE, runner.PILOT_MINUTES, runner.PILOT_AUTO_PASSES), (6, 150, 40))
+        import inspect
+        self.assertEqual(inspect.signature(runner.dispatch_cycle).parameters["per_cycle"].default, 2)
+        self.assertEqual(inspect.signature(runner.dispatch_passes).parameters["minutes"].default, 25)

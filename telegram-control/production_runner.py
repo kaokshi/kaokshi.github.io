@@ -65,8 +65,16 @@ def recover_recorded_response(core, account):
     account("close", hold["id"], op, "settled")
 
 
+# Owner decision 2026-11-29: a confirmed pilot runs to completion in one workflow run.
+# Every article may advance one stage per pass; paid calls stop after PILOT_MINUTES
+# so the workflow (timeout 200 min) always ends cleanly. Scheduled runs keep 2 per pass.
+PILOT_PER_CYCLE = 6
+PILOT_MINUTES = 150
+PILOT_AUTO_PASSES = 40
+
+
 def dispatch_cycle(core, endpoint, secret, token, *, guard, account, job_scope=None,
-                   advance=dispatch_one, deliver=push_receipt, executor=execute):
+                   advance=dispatch_one, deliver=push_receipt, executor=execute, per_cycle=2):
     recover_recorded_response(core, account)
     jobs = core.access(lambda c: c.snapshot())["jobs"]
     candidates = sorted(a["id"] for j in jobs if not job_scope or j["id"] == job_scope for a in j["articles"]
@@ -129,7 +137,7 @@ def dispatch_cycle(core, endpoint, secret, token, *, guard, account, job_scope=N
                 raise
         core.store.write(DISPATCH_CURSOR, json.dumps({"after": article}).encode(), rev)
         _, rev = core.store.read(DISPATCH_CURSOR)
-        if attempted >= 2:
+        if attempted >= per_cycle:
             break
     return {"attempted": attempted, "receipts": receipts}
 
@@ -156,15 +164,16 @@ def owner_releases(core, raw, job_scope):
     return done
 
 
-def dispatch_passes(core, endpoint, secret, token, *, guard, account, job_scope, count, deliver):
+def dispatch_passes(core, endpoint, secret, token, *, guard, account, job_scope, count, deliver,
+                    per_cycle=2, minutes=25):
     """Run bounded passes for one explicit pilot, with the same per-stage controls."""
     totals = {"attempted": 0, "receipts": 0}
-    cutoff = monotonic() + 25 * 60
+    cutoff = monotonic() + minutes * 60
     executor = partial(execute, paid_call_cutoff=cutoff) if count > 1 else execute
     for number in range(count):
         started = monotonic()
         result = dispatch_cycle(core, endpoint, secret, token, guard=guard,
-                                account=account, job_scope=job_scope, executor=executor)
+                                account=account, job_scope=job_scope, executor=executor, per_cycle=per_cycle)
         for field in totals:
             totals[field] += result[field]
         if count > 1:
@@ -199,7 +208,8 @@ def main():
             or snapshot["executionEnabled"] is not production):
         raise CoreBlocked("execution_gate_mismatch")
     settings_only = os.getenv("ZEN_CORE_SETTINGS_ONLY") == "true"
-    if settings_only and (production or os.getenv("ZEN_CORE_PILOT_JOB") or os.getenv("ZEN_CORE_PILOT_PASSES", "1") != "1"):
+    if settings_only and (production or os.getenv("ZEN_CORE_PILOT_JOB")
+                          or os.getenv("ZEN_CORE_PILOT_PASSES", "1") not in ("1", "auto")):
         raise CoreBlocked("settings_only_requires_execution_disabled")
     if settings_only or os.getenv("ZEN_CORE_SETTINGS_SYNC_ENABLED") == "true":
         token = os.getenv("ROUTERAI_API_KEY")
@@ -227,7 +237,9 @@ def main():
     if releases:
         print(json.dumps({"ownerReleases": releases}, ensure_ascii=False), flush=True)
     count = os.getenv("ZEN_CORE_PILOT_PASSES", "1")
-    if not re.fullmatch(r"[1-8]", count) or (count != "1" and not pilot):
+    if count == "auto":
+        count = str(PILOT_AUTO_PASSES) if pilot else "1"
+    if not re.fullmatch(r"[1-9]|[1-3][0-9]|40", count) or (count != "1" and not pilot):
         raise CoreBlocked("invalid_production_pilot_passes")
     delivery_job = pilot or os.getenv("ZEN_CORE_TELEGRAM_DOCX_JOB", "")
     documents = {"sent": 0, "unconfirmed": 0}
@@ -242,7 +254,9 @@ def main():
 
     steps = dispatch_passes(core, endpoint, secret, os.environ["ROUTERAI_API_KEY"],
                             guard=configured_guard(), account=configured_account(), job_scope=pilot,
-                            count=int(count), deliver=deliver) if production else {}
+                            count=int(count), deliver=deliver,
+                            per_cycle=PILOT_PER_CYCLE if pilot else 2,
+                            minutes=PILOT_MINUTES if pilot else 25) if production else {}
     if production and delivery_job:
         steps["telegramDocuments"] = documents
     print(json.dumps({"intakeDelivered": intake["delivered"], **steps,
