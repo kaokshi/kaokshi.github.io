@@ -1,6 +1,7 @@
 import {test} from "node:test";
 import assert from "node:assert/strict";
 import {AgentHandler,estimate,MODEL} from "./agent.mjs";
+import {chatMaxTokens} from "./agent-settings.mjs";
 import {CoreHandler} from "./core.mjs";
 import {writeMemory} from "./memory.mjs";
 import {writeAgentSettings} from "./agent-settings.mjs";
@@ -40,7 +41,7 @@ test("the chat sends the configured model and the configured thinking level", as
   assert.equal(r.body.message.status, "complete");
   assert.equal(payload.model, "anthropic/claude-opus-5.5");
   assert.deepEqual(payload.reasoning, {effort: "high"});
-  assert.equal(payload.max_tokens, 700);
+  assert.equal(payload.max_tokens, chatMaxTokens("high"), "reasoning shares max_tokens with the reply");
   const view = await agent.view();
   assert.equal(view.confirmedRub, 0.01);
   assert.ok(Math.abs(view.opusAccountedRub - 0.01) < 1e-9);
@@ -182,7 +183,8 @@ test("an affordable Sonnet request sheds optional context before reserving spend
  const agent=new AgentHandler({storage},{ROUTERAI_API_KEY:"fake"},core);
  const prior={status:"complete",text:"x".repeat(400),reply:"y".repeat(500)};
  for(let i=0;i<3;i++)await storage.put("agent:message:fixture:"+i,prior);
- const model={...priceRow(MODEL),pricing:{prompt:0.0005,completion:0.001}};
+ // Synthetic prices: the reply ceiling (chatMaxTokens) costs about what 700 tokens did before.
+ const model={...priceRow(MODEL),pricing:{prompt:0.0005,completion:0.00025}};
  const original=globalThis.fetch;
  let paid=0;
  globalThis.fetch=async (url,opts)=>{
@@ -195,11 +197,11 @@ test("an affordable Sonnet request sheds optional context before reserving spend
   assert.ok(context.schedule);
   assert.equal(context.history,undefined);
   assert.deepEqual(payload.reasoning,{effort:"medium"});
-  assert.equal(payload.max_tokens,700);
-  assert.ok(estimate(model,payload.messages)<=5);
+  assert.equal(payload.max_tokens,chatMaxTokens("medium"));
+  assert.ok(estimate(model,payload.messages,MODEL,payload.max_tokens)<=5);
   assert.ok(estimate(model,[payload.messages[0],{role:"user",content:JSON.stringify({
    ...context,history:Array(3).fill({user:prior.text,assistant:prior.reply})
-  })}])>5);
+  })}],MODEL,payload.max_tokens)>5);
   return Response.json({model:MODEL,usage:{cost:0.01},choices:[
    {finish_reason:"stop",message:{content:'{"reply":"Synthetic answer","proposal":null}'}}]});
  };
@@ -226,4 +228,23 @@ test("saved jobs and stale schedules are recognized across reloads",async()=>{
  assert.equal((await agent.view()).messages.find(x=>x.id===sid).applicationState,"saved");
  await storage.delete("agent:applied:"+sid);
  assert.equal((await agent.view()).messages.find(x=>x.id===sid).applicationState,"stale");
+});
+
+test("a truncated reply with a confirmed charge says so and releases the hold", async () => {
+ const {storage} = fixture();
+ const agent = new AgentHandler({storage}, {ROUTERAI_API_KEY: "fake"}, new CoreHandler({storage}));
+ const original = globalThis.fetch;
+ globalThis.fetch = async url => {
+  if(url.endsWith("/models"))return Response.json({data: [priceRow(MODEL)]});
+  if(url.endsWith("/credits"))return Response.json({data: {credits: 100}});
+  return Response.json({model: MODEL, usage: {cost: 0.03}, choices: [{finish_reason: "length", message: {content: '{"reply":"обрез'}}]});
+ };
+ try{
+  const m = (await agent.chat({id: "9b00a000-1111-4222-8333-444444444447", text: "Synthetic", consent: true})).body.message;
+  assert.equal(m.status, "failed");
+  assert.equal(m.costVerified, true);
+  assert.match(m.reply, /Списание подтверждено: 0\.0300 ₽/);
+  assert.doesNotMatch(m.reply, /мог быть оплачен/);
+  assert.equal(await storage.get("agent:charge-hold"), undefined, "a confirmed charge leaves no hold");
+ }finally{globalThis.fetch = original;}
 });
