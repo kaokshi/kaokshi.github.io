@@ -86,9 +86,11 @@ class ReleaseTest(unittest.TestCase):
         slots=[r[0] for r in self.c.db.execute("SELECT slot FROM images WHERE article=?",(self.article,))]
         self.assertEqual(slots,[2])
     def test_release_refuses_non_transient_and_unsettled(self):
-        self.blocked_draft("quality_gate_incomplete")
+        # Unknown failures stay non-releasable; quality_gate_incomplete is an explicit
+        # owner release since 2026-11-29 (never an automatic retry).
+        self.blocked_draft("unknown_failure")
         with self.assertRaises(CoreBlocked):
-            release_blocked_stage(self.c,self.article,"draft","quality_gate_incomplete",confirm=True)
+            release_blocked_stage(self.c,self.article,"draft","unknown_failure",confirm=True)
         self.c.stage_result(self.article,"draft",{"status":"blocked","reason":"daily_budget_exhausted"})
         self.c.reserve_call("fixture/science/1/draft",self.article,"draft","new_article",5)
         with self.assertRaises(CoreBlocked):
