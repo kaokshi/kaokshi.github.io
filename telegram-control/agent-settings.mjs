@@ -23,6 +23,11 @@ export const DEFAULT_PROVIDER="routerai";
 export const providerServes=(provider,model)=>AGENT_PROVIDERS.some(p=>p.id===provider&&p.models.includes(model));
 export const AGENT_REASONING=Object.freeze(["off","low","medium","high"]);
 export const MAX_OUTPUT=700;
+// Claude thinking shares max_tokens with the visible reply. A 700-token ceiling with
+// reasoning on truncated the JSON reply ("ответ не подтверждён"). The cost bound and
+// reservation are priced on this same ceiling.
+const CHAT_MAX_TOKENS=Object.freeze({off:900,low:2000,medium:2800,high:4000});
+export const chatMaxTokens=reasoning=>CHAT_MAX_TOKENS[reasoning]??MAX_OUTPUT;
 export const MAX_DAILY_RUB=1000,MAX_PER_CALL_RUB=100;
 // A chat call may never exceed this share of the daily agent budget.
 export const MAX_CALLS_PER_DAY=20;
