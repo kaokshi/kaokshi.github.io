@@ -4,6 +4,7 @@ from contextlib import closing
 import hashlib
 import json
 import re
+import time
 from urllib.error import HTTPError, URLError
 from urllib.parse import quote
 from urllib.request import Request, build_opener
@@ -92,13 +93,22 @@ class GitHubStore:
         if receipt.get("path") != path or receipt.get("sha") != blob_sha(data):
             raise CoreBlocked("cloud_write_receipt_invalid")
 
-    def immutable(self, name, data):
-        try:
-            self.write(name, data, None)
-        except Conflict:
-            existing, _ = self.read(name)
-            if existing != data:
-                raise CoreBlocked("cloud_immutable_artifact_conflict") from None
+    def immutable(self, name, data, *, attempts=6, sleep=time.sleep):
+        # Parallel channel jobs commit to the same branch; GitHub then rejects a
+        # create with 409/422 although the file does not exist yet. Retry those
+        # instead of reporting an artifact conflict (owner decision 2026-11-29).
+        for attempt in range(attempts):
+            try:
+                self.write(name, data, None)
+                return
+            except Conflict:
+                existing, _ = self.read(name)
+                if existing == data:
+                    return
+                if existing is not None:
+                    raise CoreBlocked("cloud_immutable_artifact_conflict") from None
+                sleep(0.5 * (attempt + 1))
+        raise CoreBlocked("cloud_storage_busy")
 
 
 class CloudCore:

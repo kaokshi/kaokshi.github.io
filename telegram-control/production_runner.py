@@ -256,6 +256,18 @@ def main():
             raise CoreBlocked("confirmed_six_article_pilot_required")
     if channel is not None and not pilot:
         raise CoreBlocked("channel_requires_pilot_job")
+    waive = os.getenv("ZEN_CORE_WAIVE_LANE", "")
+    if production and channel is not None and waive == channel:
+        # Owner-confirmed write-off of this lane's single unsettled charge whose reply
+        # was lost: the full reservation stays in the budget as a risk buffer and is
+        # never booked as a confirmed charge. Nothing is resent.
+        from src.editorial_zen_finance_recovery import inspect as audit_lane, recover_owner_waived
+        report = audit_lane(core, configured_account(), lane=channel, allow_execution=True)
+        if report["productionHold"] is not None:
+            print(json.dumps({"ownerWaiver": recover_owner_waived(
+                core, configured_account(), confirm=True, expected_reserve=report.get("reservedRub"), lane=channel,
+                allow_execution=True)}),
+                flush=True)
     releases = owner_releases(core, os.getenv("ZEN_CORE_RELEASE", ""), pilot, channel) if production else []
     if releases:
         print(json.dumps({"ownerReleases": releases}, ensure_ascii=False), flush=True)

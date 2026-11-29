@@ -5,7 +5,7 @@ from decimal import Decimal
 from zoneinfo import ZoneInfo
 from .editorial_zen_core import CoreBlocked
 
-AUTO_RETRY = {"cloud_ledger_busy", "cloud_storage_unavailable", "control_unavailable"}
+AUTO_RETRY = {"cloud_ledger_busy", "cloud_storage_unavailable", "control_unavailable", "cloud_storage_busy"}
 MAX_RETRIES = 2
 COOLDOWN_MS = 15 * 60 * 1000
 
@@ -70,7 +70,9 @@ OWNER_ONLY = {"paid_checkpoint_input_changed", "routerai_connection_failed", "qw
               "cinema_verified_stills_unavailable", "science_topic_without_verified_diagram_template",
               "image_plan_anchor_outside_section", "cinema_plan_missing_exact_identity_or_format",
               # A replayed close refused by the worker before the 2026-11-29 lane fix.
-              "account_gate_unavailable", "image_plan_template_invalid"}
+              "account_gate_unavailable", "image_plan_template_invalid",
+              # Parallel commit race before the 2026-11-29 storage retry.
+              "cloud_immutable_artifact_conflict"}
 
 # Reasons that stop the lane but have neither an automatic nor a claimable path.
 # They require an explicit owner release after the blocker is verifiably gone.
