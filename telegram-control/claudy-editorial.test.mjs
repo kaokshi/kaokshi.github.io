@@ -117,3 +117,10 @@ test("a tampered provider map breaks the history hash",async()=>{
  await s.put("models:history:000000000001",{...entry,providers:{...entry.providers,plan:"routerai"}});
  await assert.rejects(()=>settingsForPinIn(s,{models:{revision:1,hash:entry.hash}}));
 });
+
+test("owner budget view is what the executor reads at run start",async()=>{
+ const {ownerBudgetView,initialBudget}=await import("./budget.mjs");
+ assert.deepEqual(ownerBudgetView(initialBudget()),{schema:"zen-core/budget-policy-v1",mainKop:30000,reserveKop:5000,version:0,ownerSaved:false});
+ assert.equal(ownerBudgetView({mainKop:150000,reserveKop:5000,version:3,ownerSaved:true}).mainKop,150000);
+ assert.equal(ownerBudgetView({mainKop:50,reserveKop:5000}),null);
+});

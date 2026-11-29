@@ -131,6 +131,14 @@ class Core:
         self.main = amount(self.policy["main_daily_rub"])
         self.reserve = amount(self.policy["reserve_daily_rub"])
         self.rolling_cap = amount(self.policy.get("rolling_30_day_cap_rub", "9000"))
+        owner = os.getenv("ZEN_CORE_OWNER_MAIN_DAILY_RUB")
+        if owner is not None:
+            # Owner daily budget from ZEN CONTROL (owner decision 2026-11-29); 30 days cap at 30x.
+            # The reserve and every settlement check stay unchanged.
+            main = amount(owner)
+            if not Decimal(1) <= main <= Decimal(10000):
+                raise CoreBlocked("invalid_owner_budget")
+            self.main, self.rolling_cap = main, main * 30
         self.db.executescript("""
             CREATE TABLE IF NOT EXISTS jobs (id TEXT PRIMARY KEY, intent TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS job_modes (job TEXT PRIMARY KEY, mode TEXT NOT NULL, revision INTEGER NOT NULL);

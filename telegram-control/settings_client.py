@@ -29,6 +29,16 @@ def exchange(endpoint, secret, payload):
         return json.loads(raw)
 
 
+def owner_budget(endpoint, secret, *, transport=exchange):
+    """Owner daily main budget (RUB) from ZEN CONTROL. Fails closed on any mismatch."""
+    row = transport(endpoint, secret, {"action": "budget"})
+    main = row.get("mainKop") if isinstance(row, dict) else None
+    if (not isinstance(row, dict) or row.get("schema") != "zen-core/budget-policy-v1"
+            or type(main) is not int or not 100 <= main <= 1000000 or row.get("reserveKop") != 5000):
+        raise CoreBlocked("owner_budget_unavailable")
+    return str(Decimal(main) / 100)
+
+
 def synchronize(core, endpoint, secret, *, transport=exchange):
     envelope = transport(endpoint, secret, {"action": "read"})
     if (not isinstance(envelope, dict) or envelope.get("schema") != "zen-core/settings-v1"

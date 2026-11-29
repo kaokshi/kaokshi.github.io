@@ -11,7 +11,7 @@ from urllib.error import HTTPError
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from document_delivery import deliver_documents
 from intake_client import build_receipt, drain, push_receipt
-from settings_client import synchronize, publish_catalogue
+from settings_client import owner_budget, synchronize, publish_catalogue
 from intake_runner import CHECKPOINT, CURSOR, validate_checkpoint
 from src.editorial_memory import digest
 from src.editorial_zen_cloud import CloudCore, GitHubStore, STATE
@@ -179,6 +179,9 @@ def main():
         if settings_only:
             print(json.dumps({"settings": "acknowledged", "paidRequests": 0}))
             return
+    if production:
+        # Owner daily budget from ZEN CONTROL, applied to every ledger access in this run.
+        os.environ["ZEN_CORE_OWNER_MAIN_DAILY_RUB"] = owner_budget(endpoint, secret)
     intake = accept_cycle(core, endpoint, secret, production)
     pilot = os.getenv("ZEN_CORE_PILOT_JOB", "")
     if pilot:

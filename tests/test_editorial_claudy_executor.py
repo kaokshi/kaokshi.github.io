@@ -376,3 +376,31 @@ class CounterRuleTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class OwnerBudgetTest(unittest.TestCase):
+    """Owner decision 2026-11-29: the daily budget comes from ZEN CONTROL, 30 days cap at 30x."""
+    def test_core_uses_the_owner_daily_budget(self):
+        import os
+        from unittest.mock import patch
+        from src.editorial_zen_core import Core
+        with patch.dict(os.environ, {"ZEN_CORE_OWNER_MAIN_DAILY_RUB": "1500"}):
+            core = Core(":memory:")
+            budget = core.budget(core.day())
+            self.assertEqual((budget["mainDailyRub"], budget["reserveDailyRub"]), ("1500", "50"))
+            self.assertEqual(core.rolling_cap, 45000)
+        for bad in ("0.5", "20000", "abc"):
+            with self.subTest(bad=bad), patch.dict(os.environ, {"ZEN_CORE_OWNER_MAIN_DAILY_RUB": bad}), \
+                    self.assertRaises(CoreBlocked):
+                Core(":memory:")
+        self.assertEqual(Core(":memory:").budget(Core(":memory:").day())["mainDailyRub"], "300")
+
+    def test_runner_reads_the_owner_budget_fail_closed(self):
+        import sys
+        sys.path.insert(0, "telegram-control")
+        from settings_client import owner_budget
+        ok = {"schema": "zen-core/budget-policy-v1", "mainKop": 150000, "reserveKop": 5000}
+        self.assertEqual(owner_budget("e", "s", transport=lambda *_: ok), "1500")
+        for bad in ({**ok, "mainKop": 50}, {**ok, "reserveKop": 0}, {**ok, "schema": "x"}, None):
+            with self.subTest(bad=bad), self.assertRaisesRegex(CoreBlocked, "owner_budget_unavailable"):
+                owner_budget("e", "s", transport=lambda *_: bad)
