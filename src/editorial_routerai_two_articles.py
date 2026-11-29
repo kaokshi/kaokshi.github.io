@@ -1066,6 +1066,12 @@ def evaluate_channel(channel, spend, save, report, index, path, catalogue, prior
     if checkpoints:
         while (issues or fact_issues) and edit_attempts < 5:
             edit_attempts += 1
+            lost = getattr(checkpoints, "closed_without_response", None)
+            if lost is not None and (lost(f"audit-correction-{edit_attempts}")
+                                     or lost(f"audit-correction-{edit_attempts}-qa")):
+                # The paid reply was lost and the owner closed that charge: the attempt
+                # is spent, never resent; keep the previous version.
+                continue
             reviewed = spend.chat(channel, f"audit-correction-{edit_attempts}", "edit", (
                 f"Исправь только обнаруженные проблемы. Сохрани подтверждённые факты. "
                 f"Верни всю статью. {rules}\n{facts}\n"

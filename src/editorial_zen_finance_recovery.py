@@ -38,13 +38,14 @@ def close(account, hold, operation, outcome, lane):
     return account("close", hold["id"], operation, outcome, lane=lane)
 
 
-def inspect(cloud, account, now=None, *, lane=None):
+def inspect(cloud, account, now=None, *, lane=None, allow_execution=False):
     if lane not in LANES:
         raise CoreBlocked("invalid_account_lane")
     now = int(time.time() * 1000) if now is None else now
     state = account("status")
     if (not isinstance(state, dict) or state.get("schema") != "zen-core/account-status-v1"
-            or state.get("executionEnabled") is not False
+            or (state.get("executionEnabled") is not False
+                and not (allow_execution and state.get("executionEnabled") is True))
             or type(state.get("observedAt")) is not int
             or not now - 30000 <= state["observedAt"] <= now + 5000
             or "production" not in state or "chat" not in state or LANES[lane] not in state):
@@ -132,7 +133,8 @@ def recover_bounded(cloud, account, evidence, *, confirm=False, now=None):
             "reservedRub": report["reservedRub"], "executed": False, "publicationAuthorized": False}
 
 
-def recover_owner_waived(cloud, account, *, confirm=False, expected_reserve=None, now=None, lane=None):
+def recover_owner_waived(cloud, account, *, confirm=False, expected_reserve=None, now=None, lane=None,
+                         allow_execution=False):
     """Explicit owner write-off, not evidence of provider billing finality.
 
     Keep the reservation in budget as a conservative risk buffer; exclude it from
@@ -141,8 +143,14 @@ def recover_owner_waived(cloud, account, *, confirm=False, expected_reserve=None
     """
     if confirm is not True or expected_reserve is None:
         raise CoreBlocked("explicit_recovery_confirmation_required")
-    report = inspect(cloud, account, now=now, lane=lane)
+    report = inspect(cloud, account, now=now, lane=lane, allow_execution=allow_execution)
     hold = report["productionHold"]
+    if lane is not None:
+        # A lane is waived on its own: only unsettled (not already bounded) charges of
+        # this lane's channel count; the hold must be exactly that operation.
+        channel = None if lane == "claudy_editorial" else lane
+        report["pending"] = [item for item in report["pending"] if item["status"] == "unsettled"
+                             and (channel is None or item["operation"].split("/")[1:2] == [channel])]
     if (not hold or len(report["pending"]) != 1
             or report["productionRecovery"] not in
             {"unsettled_requires_evidence", "bounded_hold_can_close"}

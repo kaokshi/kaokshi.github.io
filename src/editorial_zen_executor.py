@@ -451,11 +451,14 @@ class Session:
     def cinema_registry(self):
         key = "inputs/cinema-sources.json"
         raw = self.read(key)
-        if raw is not None and self.read("requests/plan.json") is None:
+        refreshed = self.read("inputs/cinema-sources-refreshed.json")
+        if refreshed is not None:
+            # A refreshed snapshot, once taken, is the list this article plans from.
+            key, raw = "inputs/cinema-sources-refreshed.json", refreshed
+        elif raw is not None and self.read("requests/plan.json") is None:
             # No paid plan request was made from the frozen list yet: use one refreshed
             # snapshot of the catalogue instead (owner decision 2026-11-29).
-            key = "inputs/cinema-sources-refreshed.json"
-            raw = self.read(key)
+            key, raw = "inputs/cinema-sources-refreshed.json", None
         if raw is not None:
             return {qid: row for qid, row in json.loads(raw).items() if eligible_year(row.get("year"))}
         raw = self.core.store.read("sources/cinema.json")[0]
