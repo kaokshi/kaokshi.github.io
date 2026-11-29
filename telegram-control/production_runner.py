@@ -109,6 +109,15 @@ def dispatch_cycle(core, endpoint, secret, token, *, guard, account, job_scope=N
             print(json.dumps({"channel": channel, "ordinal": int(ordinal),
                               "stage": result.get("stage"), "elapsedSeconds": round(monotonic() - started, 1)}),
                   flush=True)
+        elif job_scope:
+            # Operators need to see why a pilot article was not started (codes only, no content).
+            _, channel, ordinal = article.split("/")
+            recovery = result.get("recovery") if isinstance(result.get("recovery"), dict) else {}
+            print(json.dumps({"channel": channel, "ordinal": int(ordinal), "skipped": result.get("status"),
+                              "reason": reason if isinstance(reason, str) and re.fullmatch(r"[a-z0-9_]{1,120}", reason) else None,
+                              "recovery": {k: v for k, v in recovery.items()
+                                           if k in ("status", "reason", "stage") and isinstance(v, str)
+                                           and re.fullmatch(r"[a-z0-9_]{1,120}", v)}}), flush=True)
         receipt = core.access(lambda c: build_receipt(c, job_id, production=True))
         if isinstance(reason, str) and re.fullmatch(r"[a-z0-9_]{1,120}", reason):
             receipt["dispatchReason"] = reason
