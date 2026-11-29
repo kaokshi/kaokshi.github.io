@@ -25,7 +25,17 @@ const CLAUDY_LAST_CLOSE="account:claudy-editorial-last-close";
 // Same as CLAUDY_IN_FLIGHT_MS in claudy-chat.mjs: a released uncertain request
 // may still be charged upstream, so the next baseline waits this long.
 export const CLAUDY_EDITORIAL_IN_FLIGHT_MS=120000;
-const laneOK=d=>d.lane===undefined||d.lane===CLAUDY_EDITORIAL_LANE;
+// Owner decision 2026-11-29: the three channels run in parallel on the RouterAI
+// account, each under its own hold. RouterAI settles every request from its own
+// usage.cost receipt, so parallel lanes do not blur attribution.
+export const PRODUCTION_LANES=Object.freeze(["cinema","legends","science"]);
+const laneLock=lane=>LOCK+":"+lane;
+export async function anyProductionHold(store){
+ if(await store.get(LOCK))return true;
+ for(const lane of PRODUCTION_LANES)if(await store.get(laneLock(lane)))return true;
+ return false;
+}
+const laneOK=d=>d.lane===undefined||d.lane===CLAUDY_EDITORIAL_LANE||PRODUCTION_LANES.includes(d.lane);
 const valid=d=>typeof d?.operation==="string"&&/^[-a-zA-Z0-9:_/]{1,180}$/.test(d.operation)&&typeof d.id==="string"&&/^[-a-zA-Z0-9:]{1,120}$/.test(d.id)&&d.operation.startsWith(d.id+"/");
 const fail=(status,error)=>({status,body:{error}});
 export async function claimProduction(tx,d,now,{claudyEnabled=false}={}){
@@ -43,21 +53,23 @@ export async function claimProduction(tx,d,now,{claudyEnabled=false}={}){
  const chat=await tx.get("agent:charge-hold");
  // A chat hold on a different account (verified dedicated RouterAI chat, or the
  // separate Claudy account) does not block production on the shared RouterAI account.
- if((chat&&!["verified_dedicated_chat","claudy_chat"].includes(chat.billingLane))||await tx.get(LOCK))return fail(409,"account_charge_hold");
+ if(chat&&!["verified_dedicated_chat","claudy_chat"].includes(chat.billingLane))return fail(409,"account_charge_hold");
+ // A channel lane waits only for the shared hold and its own lane; the shared hold waits for every lane.
+ if(PRODUCTION_LANES.includes(d.lane)?await tx.get(LOCK)||await tx.get(laneLock(d.lane)):await anyProductionHold(tx))return fail(409,"account_charge_hold");
  if(await tx.get("account:closed:"+d.operation))return fail(409,"account_operation_seen");
- const hold={id:d.id,operation:d.operation,startedAt:now};
- await tx.put(LOCK,hold);
+ const hold={id:d.id,operation:d.operation,startedAt:now,...(d.lane?{lane:d.lane}:{})};
+ await tx.put(d.lane?laneLock(d.lane):LOCK,hold);
  return {status:200,body:{schema:"zen-core/account-v1",claimed:true}};
 }
 export async function closeProduction(tx,d,now){
  if(!valid(d)||!laneOK(d)||!["settled","not_sent","bounded_uncertain"].includes(d.outcome))return fail(400,"invalid_account_outcome");
  const key="account:closed:"+d.operation,old=await tx.get(key);
  if(old)return old.outcome===d.outcome&&(old.lane??null)===(d.lane??null)?{status:200,body:{closed:true,replay:true}}:fail(409,"account_outcome_conflict");
- const lock=d.lane===CLAUDY_EDITORIAL_LANE?CLAUDY_EDITORIAL_LOCK:LOCK;
+ const lock=d.lane===CLAUDY_EDITORIAL_LANE?CLAUDY_EDITORIAL_LOCK:d.lane?laneLock(d.lane):LOCK;
  const hold=await tx.get(lock);
  if(!hold||hold.operation!==d.operation||hold.id!==d.id)return fail(409,"account_hold_mismatch");
  await tx.put(key,d.lane?{outcome:d.outcome,closedAt:now,lane:d.lane}:{outcome:d.outcome,closedAt:now});
- if(d.lane)await tx.put(CLAUDY_LAST_CLOSE,{outcome:d.outcome,closedAt:now,operation:d.operation});
+ if(d.lane===CLAUDY_EDITORIAL_LANE)await tx.put(CLAUDY_LAST_CLOSE,{outcome:d.outcome,closedAt:now,operation:d.operation});
  await tx.delete(lock);
  return {status:200,body:{closed:true,replay:false}};
 }
@@ -67,5 +79,6 @@ export async function accountStatus(tx,now,executionEnabled=false){
  return {status:200,body:{schema:"zen-core/account-status-v1",observedAt:now,
  production:production?{id:production.id,operation:production.operation,startedAt:production.startedAt}:null,
  claudyEditorial:claudy?{id:claudy.id,operation:claudy.operation,startedAt:claudy.startedAt}:null,
+ productionLanes:Object.fromEntries(await Promise.all(PRODUCTION_LANES.map(async lane=>{const h=await tx.get(laneLock(lane));return [lane,h?{id:h.id,operation:h.operation,startedAt:h.startedAt}:null];}))),
  chat:chat?{id:chat.id,startedAt:chat.startedAt,status:chat.status}:null,executionEnabled:executionEnabled===true}};
 }

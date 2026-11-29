@@ -1,4 +1,4 @@
-import {chatBilling} from "./account.mjs";
+import {chatBilling,anyProductionHold} from "./account.mjs";
 import {opsState} from "./ops.mjs";
 import {readMemory} from "./memory.mjs";
 // Owner-initiated chat. RouterAI is the default provider; Claudy is owner-selectable.
@@ -66,7 +66,7 @@ export class AgentHandler{
   const hold=await this.storage.get("agent:charge-hold"),chargeHold=Boolean(hold);
   // The chat message id only. The provider generation id stays private.
   const chargeHoldId=hold?.status==="unknown"&&typeof hold.id==="string"?hold.id:null;
-  const productionHold=Boolean(await this.storage.get("account:production-hold"));
+  const productionHold=await anyProductionHold(this.storage);
   const messages=await Promise.all([...rows.values()].reverse().map(async m=>{
    if(m.status!=="complete")return m;
    if(m.job){const job=await this.storage.get("production:job:agent:"+m.id);if(job)return {...m,applicationState:"saved",applicationJobId:job.id};}
@@ -83,7 +83,7 @@ export class AgentHandler{
   // The owner-selected provider decides the whole route. RouterAI below is unchanged.
   if((await readAgentSettings(this.storage)).provider==="claudy")return this.chatClaudy(text,id,ops,now);
   const {token,independent}=chatBilling(this.env);
-  if(!independent&&await this.storage.get("account:production-hold"))return {status:409,body:{error:"account_charge_hold"}};
+  if(!independent&&await anyProductionHold(this.storage))return {status:409,body:{error:"account_charge_hold"}};
   if(!token)return {status:503,body:{error:"router_unavailable"}};
   if(await this.storage.get("agent:charge-hold"))return {status:409,body:{error:"charge_reconciliation_required"}};
   const state=await this.core.state(),history=(await this.view(now)).messages.filter(x=>x.status==="complete").slice(-3).map(x=>({user:x.text.slice(0,400),assistant:x.reply.slice(0,500)}));
@@ -118,7 +118,7 @@ export class AgentHandler{
   const budgetKey="agent:budget:"+dayKey(now);
   const opus=agentModel===OPUS_MODEL;
   const reserved=await this.storage.transaction(async tx=>{
-   if((!independent&&await tx.get("account:production-hold"))||await tx.get("agent:charge-hold")||(await readAgentSettings(tx)).version!==settings.version||(await readMemory(tx)).version!==memory.version||await tx.get("agent:id:"+id)||(await opsState(tx)).stopped||(await opsState(tx)).version!==ops.version)return false;
+   if((!independent&&await anyProductionHold(tx))||await tx.get("agent:charge-hold")||(await readAgentSettings(tx)).version!==settings.version||(await readMemory(tx)).version!==memory.version||await tx.get("agent:id:"+id)||(await opsState(tx)).stopped||(await opsState(tx)).version!==ops.version)return false;
    const ledger=await tx.get(budgetKey)||{reserved:0,calls:0};
    if(ledger.reserved+bound>dailyLimit||ledger.calls>=MAX_CALLS_PER_DAY)return false;
    // Older ledgers had no model breakdown. Count their total against Opus until midnight.

@@ -32,12 +32,12 @@ function cleanReport(d,job,now){
  const b=d.budget;
  if(!b||!/^\d{4}-\d{2}-\d{2}$/.test(b.day)||b.timezone!=="Europe/Moscow"||
  !["mainDailyRub","reserveDailyRub","mainRemainingRub","reserveRemainingRub","meteredRub"].every(k=>money(b[k]))||
- Number(b.mainDailyRub)!==300||Number(b.reserveDailyRub)!==50||
- Number(b.mainRemainingRub)>300||Number(b.reserveRemainingRub)>50||typeof b.unsettledRequest!=="boolean")return null;
+ Number(b.mainDailyRub)<1||Number(b.mainDailyRub)>10000||Number(b.reserveDailyRub)!==50||
+ Number(b.mainRemainingRub)>Number(b.mainDailyRub)||Number(b.reserveRemainingRub)>50||typeof b.unsettledRequest!=="boolean")return null;
  if(d.modeRevision!==undefined&&(!Number.isSafeInteger(d.modeRevision)||d.modeRevision<0||!["manual","semi_autonomous","autonomous"].includes(d.effectiveMode)))return null;
  const rolling=["rollingStart","rollingCapRub","rollingRemainingRub","rollingMeteredRub","rollingOverrun","overrun"];
  if(rolling.some(k=>Object.hasOwn(b,k))){
-  if(!/^\d{4}-\d{2}-\d{2}$/.test(b.rollingStart)||![b.rollingCapRub,b.rollingRemainingRub,b.rollingMeteredRub].every(money)||Number(b.rollingCapRub)!==9000||Number(b.rollingRemainingRub)>9000||typeof b.rollingOverrun!=="boolean"||typeof b.overrun!=="boolean")return null;
+  if(!/^\d{4}-\d{2}-\d{2}$/.test(b.rollingStart)||![b.rollingCapRub,b.rollingRemainingRub,b.rollingMeteredRub].every(money)||Number(b.rollingCapRub)<1||Number(b.rollingCapRub)>300000||Number(b.rollingRemainingRub)>Number(b.rollingCapRub)||typeof b.rollingOverrun!=="boolean"||typeof b.overrun!=="boolean")return null;
  }
  if(d.dispatchReason!==undefined&&(typeof d.dispatchReason!=="string"||! /^[a-z0-9_]{1,120}$/.test(d.dispatchReason)))return null;
  const reasons=d.reserveReasons;

@@ -27,7 +27,8 @@ export async function requestedSettingsIn(tx){
  return wire(resolved);
 }
 export async function financialHoldIn(tx){
- if(await tx.get("agent:charge-hold")||await tx.get("account:production-hold")||await tx.get("account:claudy-editorial-hold"))return "financial_hold";
+ const {anyProductionHold}=await import("./account.mjs");
+ if(await tx.get("agent:charge-hold")||await anyProductionHold(tx)||await tx.get("account:claudy-editorial-hold"))return "financial_hold";
  if((await tx.get("budget:executor-report"))?.budget?.unsettledRequest)return "in_flight_paid_request";
  return null;
 }

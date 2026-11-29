@@ -4,6 +4,7 @@
 import {STAGES} from "./production.mjs";
 import {verifiedCatalogue} from "./model-prices.mjs";
 import {claudyModel} from "./claudy-adapter.mjs";
+import {anyProductionHold} from "./account.mjs";
 export const POLICY_KEY="models:policy",ACK_KEY="models:executor-ack",HISTORY_PREFIX="models:history:";
 export const REASONING_LEVELS=Object.freeze(["off","low","medium","high"]);
 // Candidate models the owner may choose between. Availability and price come from the snapshot.
@@ -105,7 +106,7 @@ async function resolve(storage,spec){
  return entry;
 }
 async function guards(storage){
- if(await storage.get("agent:charge-hold")||await storage.get("account:production-hold")||await storage.get("account:claudy-editorial-hold"))return "financial_hold";
+ if(await storage.get("agent:charge-hold")||await anyProductionHold(storage)||await storage.get("account:claudy-editorial-hold"))return "financial_hold";
  if((await storage.get("budget:executor-report"))?.budget?.unsettledRequest)return "in_flight_paid_request";
  return null;
 }

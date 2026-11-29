@@ -26,11 +26,18 @@ on:
     - cron: '7,22,37,52 * * * *'
 permissions:
   contents: read
-concurrency:
-  group: zen-core-intake-runner
-  cancel-in-progress: false
 jobs:
   intake:
+    # Owner decision 2026-11-29: a confirmed pilot runs as three parallel channel jobs,
+    # each with its own queue, cursor and RouterAI account lane. Without a pilot one
+    # unscoped job runs as before.
+    strategy:
+      fail-fast: false
+      matrix:
+        channel: ${{ fromJSON(inputs.pilot_job != '' && '["cinema","legends","science"]' || '[""]') }}
+    concurrency:
+      group: zen-core-intake-runner-${{ matrix.channel || 'all' }}
+      cancel-in-progress: false
     if: (github.ref == 'refs/heads/integration/zen-core-routerai-20261124' && github.event_name != 'schedule') || (github.ref == 'refs/heads/main' && (github.event_name == 'workflow_dispatch' || vars.ZEN_CORE_INTAKE_SCHEDULE_ENABLED == 'true'))
     runs-on: ubuntu-latest
     timeout-minutes: 200
@@ -72,6 +79,7 @@ jobs:
           ZEN_CORE_SETTINGS_SYNC_ENABLED: ${{ github.ref == 'refs/heads/main' && vars.ZEN_CORE_SETTINGS_SYNC_ENABLED == 'true' }}
           ZEN_CORE_PILOT_JOB: ${{ github.ref == 'refs/heads/main' && inputs.pilot_job || '' }}
           ZEN_CORE_PILOT_PASSES: ${{ inputs.pilot_passes || 'auto' }}
+          ZEN_CORE_CHANNEL: ${{ matrix.channel }}
           ZEN_CORE_RELEASE: ${{ github.ref == 'refs/heads/main' && inputs.pilot_job != '' && inputs.release_stages || '' }}
           OMP_NUM_THREADS: '2'
           ZEN_CORE_TELEGRAM_DOCX_JOB: ${{ github.ref == 'refs/heads/main' && vars.ZEN_CORE_TELEGRAM_DOCX_JOB || '' }}

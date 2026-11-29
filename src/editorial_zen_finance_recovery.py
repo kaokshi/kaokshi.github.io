@@ -28,7 +28,8 @@ def audit(core):
             "budget": core.budget(core.day())}
 
 
-LANES = {None: "production", "claudy_editorial": "claudyEditorial"}
+LANES = {None: "production", "claudy_editorial": "claudyEditorial",
+         "cinema": "productionLanes", "legends": "productionLanes", "science": "productionLanes"}
 
 
 def close(account, hold, operation, outcome, lane):
@@ -53,6 +54,8 @@ def inspect(cloud, account, now=None, *, lane=None):
         raise CoreBlocked("cloud_ledger_missing")
     # The Claudy editorial lane has its own lock on a separate account and key.
     hold = state[LANES[lane]]
+    if LANES[lane] == "productionLanes":
+        hold = hold.get(lane) if isinstance(hold, dict) else None
     if hold is not None and (not isinstance(hold, dict)
             or not isinstance(hold.get("id"), str) or not re.fullmatch(r"[-a-zA-Z0-9:]{1,120}", hold["id"])
             or not isinstance(hold.get("operation"), str)

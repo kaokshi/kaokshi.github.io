@@ -436,6 +436,13 @@ class Core:
             "meteredRub": str(sum((amount(r["actual"]) for r in rows if r["actual"] is not None), Decimal(0))),
         }
 
+    def unsettled_in(self, channel):
+        """An unknown charge stops its own channel lane (owner decision 2026-11-29:
+        channels run in parallel). Budget reservations still count for every lane."""
+        rows = self.db.execute(
+            "SELECT article FROM spend WHERE actual IS NULL AND id NOT IN (SELECT request FROM bounded_uncertain_charges)")
+        return any(row[0].split("/")[1:2] == [channel] for row in rows)
+
     def reserve_call(self, request_id, article, stage, reason, estimate, *, slot=None, hold=0):
         """Commit a reservation before any paid call. Unknown charges stop the lane."""
         if (not isinstance(request_id, str) or not re.fullmatch(r"[a-zA-Z0-9:_/-]{1,180}", request_id)
@@ -456,7 +463,7 @@ class Core:
             budget = self.budget(day)
             if budget["overrun"]:
                 raise CoreBlocked("daily_budget_overrun")
-            if budget["unsettledRequest"]:
+            if self.unsettled_in(article.split("/")[1]):
                 raise CoreBlocked("unsettled_request")
             if budget["rollingOverrun"] or bound + hold > amount(budget["rollingRemainingRub"]):
                 raise CoreBlocked("rolling_budget_exhausted")
@@ -528,7 +535,7 @@ class Core:
         with self.db:
             self.db.execute("BEGIN IMMEDIATE")
             budget = self.budget(self.day())
-            if budget["unsettledRequest"] or budget["overrun"] or budget["rollingOverrun"]:
+            if self.unsettled_in(article.split("/")[1]) or budget["overrun"] or budget["rollingOverrun"]:
                 raise CoreBlocked("financial_reconciliation_required")
             rows = self.check_stage(article, stage)
             previous = json.loads(rows.get(stage, "{}"))

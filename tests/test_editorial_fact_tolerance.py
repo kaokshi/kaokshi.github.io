@@ -67,3 +67,20 @@ class PilotOneRunTest(unittest.TestCase):
         import inspect
         self.assertEqual(inspect.signature(runner.dispatch_cycle).parameters["per_cycle"].default, 2)
         self.assertEqual(inspect.signature(runner.dispatch_passes).parameters["minutes"].default, 25)
+
+
+class ParallelLaneLedgerTest(unittest.TestCase):
+    """Owner decision 2026-11-29: an unknown charge stops only its own channel."""
+    def test_unsettled_request_blocks_only_its_channel(self):
+        from src.editorial_zen_core import Core, CoreBlocked
+        core = Core(":memory:")
+        self.addCleanup(core.db.close)
+        core.submit({"id": "lanes", "plan": {"items": [{"channel": c, "count": 1} for c in ("cinema", "legends", "science")],
+                                             "day": None, "instructions": ""}})
+        core.reserve_call("lanes/legends/1/plan", "lanes/legends/1", "plan", "new_article", 2)
+        self.assertTrue(core.unsettled_in("legends"))
+        self.assertFalse(core.unsettled_in("cinema"))
+        core.reserve_call("lanes/cinema/1/plan", "lanes/cinema/1", "plan", "new_article", 2)
+        with self.assertRaisesRegex(CoreBlocked, "unsettled_request"):
+            core.reserve_call("lanes/legends/1/plan-2", "lanes/legends/1", "plan", "new_article", 2)
+        self.assertTrue(core.budget(core.day())["unsettledRequest"])

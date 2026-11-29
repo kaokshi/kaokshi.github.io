@@ -291,7 +291,7 @@ class MeteredRouter(Spend):
                 lambda core: core.reserve_call(operation, self.session.article, phase, reason, bound, slot=slot,
                                                hold=reserve), change=True)
             try:
-                self.session.account_call("claim", operation)
+                self.session.account_call("claim", operation, lane=self.session.account_lane)
             except CoreBlocked as exc:
                 if str(exc) == "account_claim_rejected":
                     self.session.core.access(lambda core: core.release_unsent(operation), change=True)
@@ -338,7 +338,7 @@ class MeteredRouter(Spend):
             retain_image(raw)
         self.session.core.access(lambda core: core.settle(operation, actual), change=True)
         # A saved response can be settled and closed again without another provider call.
-        self.session.account_call("close", operation, "settled")
+        self.session.account_call("close", operation, "settled", lane=self.session.account_lane)
         self.report["calls"].append({"operation": operation, "model": self.models[role],
                                      "cost_rub": str(actual), "replayed": response is not None})
         return answer
@@ -350,6 +350,9 @@ class Session:
         self._assets = {}
         self.paid_call_cutoff = None
         self.seedream_private = False
+        # RouterAI account lane: None = the shared hold; a channel name = that
+        # channel's own hold when channels run in parallel.
+        self.account_lane = None
         self.guard = guard
         self.account = account
         self.plan, self.next_stage = core.access(lambda c: c.article_work(article))
@@ -628,7 +631,7 @@ class Session:
         self.permit("package")
 
 
-def execute(core, article, token, *, target=None, transport=call, balance=credits, pipeline=evaluate_channel, guard=None, account=None, paid_call_cutoff=None, claudy=None):
+def execute(core, article, token, *, target=None, transport=call, balance=credits, pipeline=evaluate_channel, guard=None, account=None, paid_call_cutoff=None, claudy=None, lane=None):
     if target is not None and target not in STAGES:
         raise CoreBlocked("unknown_target_stage")
     session = Session(core, article, target=target, guard=guard or configured_guard())
@@ -637,6 +640,10 @@ def execute(core, article, token, *, target=None, transport=call, balance=credit
     if session.next_stage is None:
         return
     session.account = account or configured_account()
+    if lane is not None:
+        if lane != session.channel:
+            raise CoreBlocked("account_lane_channel_mismatch")
+        session.account_lane = lane
     image_policy = json.loads(CONFIG.read_bytes()).get("image_sources", "licensed_photos")
     if image_policy not in {"licensed_photos", "seedream"}:
         raise CoreBlocked("invalid_image_sources")

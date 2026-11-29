@@ -75,7 +75,7 @@ def configured_account():
             data["outcome"] = outcome
         if lane is not None:
             # Separate Claudy editorial lock; RouterAI requests never carry a lane.
-            if lane != "claudy_editorial":
+            if lane not in ("claudy_editorial", "cinema", "legends", "science"):
                 raise CoreBlocked("invalid_account_lane")
             data["lane"] = lane
         req = Request(target, method="POST", data=json.dumps(data).encode(),
