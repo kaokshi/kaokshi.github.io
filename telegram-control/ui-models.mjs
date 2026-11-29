@@ -139,12 +139,14 @@ async function renderAgentSettings(root){
  const providerLabel=id=>(providers.find(p=>p.id===id)||{label:id||"RouterAI"}).label;
  summary.textContent="Провайдер: "+providerLabel(s.provider||"routerai")+" · модель: "+modelName(s.model)+" · мышление: "+levelName(s.reasoning)+" · за запрос: "+money2(s.perCallRub)+" · за сутки: "+money2(s.dailyRub);
  e("p","RouterAI — по умолчанию, стоимость по чеку RouterAI. Claudy — стоимость по изменению месячного счётчика ключа чата до и после одного запроса; при сомнении списание остаётся на сверке.",block).className="muted";
+ e("label","Провайдер — через кого идут запросы чата",block).className="field-label";
  const providerPick=e("select",null,block);providerPick.className="review-input";providerPick.setAttribute("aria-label","Провайдер управляющего агента");
  for(const p of providers){
   const option=e("option",null,providerPick);option.value=p.id;option.textContent=p.label+(p.configured===false?" · ключ не подключён":"");
   option.disabled=p.configured===false&&p.id!==(s.provider||"routerai");
   if(p.id===(s.provider||"routerai"))option.selected=true;
  }
+ e("label","Модель агента",block).className="field-label";
  const modelPick=e("select",null,block);modelPick.className="review-input";modelPick.setAttribute("aria-label","Модель управляющего агента");
  const fillModels=()=>{
   const allowed=(providers.find(p=>p.id===providerPick.value)||providers[0]).models;
@@ -158,19 +160,23 @@ async function renderAgentSettings(root){
  };
  fillModels();
  providerPick.addEventListener("change",fillModels);
+ e("label","Мышление — глубже думает, но дороже",block).className="field-label";
  const levelPick=e("select",null,block);levelPick.className="review-input";levelPick.setAttribute("aria-label","Уровень мышления агента");
  for(const value of d.reasoningLevels){
   const option=e("option",null,levelPick);option.value=value;option.textContent="Мышление: "+levelName(value);
   if(value===s.reasoning)option.selected=true;
  }
+ e("label","Лимит на один запрос, ₽ — дороже этого запрос не отправится",block).className="field-label";
  const perCall=e("input",null,block);perCall.className="review-input";perCall.type="number";perCall.step="0.5";perCall.min="0.5";
  perCall.value=String(s.perCallRub);perCall.setAttribute("aria-label","Лимит на один запрос");
+ e("label","Лимит чата на сутки, ₽ — все запросы агента за день",block).className="field-label";
  const daily=e("input",null,block);daily.className="review-input";daily.type="number";daily.step="1";daily.min="1";
  daily.value=String(s.dailyRub);daily.setAttribute("aria-label","Лимит на сутки");
+ e("label","Лимит на Opus в сутки, ₽ — часть дневного лимита; 0 = Opus выключен",block).className="field-label";
  const opus=e("input",null,block);opus.className="review-input";opus.type="number";opus.step="0.01";opus.min="0";
  opus.value=String(s.opusDailyRub??0);opus.setAttribute("aria-label","Лимит Opus на сутки");
  const labels=e("p",null,block);labels.className="muted";
- labels.textContent="Лимиты агента в ₽: на запрос, на сутки и на Opus в пределах суточного лимита агента.";
+ labels.textContent="Эти лимиты касаются только чата с агентом. Бюджет производства статей — во вкладке «Финансы».";
  const save=e("button","Сохранить настройки агента",block);save.className="review-action";
  save.addEventListener("click",async()=>{
   const body={confirm:true,version:s.version,provider:providerPick.value,model:modelPick.value,reasoning:levelPick.value,
