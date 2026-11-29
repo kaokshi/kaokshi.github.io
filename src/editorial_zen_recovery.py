@@ -70,7 +70,7 @@ OWNER_ONLY = {"paid_checkpoint_input_changed", "routerai_connection_failed", "qw
               "cinema_verified_stills_unavailable", "science_topic_without_verified_diagram_template",
               "image_plan_anchor_outside_section", "cinema_plan_missing_exact_identity_or_format",
               # A replayed close refused by the worker before the 2026-11-29 lane fix.
-              "account_gate_unavailable"}
+              "account_gate_unavailable", "image_plan_template_invalid"}
 
 # Reasons that stop the lane but have neither an automatic nor a claimable path.
 # They require an explicit owner release after the blocker is verifiably gone.

@@ -57,3 +57,20 @@ class CinemaFormatTest(unittest.TestCase):
         self.assertEqual(resolve_cinema_plan(plan, [row])["format"], "review")
         self.assertFalse(resolve_cinema_plan(plan, [row])["spoilers"])
         self.assertEqual(resolve_cinema_plan({**plan, "format": "critique"}, [row])["format"], "critique")
+
+
+class ScienceDiagramFallbackTest(unittest.TestCase):
+    def test_unknown_template_becomes_photo_for_new_orders(self):
+        from src.editorial_routerai_two_articles import plan_images, UnsafeToTest
+        sections = [{"heading": f"Раздел {i}", "paragraphs": [f"Текст раздела номер {i} про синтетический предмет."]}
+                    for i in range(1, 7)]
+        rows = [{"subject": f"Кадр {i}", "brief": f"Описание кадра {i}", "kind": "photo", "query": f"synthetic {i}",
+                 "anchor": f"Текст раздела номер {i}" if i else "обложка"} for i in range(7)]
+        rows[3] = {**rows[3], "kind": "diagram", "template": "no-such-template"}
+        answer = {"style": "Синтетический стиль документальной фотографии", "images": rows}
+        with length_policy("v2"):
+            _, scenes = plan_images(answer, sections, science=True, licensed_photos=True)
+            self.assertEqual(scenes[3]["kind"], "photo")
+        with length_policy("v1"):
+            with self.assertRaises(UnsafeToTest):
+                plan_images(answer, sections, science=True, licensed_photos=True)
