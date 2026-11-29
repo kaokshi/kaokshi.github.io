@@ -62,6 +62,9 @@ jobs:
         run: |
           python -m pip install --index-url https://download.pytorch.org/whl/cpu 'torch==2.11.0' 'torchvision==0.26.0'
           python -m pip install -r requirements-production.txt 'sentencepiece==0.2.1' ruts
+          # Model A weights are not part of the pip package; without them every
+          # article stops at QA with model_a incomplete (fail closed).
+          aiw-ru models install modernbert lightgbm transformer
       - name: Refresh the private cinema catalogue for production
         # Only one parallel job writes the shared catalogue.
         if: github.ref == 'refs/heads/main' && !inputs.settings_only && (matrix.channel == '' || matrix.channel == 'cinema') && (inputs.pilot_job != '' || (github.event_name == 'schedule' && vars.ZEN_CORE_PRODUCTION_ENABLED == 'true'))

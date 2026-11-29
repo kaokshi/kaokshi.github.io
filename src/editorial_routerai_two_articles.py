@@ -704,7 +704,7 @@ def illustrate(spend, save, report, channel, article, title, visual, scenes, ind
             section = title if not slot else article["sections"][slot - 1]["heading"]
             section_text = (" ".join(article["intro"]) if not slot else
                             "\n".join(article["sections"][slot - 1]["paragraphs"]))
-            verdict = object_response(spend.chat(channel, stage + "-qas", "brain", (
+            verdict_text = spend.chat(channel, stage + "-qas", "brain", (
                 f"Проверь пиксели редакционной иллюстрации канала {CHANNELS[channel]}. "
                 f"Роль кадра: {'обложка' if not slot else 'иллюстрация раздела'}. "
                 f"Раздел: {section}. Текст раздела:\n{section_text}\n"
@@ -724,7 +724,15 @@ def illustrate(spend, save, report, channel, article, title, visual, scenes, ind
                 '"fix":"полное новое задание для кадра при дефекте"}. При одобрении issues: []. '
                 "Для исправления сохрани раздел, локацию и нужные объекты, не добавляй водяных знаков."
             ), 1000, pictures=(preview,) if preview else (),
-                reserve=reserve))
+                reserve=reserve)
+            try:
+                verdict = object_response(verdict_text)
+            except UnsafeToTest as exc:
+                if active_policy() != "v2" or str(exc) not in {"editorial_json_invalid", "editorial_object_required"}:
+                    raise
+                # Policy v2: an unreadable reviewer reply rejects this attempt instead of
+                # stopping the article (owner decision 2026-11-29).
+                verdict = {"passed": False, "issues": ["reviewer_reply_not_json"], "evidence": ""}
             if type(verdict.get("passed")) is not bool or not isinstance(verdict.get("issues"), list):
                 raise UnsafeToTest("image_qa_invalid")
             accepted = visual_passes(verdict, issues, has_pixels=preview is not None)
