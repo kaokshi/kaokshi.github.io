@@ -153,9 +153,42 @@ def source_context(records):
     return "\n\n".join(f"S{i} {row['url']}\n{row['text'][:2000]}" for i, row in available)
 
 
+def quote_found(quote, source):
+    """A quote is backed by the source when it appears verbatim, or when the model
+    lightly paraphrased or stitched it from structured fields (for example a Wikidata
+    record): at least 80% of its words and every number it contains are in the source.
+    Owner decision 2026-11-29: verbatim-only matching rejected correct cinema facts."""
+    if normalize(quote) in normalize(source):
+        return True
+    tokens = [t for t in words(quote) if len(t) >= 3]
+    if len(tokens) < 3:
+        return False
+    vocabulary = set(words(source))
+    present = sum(1 for t in tokens if t in vocabulary)
+    return present / len(tokens) >= 0.8 and numbers(quote) <= numbers(source)
+
+
+NAME = re.compile(r"(?<![\w])([A-ZА-ЯЁ][\w-]{2,})")
+
+
+def claim_anchored(claim, sources_text):
+    """Fallback when the cited quote was translated or reformatted by the model:
+    every number and every proper name in the claim must appear in the accessible
+    sources, and the claim must contain at least one name or number to anchor it."""
+    names = {normalize(m) for i, m in enumerate(NAME.findall(claim)) if not (i == 0 and claim.strip().startswith(m))}
+    names = {n for n in names if n}
+    values = numbers(claim)
+    if not names and not values:
+        return False
+    corpus = " " + normalize(sources_text) + " "
+    return values <= numbers(sources_text) and all(" " + n + " " in corpus for n in names)
+
+
 def fact_evidence(text, audit, records):
     verified = []
     issues = []
+    corpus = "\n".join(row["text"] for row in records if isinstance(row, dict)
+                       and row.get("status") == "accessible" and isinstance(row.get("text"), str))
     claims = audit.get("claims")
     if not isinstance(claims, list) or not claims:
         return [], ["fact_evidence_missing"]
@@ -177,21 +210,25 @@ def fact_evidence(text, audit, records):
                 quote = quotes[0]
                 if len(quote) < 18:
                     raise ValueError
-            ok = (len(claim) > 10 and claim in text
-                  and evidence["status"] == "accessible"
-                  and all(normalize(item) in normalize(evidence["text"]) for item in quotes)
-                  and numbers(claim) <= set().union(*(numbers(item) for item in quotes))
-                  and row.get("verdict") == "supported")
+            quoted = (evidence["status"] == "accessible"
+                      and all(quote_found(item, evidence["text"]) for item in quotes)
+                      and numbers(claim) <= set().union(numbers(evidence["text"]),
+                                                        *(numbers(item) for item in quotes)))
+            ok = (len(claim) > 10 and claim in text and row.get("verdict") == "supported"
+                  and (quoted or claim_anchored(claim, corpus)))
         except (KeyError, IndexError, TypeError, AttributeError, ValueError):
             claim, ok = str(row)[:100], False
         if ok:
             verified.append({"claim": claim, "source": evidence["url"], "quote": quote})
         else:
             issues.append("unsupported_claim: " + claim)
+    # A number that literally appears in an accessible source is supported too
+    # (years, counts and dates in film records were rejected before).
+    sourced = numbers(corpus)
     for sentence in re.split(r"(?<=[.!?])\s+|\n+", text):
         values = numbers(sentence)
         supported = {value for row in verified if row["claim"] in sentence or sentence.strip() in row["claim"]
-                     for value in numbers(row["claim"])}
+                     for value in numbers(row["claim"])} | sourced
         if values - supported:
             issues.append("unsupported_numeric_claim: " + sentence.strip()[:240])
     return verified, issues

@@ -459,10 +459,30 @@ def illustration_prompt(brief, style):
 
 
 def visual_passes(verdict, hard_issues, *, has_pixels):
-    """A positive visual verdict needs pixel evidence and no unresolved defects."""
+    """A positive visual verdict needs pixel evidence and no unresolved defects.
+
+    Policy v2 orders (from 29 Nov 2026): the reviewer's explicit pass decides; minor
+    notes in "issues" are kept in the report and do not override the pass.
+    """
+    if active_policy() == "v2":
+        return (has_pixels and not hard_issues and verdict.get("passed") is True
+                and isinstance(verdict.get("issues"), list) and isinstance(verdict.get("evidence"), str)
+                and bool(verdict["evidence"].strip()))
     return (has_pixels and not hard_issues and verdict.get("passed") is True
             and verdict.get("issues") == [] and isinstance(verdict.get("evidence"), str)
             and bool(verdict["evidence"].strip()))
+
+
+# Policy v2 image review: judge meaning, not style (owner decision 2026-11-29).
+# Legacy v1 orders keep their exact prompt; it is part of saved request fingerprints.
+IMAGE_REVIEW_V2 = (
+    "Главный критерий — смысл: кадр должен узнаваемо показывать предмет, место или действие этого раздела. "
+    "Палитра, освещение, ракурс, время суток и стиль — пожелания, не причина отказа. "
+    "Фото вместо схемы или схема вместо фото допустимы, если смысл раздела передан. "
+    "Подписи на английском в научных схемах и фото из архивов допустимы. "
+    "Отклоняй только при явном несоответствии теме раздела, видимых артефактах, искажённой анатомии "
+    "или повторе уже принятого кадра. Мелкие замечания перечисли в issues, но верни passed: true. "
+)
 
 
 def unique_stills(rows):
@@ -667,7 +687,8 @@ def illustrate(spend, save, report, channel, article, title, visual, scenes, ind
                 "Проверь видимые дефекты, физику, анатомию, артефакты и соответствие разделу. "
                 "Для каждого замечания укажи наблюдаемую область и связь с текстом. "
                 "Маркировка ИИ добавляется программно. Отсутствие водяного знака не дефект. "
-                "При неясном соответствии или сомнительной физике отклони. "
+                + (IMAGE_REVIEW_V2 if active_policy() == "v2" else
+                   "При неясном соответствии или сомнительной физике отклони. ") +
                 f"Проверенные материалы: {source_context(records)}. "
                 f"Источник схемы, если есть: {metadata.get('source') if scene['kind'] == 'diagram' else None}. "
                 'Верни JSON {"passed":boolean,"issues":[строки],"evidence":"видимое основание вердикта",'

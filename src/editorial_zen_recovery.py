@@ -62,7 +62,9 @@ def retry_window(core, article, stage, reason, now):
 # again before reserve_call, and a connection failure that may have charged is
 # already held by the ledger (request_already_seen / unsettled_request). They are
 # never retried automatically and need the same explicit owner release.
-OWNER_ONLY = {"paid_checkpoint_input_changed", "routerai_connection_failed"}
+# qwen_text_or_source_qa_failed: after the 2026-11-29 fact-check change an owner may
+# re-run the stage; saved model replies replay without a new paid request.
+OWNER_ONLY = {"paid_checkpoint_input_changed", "routerai_connection_failed", "qwen_text_or_source_qa_failed"}
 
 # Reasons that stop the lane but have neither an automatic nor a claimable path.
 # They require an explicit owner release after the blocker is verifiably gone.

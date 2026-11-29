@@ -1,0 +1,58 @@
+"""Synthetic fixtures only: fact matching tolerates translated or stitched quotes
+but still rejects names and numbers that no source contains."""
+import unittest
+
+from src.editorial_review import claim_anchored, fact_evidence, quote_found
+
+RECORD = {"url": "https://example.org/card", "status": "accessible",
+          "text": "Фильм: Синтетический пример\nДаты первого показа (годы в карточке): 2031\n"
+                  "Режиссёры: Иван Тестовый\nАктёры: Мария Пробная"}
+
+
+def audit(claim, quote):
+    return {"claims": [{"claim": claim, "source": "S1", "quote": quote, "verdict": "supported"}]}
+
+
+class FactToleranceTest(unittest.TestCase):
+    def test_translated_quote_is_accepted_when_names_and_numbers_are_sourced(self):
+        claim = "В карточке указаны 2031 год, режиссёр Иван Тестовый и актриса Мария Пробная"
+        verified, issues = fact_evidence("Текст. " + claim + ".", audit(claim, "Dates of first show: 2031, director"), [RECORD])
+        self.assertEqual(issues, [])
+        self.assertEqual(len(verified), 1)
+
+    def test_invented_name_or_number_is_still_rejected(self):
+        for claim in ("В карточке указан режиссёр Пётр Выдуманный", "Фильм вышел в 2029 году у режиссёра Иван Тестовый"):
+            with self.subTest(claim=claim):
+                _, issues = fact_evidence("Текст. " + claim + ".", audit(claim, "Something not in the source at all"), [RECORD])
+                self.assertTrue(any(i.startswith("unsupported_claim") for i in issues))
+
+    def test_numbers_present_in_sources_are_not_flagged(self):
+        claim = "Режиссёр — Иван Тестовый"
+        text = "Синтетический пример вышел в 2031 году. " + claim + "."
+        _, issues = fact_evidence(text, audit(claim, "Режиссёры: Иван Тестовый"), [RECORD])
+        self.assertEqual(issues, [])
+        _, issues = fact_evidence(text.replace("2031", "2035"), audit(claim, "Режиссёры: Иван Тестовый"), [RECORD])
+        self.assertTrue(any(i.startswith("unsupported_numeric_claim") for i in issues))
+
+    def test_helpers(self):
+        self.assertTrue(quote_found("Режиссёры: Иван Тестовый", RECORD["text"]))
+        self.assertFalse(quote_found("Режиссёры: Иван Другой Человек Совсем", RECORD["text"]))
+        self.assertFalse(claim_anchored("без имён и чисел", RECORD["text"]))
+
+
+if __name__ == "__main__":
+    unittest.main()
+
+
+class OwnerReleaseTest(unittest.TestCase):
+    def test_release_request_is_parsed_strictly(self):
+        import sys
+        sys.path.insert(0, "telegram-control")
+        from production_runner import owner_releases
+        from src.editorial_zen_core import CoreBlocked
+        self.assertEqual(owner_releases(None, "", "agent:x"), [])
+        for bad in ("cinema/1:visual_plan", "music/1:plan:x", "cinema/1:plan:Bad-Reason"):
+            with self.subTest(bad=bad), self.assertRaises(CoreBlocked):
+                owner_releases(None, bad, "agent:x")
+        with self.assertRaisesRegex(CoreBlocked, "release_requires_pilot_job"):
+            owner_releases(None, "cinema/1:visual_plan:qwen_text_or_source_qa_failed", "")
