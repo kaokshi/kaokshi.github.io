@@ -14,6 +14,7 @@ export const CANDIDATE_MODELS=Object.freeze([
  {id:"anthropic/claude-sonnet-5.5",capability:"text",label:"Claude Sonnet 5.5"},
  {id:"anthropic/claude-opus-5.5",capability:"text",label:"Claude Opus 5.5"},
  {id:"deepseek/deepseek-v4-pro-0813",capability:"text",label:"DeepSeek V4 Pro"},
+ {id:"google/gemini-3.5-flash",capability:"text",label:"Gemini 3.5 Flash"},
  {id:"bytedance-seed/seedream-5-0-flash",capability:"image",label:"Seedream 5.0 Flash"},
 ]);
 const DEFAULT_REASONING=Object.freeze({plan:"off",draft:"low",edit:"low",visual_plan:"low",images:"off"});
