@@ -277,8 +277,11 @@ def main():
                 or any(type(n) is not int or not 1 <= n <= 3 for n in counts.values())):
             raise CoreBlocked("confirmed_pilot_order_required")
     scope = pilot_scope(job, os.getenv("ZEN_CORE_PILOT_ARTICLES", ""))
-    if scope is not None and amount(os.environ["ZEN_CORE_OWNER_MAIN_DAILY_RUB"]) > 300:
-        raise CoreBlocked("scoped_pilot_daily_budget_exceeds_300")
+    if scope is not None:
+        # A scoped pilot must respect both the current owner setting and its approval ceiling.
+        approved_main = min(amount(os.environ["ZEN_CORE_OWNER_MAIN_DAILY_RUB"]), 300)
+        os.environ["ZEN_CORE_OWNER_MAIN_DAILY_RUB"] = str(approved_main)
+        print(json.dumps({"pilotMainDailyRub": str(approved_main), "pilotReserveDailyRub": "50"}), flush=True)
     if channel is not None and not pilot:
         raise CoreBlocked("channel_requires_pilot_job")
     waive = os.getenv("ZEN_CORE_WAIVE_LANE", "")
