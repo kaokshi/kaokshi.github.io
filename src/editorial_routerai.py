@@ -23,6 +23,7 @@ TEXT_CANDIDATES = {
     "anthropic/claude-sonnet-5.5",
     "anthropic/claude-opus-5.5",
     "deepseek/deepseek-v4-pro-0813",
+    "google/gemini-3.5-flash",
 }
 READ_PATHS = {"/models", "/credits", "/models/" + MODELS["image"] + "/endpoints"}
 WRITE_MODELS = {
