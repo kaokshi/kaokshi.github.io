@@ -379,6 +379,11 @@ def plan_images(answer, sections, *, science=False, cinema=False, legacy=False, 
             raise UnsafeToTest("image_plan_kind_invalid")
         scene = {"section": max(1, slot), "subject": field(row, "subject", 240),
                  "brief": field(row, "brief", 900), "kind": kind}
+        if cinema and active_policy() == "v3" and re.match(
+                r"^(?:(?:official|film|movie|title|opening|end)\s+)*(?:logo|poster|credits|title card)\b"
+                r"|^(?:(?:официальный|фирменный)\s+)?(?:логотип|постер|титры|титульная карточка)\b",
+                scene["subject"], re.IGNORECASE):
+            raise UnsafeToTest("cinema_scene_still_required")
         if not legacy:
             if active_policy() != "v1" and not (isinstance(row.get("anchor"), str)
                                                 and 4 <= len(row["anchor"].strip()) <= 350):
@@ -1253,6 +1258,8 @@ def evaluate_channel(channel, spend, save, report, index, path, catalogue, prior
                + ("Используй оба вида, фотографии и схемы. " if licensed_photos else
                   "Включи illustration для художественных сцен. Используй все три вида. ")
                if channel == "science" else "Для кино используй только подтверждённые кадры фильма. " if film else "")
+            + ("Для обложки и каждого раздела опиши сцену фильма. Логотип, постер, титры "
+               "и текстовая карточка не заменяют кадр сцены. " if film and active_policy() == "v3" else "")
             + (("Каждое photo — обычная документальная фотография реально существующих и часто снимаемых "
                 "предметов, мест или природных объектов. В subject и brief не указывай настроение, время суток, "
                 "кинематографичность, фантастические или вымышленные детали. query — два–четыре английских "
@@ -1339,13 +1346,16 @@ def evaluate_channel(channel, spend, save, report, index, path, catalogue, prior
         if not checkpoints or str(exc) not in {"image_plan_anchor_outside_section", "image_plan_count",
                                                "image_plan_duplicate_brief", "science_visual_mix_required",
                                                "image_plan_template_invalid", "licensed_photos_required",
-                                               "image_plan_photo_unavailable"}:
+                                               "image_plan_photo_unavailable", "cinema_scene_still_required"}:
             raise
         failed_rule = str(exc)
         if failed_rule == "image_plan_photo_unavailable":
             failed_rule += (f": слоты {getattr(exc, 'slots', [])} — по их query на Wikimedia Commons нет "
                             "подходящих фотографий с проверенной лицензией. Замени subject, brief и query этих "
                             "слотов на обычные, часто фотографируемые реальные объекты из того же раздела")
+        elif failed_rule == "cinema_scene_still_required":
+            failed_rule += (": нужен реальный кадр сцены из этого фильма. Замени логотипы, постеры, "
+                            "титры и текстовые карточки на предмет или действие, описанные в соответствующем тексте")
         replacement = object_response(spend.chat(channel, "image-plan-correction", "brain", (
             f"Канал «{name}». Исправь только визуальный план. Статью не переписывай. "
             "Верни JSON с полями style и images. Для обложки скопируй anchor дословно из "
