@@ -2,9 +2,10 @@
 import base64
 from decimal import Decimal
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from src import editorial_routerai_two_articles as two
+from src.editorial_length import length_policy
 
 
 class TwoArticleTest(unittest.TestCase):
@@ -37,6 +38,37 @@ class TwoArticleTest(unittest.TestCase):
             ("image-01-attempt-1-retry-check", 200, {"enabled": False}, Decimal(200)),
             ("image-01-attempt-1-retry-check-length-retry", 712, {"enabled": False}, Decimal(712)),
         ])
+
+    def test_science_source_repair_pins_only_failed_slots_and_preserves_plan(self):
+        article = {"intro": ["Synthetic cover anchor."],
+                   "sections": [{"paragraphs": ["Synthetic section anchor."]}]}
+        scenes = [
+            {"kind": "diagram", "subject": "Fixture cover", "brief": "Old cover scene",
+             "anchor": "Synthetic cover", "template": "unused"},
+            {"kind": "photo", "subject": "Fixture section", "brief": "Keep this photo",
+             "anchor": "Synthetic section", "query": "synthetic subject"},
+        ]
+        changes = [{"slot": 0, "kind": "photo", "subject": "New fixture cover",
+                    "brief": "Use a different photo", "anchor": "Synthetic cover", "query": "test repair"}]
+        spend = Mock()
+        spend.chat.return_value = two.json_bytes({"images": changes}).decode()
+        saved = {}
+        checkpoint = Mock()
+        checkpoint.read.side_effect = saved.get
+        checkpoint.save.side_effect = saved.__setitem__
+        with length_policy("v2"):
+            first = two.science_image_repair(spend, checkpoint, article, "Example style", scenes, {
+                0: {"stage": "science/image-00-attempt-1", "reason": "image_semantic_review_rejected"},
+            }, Decimal(0))
+            second = two.science_image_repair(spend, checkpoint, article, "Example style", scenes,
+                                              {}, Decimal(0))
+        self.assertEqual(first, second)
+        self.assertEqual(set(first), {0})
+        self.assertEqual(first[0]["query"], "test repair")
+        self.assertEqual(scenes[0]["kind"], "diagram")
+        self.assertEqual(spend.chat.call_args_list[0], spend.chat.call_args_list[1])
+        checkpoint.save.assert_called_once()
+        self.assertNotIn("Keep this photo", spend.chat.call_args.args[3])
 
     def test_finish_filter_and_second_truncation_stop_with_distinct_reasons(self):
         for reason, expected, attempts in (("length", "routerai_length_retry_exhausted", 2),

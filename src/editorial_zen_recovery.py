@@ -73,7 +73,8 @@ OWNER_ONLY = {"paid_checkpoint_input_changed", "routerai_connection_failed", "qw
               "account_gate_unavailable", "image_plan_template_invalid",
               # Parallel commit race before the 2026-11-29 storage retry.
               "cloud_immutable_artifact_conflict", "editorial_field_invalid_anchor",
-              "article_quality_or_layout_blocked", "editorial_json_invalid", "routerai_incomplete_chat_response", "image_correction_incompatible"}
+              "article_quality_or_layout_blocked", "editorial_json_invalid", "routerai_incomplete_chat_response",
+              "image_correction_incompatible", "image_semantic_review_rejected"}
 
 # Quality-gate failures never become automatic retries (recovery_status keeps them
 # blocked), but the owner may release them explicitly after fixing the cause,
