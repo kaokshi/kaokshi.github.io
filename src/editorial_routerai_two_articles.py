@@ -264,7 +264,7 @@ class Spend:
         tokens = len((SYSTEM + prompt).encode()) + 256 + 3000 * len(pictures)
         base_level = self.reasoning.get(role, "off")
         short_check = role in {"brain", "visual_plan"} and (
-            stage.endswith(("-qas", "-scene-review", "-retry-check"))
+            stage.endswith(("-qas", "-scene-review", "-retry-check", "-revised-brief", "-revised-brief-check"))
             or stage == "article_visual_review"
             or re.fullmatch(r"image-\d{2}-attempt-[1-5]-correction", stage))
         level = self.chat_reasoning(stage, base_level, short_check)
@@ -597,6 +597,30 @@ def ranked_film_stills(cache, film, rows, subject, private_read):
     return [(raw, meta) for _, raw, meta in sorted(ranked, key=lambda row: -row[0])]
 
 
+def revise_incompatible_brief(spend, channel, stage, section, scene, rejected, verdict, reserve):
+    recorded_issues = verdict.get("issues")
+    findings = [str(issue)[:200] for issue in recorded_issues[:6]] if isinstance(recorded_issues, list) else []
+    response = object_response(spend.chat(channel, stage + "-revised-brief", "brain", (
+        "Исправь задание на иллюстрацию. Предыдущая правка отклонена проверкой совместимости. "
+        "Опирайся на текст раздела и исходное задание. Сохрани место, действующих лиц, нужные "
+        "объекты и смысл кадра. Исправь только выявленные дефекты. "
+        f"Раздел: {section}\nИсходное задание: {scene['brief']}\n"
+        f"Отклонённое задание: {rejected}\nЗамечания: {findings}\n"
+        'Только JSON {"fix":"полное исправленное задание"}.'
+    ), 500, reserve=reserve))
+    replacement = field(response, "fix", 1200)
+    if replacement.casefold() == rejected.casefold():
+        return None
+    checked = object_response(spend.chat(channel, stage + "-revised-brief-check", "brain", (
+        "Проверь, сохранила ли правка связь кадра с разделом, исходную сцену и нужные объекты. "
+        "Правка должна устранить дефекты без добавления надписей или водяных знаков. "
+        f"Раздел: {section}\nИсходное задание: {scene['brief']}\n"
+        f"Замечания: {findings}\nПравка: {replacement}\n"
+        'Только JSON {"compatible":true или false}.'
+    ), 200, reserve=reserve))
+    return replacement if checked.get("compatible") is True else None
+
+
 def image_failure(report, channel, stage, slot, attempt, reason, action, model=None):
     diagnostic = {"stage": f"{channel}/{stage}", "slot": slot, "attempt": attempt,
                   "reason": reason, "model": model, "recommended_action": action}
@@ -635,6 +659,7 @@ def illustrate(spend, save, report, channel, article, title, visual, scenes, ind
         diagram_alternative = (scene_diagram_replacement(scene, records)
                                if scene["kind"] == "diagram" else None)
         last = 5 if active_policy() != "v1" else 3  # more tries for new orders (2026-11-29)
+        repaired_brief = False
         for attempt in range(first_attempt, last + 1):
             if diagram_alternative and attempt == 2:
                 scene = {**scene, "template": diagram_alternative}
@@ -859,6 +884,14 @@ def illustrate(spend, save, report, channel, article, title, visual, scenes, ind
                 "Убедись, что замена исправляет дефект, сохраняет сюжетное место и цель кадра, "
                 'и не добавляет водяной знак или подпись. Только JSON {"compatible":true или false}.'
             ), 200, reserve=reserve))
+            if policy.get("compatible") is not True and checkpoints and active_policy() != "v1" and not repaired_brief:
+                repaired_brief = True
+                replacement = revise_incompatible_brief(spend, channel, stage, section_text, scene,
+                                                        revised_brief, record.get("scene_review", verdict), reserve)
+                if replacement is not None:
+                    save(f"{channel}/attempts/{stage}-revised-brief.json", json_bytes({"fix": replacement}))
+                    prompt = illustration_prompt(replacement, visual)
+                    continue
             if policy.get("compatible") is not True:
                 image_failure(report, channel, stage + "-retry-check", slot, attempt,
                               "image_correction_incompatible", "review_image_correction",

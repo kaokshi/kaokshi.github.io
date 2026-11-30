@@ -133,6 +133,23 @@ class DiagramIllustrationTest(unittest.TestCase):
         self.assertEqual(len(qa_rows), 3)
         self.assertTrue(all(b"image_local_check_failed" in data for data in qa_rows))
 
+    def test_repair_of_incompatible_brief_requires_an_independent_compatibility_pass(self):
+        from unittest.mock import Mock
+
+        for decision in (True, False):
+            spend = Mock()
+            spend.chat.side_effect = ['{"fix":"Synthetic alternate brief"}',
+                                      '{"compatible":' + str(decision).lower() + '}']
+            result = two.revise_incompatible_brief(spend, "legends", "image-01-attempt-1",
+                                                   "Synthetic section", {"brief": "Synthetic original"},
+                                                   "Synthetic rejected brief",
+                                                   {"issues": ["Synthetic review finding"]}, Decimal(0))
+            self.assertEqual(result, "Synthetic alternate brief" if decision else None)
+            self.assertEqual([call.args[1] for call in spend.chat.call_args_list],
+                             ["image-01-attempt-1-revised-brief", "image-01-attempt-1-revised-brief-check"])
+            self.assertIn("Synthetic review finding", spend.chat.call_args_list[0].args[3])
+            spend.generate.assert_not_called()
+
     def test_replay_uses_identical_stage_keys_so_no_extra_charge_is_created(self):
         first = self.run_illustration()
         second = self.run_illustration()

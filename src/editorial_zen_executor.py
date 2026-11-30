@@ -50,7 +50,7 @@ def classify(step, role):
         return "visual_plan", "required_check", None
     if step == "article_visual_review" and role == "brain":
         return "qa", "required_check", None
-    image = re.fullmatch(r"image-(\d{2})-attempt-([1-5])(?:-(qas|scene-review|correction|retry-check))?", step)
+    image = re.fullmatch(r"image-(\d{2})-attempt-([1-5])(?:-(qas|scene-review|correction|retry-check|revised-brief|revised-brief-check))?", step)
     if image and role == "image" and not image[3]:
         return "images", "missing_image" if image[2] == "1" else "image_correction", int(image[1])
     if image and role == "brain" and image[3]:
