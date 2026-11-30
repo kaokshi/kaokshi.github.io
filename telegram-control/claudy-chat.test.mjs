@@ -38,7 +38,13 @@ async function withClaudy({counters,send=()=>Response.json(message()),onSend=nul
    return v===null?new Response("{}",{status:502}):Response.json(me(v));
   }
   if(url.endsWith("/v1/messages/count_tokens")){calls.count++;return Response.json({input_tokens:1200});}
-  if(url.endsWith("/v1/messages")){calls.messages++;if(onSend)await onSend();return send(opts);}
+  if(url.endsWith("/v1/messages")){
+   calls.messages++;
+   if(onSend)await onSend();
+   // The real provider round trip separates the two counter timestamps.
+   await new Promise(resolve=>setTimeout(resolve,2));
+   return send(opts);
+  }
   throw Error("unexpected "+url);
  };
  try{return await fn(calls);}finally{globalThis.fetch=original;}

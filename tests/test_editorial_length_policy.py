@@ -62,7 +62,7 @@ class OrderPinningTest(unittest.TestCase):
     def test_new_order_pins_the_current_policy(self):
         self.c.submit(INTENT)
         plan, _ = self.c.article_work("fixture/science/1")
-        self.assertEqual(plan["lengthPolicy"], "v2")
+        self.assertEqual(plan["lengthPolicy"], "v3")
         self.c.submit(INTENT)  # idempotent redelivery
 
     def test_redelivered_legacy_order_keeps_its_original_intent(self):
@@ -78,6 +78,16 @@ class OrderPinningTest(unittest.TestCase):
         self.assertEqual(self.c.db.execute("SELECT intent FROM jobs").fetchone()[0], stored_before)
         plan, _ = self.c.article_work("fixture/science/1")
         self.assertNotIn("lengthPolicy", plan)
+
+    def test_redelivery_keeps_previous_versioned_length_policy(self):
+        self.c.submit(INTENT)
+        original = json.loads(self.c.db.execute("SELECT intent FROM jobs").fetchone()[0])
+        original["lengthPolicy"] = "v2"
+        with self.c.db:
+            self.c.db.execute("UPDATE jobs SET intent=?", (json.dumps(original, sort_keys=True),))
+        self.c.submit(INTENT)
+        plan, _ = self.c.article_work("fixture/science/1")
+        self.assertEqual(plan["lengthPolicy"], "v2")
 
     def test_a_different_order_with_the_same_id_still_conflicts(self):
         self.c.submit(INTENT)

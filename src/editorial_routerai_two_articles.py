@@ -127,6 +127,25 @@ def reasoning_payload(level):
     raise UnsafeToTest("unsupported_reasoning_level")
 
 
+ROUTERAI_LENGTH_RETRY_SUFFIX = "-length-retry"
+FINISH_REASONS = {
+    "content_filter": "routerai_response_content_filtered",
+    "tool_calls": "routerai_unexpected_tool_calls",
+    "function_call": "routerai_unexpected_tool_calls",
+    "error": "routerai_provider_finish_error",
+}
+
+
+def usage_details(usage):
+    prompt = usage.get("prompt_tokens_details") or {}
+    completion = usage.get("completion_tokens_details") or {}
+    values = {"tokens_in": usage.get("prompt_tokens"), "tokens_out": usage.get("completion_tokens"),
+              "reasoning_tokens": completion.get("reasoning_tokens") if isinstance(completion, dict) else None,
+              "cached_tokens": prompt.get("cached_tokens") if isinstance(prompt, dict) else None,
+              "cache_write_tokens": prompt.get("cache_write_tokens") if isinstance(prompt, dict) else None}
+    return {key: value for key, value in values.items() if type(value) is int and value >= 0}
+
+
 class Spend:
     def __init__(self, token, report):
         self.token = token
@@ -200,8 +219,7 @@ class Spend:
         answer = call(path, self.token, {"model": MODELS[role], **payload},
                       limit=12_000_000 if role == "image" else 350000, timeout=180, exact_numbers=True)
         usage = answer.get("usage") or {}
-        entry.update(model_reported=answer.get("model"), tokens_in=usage.get("prompt_tokens"),
-                     tokens_out=usage.get("completion_tokens"))
+        entry.update(model_reported=answer.get("model"), **usage_details(usage))
         if role == "image":
             entry["images"] = len(answer["data"]) if isinstance(answer.get("data"), list) else 0
         # Retain the bytes even if the usage or subsequent balance read is invalid.
@@ -233,6 +251,9 @@ class Spend:
             raise UnsafeToTest("actual_spend_outside_estimate")
         return answer
 
+    def chat_reasoning(self, stage, base_level, short_check):
+        return "off" if short_check else base_level
+
     def chat(self, channel, stage, role, prompt, cap, *, pictures=(), reserve=Decimal(0)):
         content = prompt
         if pictures:
@@ -241,21 +262,44 @@ class Spend:
             ]
         # UTF-8 byte bound for text, plus framing and a conservative allowance per thumbnail.
         tokens = len((SYSTEM + prompt).encode()) + 256 + 3000 * len(pictures)
-        answer = self.request(channel, stage, role, "/chat/completions", {
-            "messages": [{"role": "system", "content": SYSTEM},
-                         {"role": "user", "content": content}],
-            "max_tokens": cap, "reasoning": reasoning_payload(self.reasoning.get(role, "off")),
-        }, self.text_bound(role, tokens, cap), reserve=reserve)
-        try:
-            choice = answer["choices"][0]
-            body = choice["message"]["content"]
-            finish = choice.get("finish_reason")
-            self.report["calls"][-1]["finish_reason"] = finish if finish in {"stop", "length", "content_filter"} else "other"
-            if finish != "stop" or not isinstance(body, str) or not body.strip():
-                raise ValueError
-        except (KeyError, IndexError, ValueError, TypeError):
-            raise UnsafeToTest("routerai_incomplete_chat_response") from None
-        return body.strip()
+        base_level = self.reasoning.get(role, "off")
+        short_check = role in {"brain", "visual_plan"} and (
+            stage.endswith(("-qas", "-scene-review", "-retry-check"))
+            or stage == "article_visual_review"
+            or re.fullmatch(r"image-\d{2}-attempt-[1-5]-correction", stage))
+        level = self.chat_reasoning(stage, base_level, short_check)
+        model = getattr(self, "models", MODELS).get(role)
+        for attempt in (1, 2):
+            operation = stage if attempt == 1 else stage + ROUTERAI_LENGTH_RETRY_SUFFIX
+            current_cap = cap if attempt == 1 else min(16000, max(cap * 2, cap + 512))
+            current_level = level if attempt == 1 else "off" if short_check else base_level
+            self.last_call = {"stage": f"{channel}/{operation}", "model": model, "attempt": attempt}
+            answer = self.request(channel, operation, role, "/chat/completions", {
+                "messages": [{"role": "system", "content": SYSTEM},
+                             {"role": "user", "content": content}],
+                "max_tokens": current_cap, "reasoning": reasoning_payload(current_level),
+            }, self.text_bound(role, tokens, current_cap), reserve=reserve)
+            try:
+                choice = answer["choices"][0]
+                finish = choice.get("finish_reason")
+                message = choice.get("message")
+            except (KeyError, IndexError, AttributeError, TypeError):
+                raise UnsafeToTest("routerai_invalid_chat_response") from None
+            self.report["calls"][-1].update(finish_reason=finish if isinstance(finish, str)
+                                           and finish in (*FINISH_REASONS, "stop", "length")
+                                           else "other", max_tokens=current_cap, reasoning=current_level,
+                                           response_attempt=attempt)
+            if finish == "length":
+                if attempt == 1 and cap < 16000:
+                    continue
+                raise UnsafeToTest("routerai_length_retry_exhausted")
+            if finish != "stop":
+                raise UnsafeToTest(FINISH_REASONS.get(finish, "routerai_unknown_finish_reason")
+                                   if isinstance(finish, str) else "routerai_unknown_finish_reason")
+            body = message.get("content") if isinstance(message, dict) else None
+            if not isinstance(body, str) or not body.strip():
+                raise UnsafeToTest("routerai_empty_chat_response")
+            return body.strip()
 
     def generate(self, channel, stage, prompt, reserve, retain_image):
         self.request(channel, stage, "image", "/images", {
@@ -313,7 +357,7 @@ def anchor_in_section(anchor, text):
     """Policy v2: the anchor counts when it appears after normalisation, or when at
     least 80% of its significant words are in the section (light paraphrase).
     v1 keeps the exact substring rule; it is part of saved checkpoint replays."""
-    if active_policy() != "v2":
+    if active_policy() == "v1":
         return anchor in text
     if normalize(anchor) in normalize(text):
         return True
@@ -336,7 +380,7 @@ def plan_images(answer, sections, *, science=False, cinema=False, legacy=False, 
         scene = {"section": max(1, slot), "subject": field(row, "subject", 240),
                  "brief": field(row, "brief", 900), "kind": kind}
         if not legacy:
-            if active_policy() == "v2" and not (isinstance(row.get("anchor"), str)
+            if active_policy() != "v1" and not (isinstance(row.get("anchor"), str)
                                                 and 4 <= len(row["anchor"].strip()) <= 350):
                 # A missing anchor defaults to the opening of the section (or the subject
                 # for the cover) instead of stopping the article (2026-11-29).
@@ -346,7 +390,7 @@ def plan_images(answer, sections, *, science=False, cinema=False, legacy=False, 
             if slot and not anchor_in_section(anchor, " ".join(sections[slot - 1]["paragraphs"])):
                 raise UnsafeToTest("image_plan_anchor_outside_section")
             scene["anchor"] = anchor
-        if (kind == "diagram" and science and active_policy() == "v2"
+        if (kind == "diagram" and science and active_policy() != "v1"
                 and template_contract(str(row.get("template", "")).strip()) is None):
             # Policy v2: a schematic without an implemented template becomes a verified
             # photo search for the same subject (owner decision 2026-11-29).
@@ -369,7 +413,7 @@ def plan_images(answer, sections, *, science=False, cinema=False, legacy=False, 
         raise UnsafeToTest("licensed_photos_required")
     # Policy v2: a science article may be illustrated with verified photos only when
     # its topic has no diagram template; a diagram stays welcome but is not required.
-    mixed_ok = ("photo" in kinds and kinds <= expected) if active_policy() == "v2" else kinds == expected
+    mixed_ok = ("photo" in kinds and kinds <= expected) if active_policy() != "v1" else kinds == expected
     if science and not legacy and not mixed_ok:
         raise UnsafeToTest("science_visual_mix_required")
     if len(set(row["brief"].casefold() for row in result)) != len(result):
@@ -448,7 +492,7 @@ def science_asset(scene, records, photo_offset, cache=None):
     if scene["kind"] == "diagram":
         return render_diagram(scene["template"], records)
     cache = {} if cache is None else cache
-    if active_policy() == "v2":
+    if active_policy() != "v1":
         pool = ranked_photo_pool(scene, cache)
         if photo_offset < len(pool):
             return pool[photo_offset]
@@ -492,7 +536,7 @@ def visual_passes(verdict, hard_issues, *, has_pixels):
     Policy v2 orders (from 29 Nov 2026): the reviewer's explicit pass decides; minor
     notes in "issues" are kept in the report and do not override the pass.
     """
-    if active_policy() == "v2":
+    if active_policy() != "v1":
         return (has_pixels and not hard_issues and verdict.get("passed") is True
                 and isinstance(verdict.get("issues"), list) and isinstance(verdict.get("evidence"), str)
                 and bool(verdict["evidence"].strip()))
@@ -553,9 +597,20 @@ def ranked_film_stills(cache, film, rows, subject, private_read):
     return [(raw, meta) for _, raw, meta in sorted(ranked, key=lambda row: -row[0])]
 
 
+def image_failure(report, channel, stage, slot, attempt, reason, action, model=None):
+    diagnostic = {"stage": f"{channel}/{stage}", "slot": slot, "attempt": attempt,
+                  "reason": reason, "model": model, "recommended_action": action}
+    report.setdefault("image_attempt_failures", {})[slot] = diagnostic
+    return diagnostic
+
+
 def illustrate(spend, save, report, channel, article, title, visual, scenes, index, path, reserve_next, records, *, skip_cover=False, prior_section_attempt=False, checkpoints=None, film=None, film_registry=None, photo_cache=None):
     rows, previews = [], []
+    report["image_attempt_failures"] = {}
     failed = [0] if skip_cover else []
+    if skip_cover:
+        image_failure(report, channel, "images", 0, None, "image_cover_skipped",
+                      "restore_and_verify_cover")
     still_cache = {}
     photo_cache = {} if photo_cache is None else photo_cache
     for slot, scene in enumerate(scenes):
@@ -576,15 +631,10 @@ def illustrate(spend, save, report, channel, article, title, visual, scenes, ind
                           if row["sha256"] not in {image["original_sha256"] for image in rows}]
                          if film else [])
         unused_stills = unique_stills(unused_stills) if film else []
-        if film and unused_stills:
-            film_candidates = ranked_film_stills(
-                still_cache, film, unused_stills, scene["subject"],
-                checkpoints.shared_asset if checkpoints else None)
-        else:
-            film_candidates = None
+        film_candidates = None
         diagram_alternative = (scene_diagram_replacement(scene, records)
                                if scene["kind"] == "diagram" else None)
-        last = 5 if active_policy() == "v2" else 3  # more tries for new orders (2026-11-29)
+        last = 5 if active_policy() != "v1" else 3  # more tries for new orders (2026-11-29)
         for attempt in range(first_attempt, last + 1):
             if diagram_alternative and attempt == 2:
                 scene = {**scene, "template": diagram_alternative}
@@ -607,8 +657,18 @@ def illustrate(spend, save, report, channel, article, title, visual, scenes, ind
                             "label": "ИИ-иллюстрация", "ai_generated": True,
                             "rights_status": "rights_review_pending"}
             else:
-                if film:
+                saved = checkpoints.read_attempt_asset(filename, f"{channel}/attempts/{stage}.json") if checkpoints else None
+                if saved:
+                    raw, metadata = saved
+                elif film:
+                    if film_candidates is None and unused_stills:
+                        film_candidates = ranked_film_stills(
+                            still_cache, film, unused_stills, scene["subject"],
+                            checkpoints.shared_asset if checkpoints else None)
                     if attempt > len(film_candidates if film_candidates is not None else unused_stills):
+                        if slot not in report.get("image_attempt_failures", {}):
+                            image_failure(report, channel, stage, slot, attempt, "film_stills_exhausted",
+                                          "find_verified_stills_from_same_film")
                         failed.append(slot)
                         break
                     try:
@@ -621,18 +681,19 @@ def illustrate(spend, save, report, channel, article, title, visual, scenes, ind
                                 raise Blocked("film_still_unavailable")
                             raw, metadata = cached
                     except Blocked as exc:
-                        save(f"{channel}/attempts/{stage}-qa.json", json_bytes({"status": "rejected", "reason": str(exc)}))
+                        detail = image_failure(report, channel, stage, slot, attempt, safe_reason(exc),
+                                               "find_verified_stills_from_same_film")
+                        save(f"{channel}/attempts/{stage}-qa.json", json_bytes({"status": "rejected", **detail}))
                         if attempt == last:
                             failed.append(slot)
                         continue
                 else:
-                    saved = checkpoints.read_attempt_asset(filename, f"{channel}/attempts/{stage}.json") if checkpoints else None
                     try:
-                        raw, metadata = saved if saved else science_asset(scene, records, attempt - 1, photo_cache)
+                        raw, metadata = science_asset(scene, records, attempt - 1, photo_cache)
                     except UnsafeToTest as exc:
-                        save(f"{channel}/attempts/{stage}-qa.json", json_bytes({
-                            "slot": slot, "attempt": attempt, "status": "rejected", "reason": str(exc),
-                        }))
+                        detail = image_failure(report, channel, stage, slot, attempt, safe_reason(exc),
+                                               "find_source_backed_replacement")
+                        save(f"{channel}/attempts/{stage}-qa.json", json_bytes({"status": "rejected", **detail}))
                         if attempt == last or (scene["kind"] == "diagram" and (not diagram_alternative or attempt == 2)):
                             failed.append(slot)
                             break
@@ -677,7 +738,8 @@ def illustrate(spend, save, report, channel, article, title, visual, scenes, ind
                 # historical request path for attempts that already have a reply.
                 save(f"{channel}/attempts/{stage}-qa.json", json_bytes({
                     **record, "status": "rejected", "local_checks": pixels, "local_issues": issues,
-                    "reason": "image_local_check_failed",
+                    **image_failure(report, channel, stage, slot, attempt, "image_local_check_failed",
+                                    "replace_candidate_and_repeat_local_checks"),
                 }))
                 candidate.unlink(missing_ok=True)
                 candidate.with_suffix(".json").unlink(missing_ok=True)
@@ -692,7 +754,8 @@ def illustrate(spend, save, report, channel, article, title, visual, scenes, ind
                 # operation can never be resent; an unknown verdict is a rejection.
                 save(f"{channel}/attempts/{stage}-qa.json", json_bytes({
                     **record, "status": "rejected", "local_checks": pixels, "local_issues": issues,
-                    "reason": "image_qa_reply_lost_charge_closed",
+                    **image_failure(report, channel, stage, slot, attempt, "image_qa_reply_lost_charge_closed",
+                                    "use_next_eligible_candidate"),
                 }))
                 candidate.unlink(missing_ok=True)
                 candidate.with_suffix(".json").unlink(missing_ok=True)
@@ -704,37 +767,38 @@ def illustrate(spend, save, report, channel, article, title, visual, scenes, ind
             section = title if not slot else article["sections"][slot - 1]["heading"]
             section_text = (" ".join(article["intro"]) if not slot else
                             "\n".join(article["sections"][slot - 1]["paragraphs"]))
-            verdict_text = spend.chat(channel, stage + "-qas", "brain", (
-                f"Проверь пиксели редакционной иллюстрации канала {CHANNELS[channel]}. "
-                f"Роль кадра: {'обложка' if not slot else 'иллюстрация раздела'}. "
-                f"Раздел: {section}. Текст раздела:\n{section_text}\n"
-                f"Задача: {scene['subject']}. Задание: {scene['brief']}. Тип: {scene['kind']}. "
-                f"Общий стиль: {visual}. Смена места или времени допустима по тексту. "
-                "Для обложки отдельно проверь, что её обещание поддерживает содержание статьи. "
-                "Проверь первый кадр по этому разделу. Другие объекты статьи не обязательны. "
-                "Для кино текстовая карточка, титры или постер не заменяют кадр сцены. "
-                "Проверь видимые дефекты, физику, анатомию, артефакты и соответствие разделу. "
-                "Для каждого замечания укажи наблюдаемую область и связь с текстом. "
-                "Маркировка ИИ добавляется программно. Отсутствие водяного знака не дефект. "
-                + (IMAGE_REVIEW_V2 if active_policy() == "v2" else
-                   "При неясном соответствии или сомнительной физике отклони. ") +
-                f"Проверенные материалы: {source_context(records)}. "
-                f"Источник схемы, если есть: {metadata.get('source') if scene['kind'] == 'diagram' else None}. "
-                'Верни JSON {"passed":boolean,"issues":[строки],"evidence":"видимое основание вердикта",'
-                '"fix":"полное новое задание для кадра при дефекте"}. При одобрении issues: []. '
-                "Для исправления сохрани раздел, локацию и нужные объекты, не добавляй водяных знаков."
-            ), 1000, pictures=(preview,) if preview else (),
-                reserve=reserve)
             try:
+                verdict_text = spend.chat(channel, stage + "-qas", "brain", (
+                    f"Проверь пиксели редакционной иллюстрации канала {CHANNELS[channel]}. "
+                    f"Роль кадра: {'обложка' if not slot else 'иллюстрация раздела'}. "
+                    f"Раздел: {section}. Текст раздела:\n{section_text}\n"
+                    f"Задача: {scene['subject']}. Задание: {scene['brief']}. Тип: {scene['kind']}. "
+                    f"Общий стиль: {visual}. Смена места или времени допустима по тексту. "
+                    "Для обложки отдельно проверь, что её обещание поддерживает содержание статьи. "
+                    "Проверь первый кадр по этому разделу. Другие объекты статьи не обязательны. "
+                    "Для кино текстовая карточка, титры или постер не заменяют кадр сцены. "
+                    "Проверь видимые дефекты, физику, анатомию, артефакты и соответствие разделу. "
+                    "Для каждого замечания укажи наблюдаемую область и связь с текстом. "
+                    "Маркировка ИИ добавляется программно. Отсутствие водяного знака не дефект. "
+                    + (IMAGE_REVIEW_V2 if active_policy() != "v1" else
+                       "При неясном соответствии или сомнительной физике отклони. ") +
+                    f"Проверенные материалы: {source_context(records)}. "
+                    f"Источник схемы, если есть: {metadata.get('source') if scene['kind'] == 'diagram' else None}. "
+                    'Верни JSON {"passed":boolean,"issues":[строки],"evidence":"видимое основание вердикта",'
+                    '"fix":"полное новое задание для кадра при дефекте"}. При одобрении issues: []. '
+                    "Для исправления сохрани раздел, локацию и нужные объекты, не добавляй водяных знаков."
+                ), 1000, pictures=(preview,) if preview else (), reserve=reserve)
                 verdict = object_response(verdict_text)
             except UnsafeToTest as exc:
-                if active_policy() != "v2" or str(exc) not in {"editorial_json_invalid", "editorial_object_required"}:
+                if str(exc) not in {"routerai_length_retry_exhausted", "routerai_empty_chat_response",
+                                     "routerai_response_content_filtered"} and (
+                        active_policy() == "v1" or str(exc) not in {"editorial_json_invalid", "editorial_object_required"}):
                     raise
                 # Policy v2: an unreadable reviewer reply rejects this attempt instead of
                 # stopping the article (owner decision 2026-11-29).
-                verdict = {"passed": False, "issues": ["reviewer_reply_not_json"], "evidence": ""}
+                verdict = {"passed": False, "issues": [safe_reason(exc)], "evidence": ""}
             if type(verdict.get("passed")) is not bool or not isinstance(verdict.get("issues"), list):
-                raise UnsafeToTest("image_qa_invalid")
+                verdict = {"passed": False, "issues": ["image_qa_invalid"], "evidence": ""}
             accepted = visual_passes(verdict, issues, has_pixels=preview is not None)
             if accepted and (pixels.get("siglip_scene_flag") or pixels.get("clip_scene_flag")):
                 review = object_response(spend.chat(channel, stage + "-scene-review", "brain", (
@@ -749,6 +813,14 @@ def illustrate(spend, save, report, channel, article, title, visual, scenes, ind
                 accepted = visual_passes(review, issues, has_pixels=True)
             record.update(status="passed" if accepted else "rejected", local_checks=pixels,
                           local_issues=issues, qwen=verdict)
+            if not accepted:
+                model = getattr(spend, "last_call", {}).get("model")
+                reply_reason = next((issue for issue in verdict["issues"] if isinstance(issue, str)
+                                     and issue.startswith(("routerai_", "editorial_", "image_qa_invalid"))),
+                                    "image_semantic_review_rejected")
+                reason = issues[0] if issues else reply_reason
+                record.update(image_failure(report, channel, stage, slot, attempt, reason,
+                                            "replace_candidate_using_review_findings", model))
             save(f"{channel}/attempts/{stage}-qa.json", json_bytes(record))
             if accepted and row is not None:
                 save(f"{channel}/images/{row['file']}", candidate.read_bytes())
@@ -773,6 +845,9 @@ def illustrate(spend, save, report, channel, article, title, visual, scenes, ind
                     'Дай конкретное исправление для Seedream в JSON {"fix":"инструкция"}.'
                 ), 300, reserve=reserve))
                 if not isinstance(correction.get("fix"), str) or len(correction["fix"].strip()) < 4:
+                    image_failure(report, channel, stage + "-correction", slot, attempt,
+                                  "image_correction_missing", "review_image_correction",
+                                  getattr(spend, "last_call", {}).get("model"))
                     failed.append(slot)
                     break
                 verdict["fix"] = correction["fix"]
@@ -785,6 +860,9 @@ def illustrate(spend, save, report, channel, article, title, visual, scenes, ind
                 'и не добавляет водяной знак или подпись. Только JSON {"compatible":true или false}.'
             ), 200, reserve=reserve))
             if policy.get("compatible") is not True:
+                image_failure(report, channel, stage + "-retry-check", slot, attempt,
+                              "image_correction_incompatible", "review_image_correction",
+                              getattr(spend, "last_call", {}).get("model"))
                 failed.append(slot)
                 break
             prompt = illustration_prompt(revised_brief, visual)
@@ -804,7 +882,7 @@ def contact_sheet(previews):
     return "data:image/jpeg;base64," + base64.b64encode(buffer.getvalue()).decode()
 
 
-def render(article, title, cover, pictures, records, *, private_preview=False):
+def render(article, title, cover, pictures, records, *, private_preview=False, channel=None):
     lines = [f"# {title}", "", "Оглавление", ""]
     lines.extend(f"- {section['heading']}" for section in article["sections"])
     def image_lines(row):
@@ -821,13 +899,22 @@ def render(article, title, cover, pictures, records, *, private_preview=False):
                 label += f" · [{row['license']}]({row['license_url']})"
         return [f"![{row.get('label', 'ИИ-иллюстрация')}](images/{row['file']})", "", label, ""]
 
+    if channel:
+        from .editorial_subscription import approved_url, split_cta
+        url = approved_url(channel)
     if private_preview:
         lines[2:2] = ["> Приватный просмотр · выпуск не согласован.", ""]
     lines.extend(["", *image_lines(cover), *article["intro"]])
     for position, section in enumerate(article["sections"], 1):
         lines.extend(["", f"**{section['heading']}**",
                       *image_lines(pictures.get(position) if private_preview else pictures[position])])
-        for paragraph in section["paragraphs"]:
+        for number, paragraph in enumerate(section["paragraphs"], 1):
+            if channel and position == len(article["sections"]) and number == len(section["paragraphs"]):
+                parts = split_cta(paragraph, channel, url)
+                if not parts:
+                    raise UnsafeToTest("article_subscription_link_missing")
+                before, label, after = parts
+                paragraph = f"{before}[{label}]({url}){after}"
             lines.extend([paragraph, ""])
     if records:
         lines.extend(["Источники", "", *(f"- <{row['url']}>" for row in records)])
@@ -903,7 +990,7 @@ def evaluate_channel(channel, spend, save, report, index, path, catalogue, prior
         with_diagrams = [row for row in catalogue
                          if sources_with_diagrams.intersection(row["sources"])
                          and not topic_duplicate_reason(channel, row["title"], history_titles)]
-        if not with_diagrams and active_policy() == "v2":
+        if not with_diagrams and active_policy() != "v1":
             # Owner decision 2026-11-29: when every diagram topic is used, offer the
             # remaining verified-source topics; they are illustrated with photos.
             with_diagrams = [row for row in catalogue
@@ -1067,7 +1154,7 @@ def evaluate_channel(channel, spend, save, report, index, path, catalogue, prior
                 if licensed_photos else "")
                + "В claims quote — только дословная выдержка из источника. Если утверждение опирается на разные "
                "строки источника, дай quote массивом до трёх дословных выдержек. "
-               if active_policy() == "v2" else "")
+               if active_policy() != "v1" else "")
             + "В каждом задании anchor — дословная короткая выдержка именно из нужного раздела (для обложки из вступления). "
             'Верни JSON с ключами "issues" (массив строк), "claims" (массив), "style" '
             '(общая визуальная инструкция), "images" (ровно 7 объектов subject и brief). '
@@ -1120,7 +1207,7 @@ def evaluate_channel(channel, spend, save, report, index, path, catalogue, prior
     if acceptance:
         issues = []
     checks["editorial_attempts"] = edit_attempts
-    if active_policy() == "v2" and not fact_issues and issues and edit_attempts >= 5:
+    if active_policy() != "v1" and not fact_issues and issues and edit_attempts >= 5:
         # Owner decision 2026-11-29: after all five revisions, remaining AI-editor
         # remarks are recorded as notes; unsupported facts still block.
         checks["editorial_notes_after_revisions"] = issues
@@ -1137,7 +1224,7 @@ def evaluate_channel(channel, spend, save, report, index, path, catalogue, prior
     visual_options = {"science": channel == "science", "cinema": bool(film),
                       "legacy": legacy_visual, "licensed_photos": licensed_photos}
     photo_cache = {}
-    findable = bool(checkpoints and licensed_photos and active_policy() == "v2")
+    findable = bool(checkpoints and licensed_photos and active_policy() != "v1")
     try:
         visual, scenes = plan_images(audit, article["sections"], **visual_options)
         if findable:
@@ -1180,9 +1267,10 @@ def evaluate_channel(channel, spend, save, report, index, path, catalogue, prior
                                         photo_cache=photo_cache)
     status["accepted_images"] = len(rows)
     if failed:
-        status.update(image_qa="failed", failed_slots=failed)
+        causes = [report["image_attempt_failures"][slot] for slot in failed]
+        status.update(image_qa="failed", failed_slots=failed, blocker=causes[0])
         save(f"{channel}/image-qa.json", json_bytes({
-            "status": "failed", "failed_slots": failed, "accepted_images": rows,
+            "status": "failed", "failed_slots": failed, "failed_slot_diagnostics": causes, "accepted_images": rows,
             "prior_cover_attempts": report.get("cover_attempts_path") if skip_cover else None,
         }))
         return
@@ -1202,7 +1290,7 @@ def evaluate_channel(channel, spend, save, report, index, path, catalogue, prior
     ), 1000, pictures=(contact_sheet(previews),), reserve=other_images * spend.image_price))
     good = (review.get("passed") is True and review.get("issues") == []
             and type(review.get("best_cover_slot")) is int and review["best_cover_slot"] == 0)
-    if active_policy() == "v2" and not good and isinstance(review.get("issues"), list):
+    if active_policy() != "v1" and not good and isinstance(review.get("issues"), list):
         # Owner decision 2026-11-29: every image already passed its own check; the
         # whole-set review is advisory for new orders and is kept in image-qa.json.
         good = True
@@ -1210,6 +1298,9 @@ def evaluate_channel(channel, spend, save, report, index, path, catalogue, prior
     save(f"{channel}/image-qa.json", json_bytes({"status": status["image_qa"], "qwen": review,
                                                 "accepted_images": rows}))
     if not good:
+        status["blocker"] = {"stage": report["stage"], "reason": "article_visual_review_rejected",
+                             "model": getattr(spend, "last_call", {}).get("model"), "attempt": 1,
+                             "recommended_action": "review_contact_sheet_findings"}
         return
     if checkpoints:
         checkpoints.quality(revised, audit, records, history_text, rows)
@@ -1219,13 +1310,16 @@ def evaluate_channel(channel, spend, save, report, index, path, catalogue, prior
     cover, pictures = arrange(article, layout_rows)
     if checkpoints:
         checkpoints.document(title, article, checks, layout_rows, path / channel / "images")
-    save(f"{channel}/article.md", render(article, title, cover, pictures, records).encode())
-    status.update(assembled=True, accepted_images=len(rows))
+    markdown = f"{channel}/article.md"
+    existing_markdown = checkpoints.read(markdown) if checkpoints else None
+    save(markdown, existing_markdown if existing_markdown is not None else
+         render(article, title, cover, pictures, records, channel=channel if checkpoints else None).encode())
     save(f"{channel}/article-meta.json", json_bytes({
         "title": title, "channel": channel, "text_sha256": digest(revised),
         "publication_authorized": False,
         "image_rights": ("not_checked" if film else "verified" if checkpoints else "rights_review_pending"),
     }))
+    status.update(assembled=True, accepted_images=len(rows))
 
 
 def totals(report):

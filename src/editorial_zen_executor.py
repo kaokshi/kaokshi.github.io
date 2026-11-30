@@ -21,8 +21,8 @@ from .editorial_http import Blocked
 from .editorial_review import qa, sources
 from .editorial_no_repeat import topic_duplicate_reason
 from .editorial_routerai import UnsafeToTest, call, credits
-from .editorial_routerai_two_articles import (MODELS, ROOT, SYSTEM, Spend, cinema_key, evaluate_channel, json_bytes,
-                                              money, safe_reason)
+from .editorial_routerai_two_articles import (MODELS, ROOT, SYSTEM, ROUTERAI_LENGTH_RETRY_SUFFIX, Spend, cinema_key, evaluate_channel, json_bytes,
+                                              money, safe_reason, usage_details)
 from .editorial_zen_cloud import CloudCore, GitHubStore
 from .editorial_zen_core import CONFIG, STAGES, CoreBlocked
 from .editorial_zen_recovery import release_blocked_stage
@@ -36,6 +36,8 @@ class Pause(CoreBlocked):
 
 
 def classify(step, role):
+    if role != "image":
+        step = step.removesuffix(ROUTERAI_LENGTH_RETRY_SUFFIX)
     if {"plan": "brain", "draft": "draft", "edit": "edit"}.get(step) == role:
         return step, "new_article" if step != "edit" else "required_correction", None
     if step == "film-plan-correction" and role == "brain":
@@ -132,6 +134,20 @@ class MeteredRouter(Spend):
         self.image_price = self.price("image", "image_output", "image") if use_seedream else 0
         if use_seedream and self.image_price <= 0:
             raise CoreBlocked("seedream_price_unverified")
+
+    def chat_reasoning(self, stage, base_level, short_check):
+        if not short_check or base_level == "off":
+            return base_level
+        policy = f"requests/{stage}.reasoning.json"
+        saved = self.session.read(policy)
+        if saved is not None:
+            if json.loads(saved) != {"reasoning": "off"}:
+                raise CoreBlocked("invalid_saved_reasoning_policy")
+            return "off"
+        if self.session.read(f"requests/{stage}.json") is not None:
+            return base_level
+        self.session.save(policy, json_bytes({"reasoning": "off"}))
+        return "off"
 
     def chat(self, channel, stage, role, prompt, cap, **kwargs):
         if role == "brain" and "visual_plan" in self.models and classify(stage, role)[0] != "plan":
@@ -340,7 +356,8 @@ class MeteredRouter(Spend):
         # A saved response can be settled and closed again without another provider call.
         self.session.account_call("close", operation, "settled", lane=self.session.account_lane)
         self.report["calls"].append({"operation": operation, "model": self.models[role],
-                                     "cost_rub": str(actual), "replayed": response is not None})
+                                     "cost_rub": str(actual), "replayed": response is not None,
+                                     **usage_details(usage)})
         return answer
 
 
@@ -518,7 +535,11 @@ class Session:
     def document(self, title, article, checks, rows, image_folder):
         from .editorial_package import package
         from .editorial_review import canonical
+        from .editorial_subscription import approved_url, split_cta
 
+        url = approved_url(self.channel)
+        if not split_cta(article["sections"][-1]["paragraphs"][-1], self.channel, url):
+            raise CoreBlocked("article_subscription_link_missing")
         existing = self.read("delivery/article.docx")
         if existing is None:
             normalized_hash = digest(canonical(article))
@@ -666,7 +687,7 @@ def execute(core, article, token, *, target=None, transport=call, balance=credit
     if not isinstance(channels, list) or any(c not in ("legends", "science") for c in channels):
         raise CoreBlocked("invalid_seedream_channels")
     session.seedream_private = (image_policy != "seedream" and session.channel in channels
-                                and session.plan.get("lengthPolicy") == "v2")
+                                and session.plan.get("lengthPolicy") in {"v2", "v3"})
     router = MeteredRouter(session, token, transport=transport, balance=balance,
                            use_seedream=image_policy == "seedream" or session.seedream_private,
                            claudy=claudy if claudy is not None else configured_claudy())
@@ -704,13 +725,26 @@ def execute(core, article, token, *, target=None, transport=call, balance=credit
                 pipeline(session.channel, router, session.evidence, report, index, path, catalogue,
                          (history["titles"], [(name, set(terms)) for name, terms in history["prose"]]),
                          None, checkpoints=session)
-            if not report["articles"][session.channel].get("assembled"):
-                raise CoreBlocked("article_quality_or_layout_blocked")
+            status = report["articles"].get(session.channel, {})
+            if not status.get("assembled"):
+                raise CoreBlocked(status.get("blocker", {}).get("reason", "article_package_not_assembled"))
             session.pass_stage("package", {"private_package": "passed"})
         except Pause:
             return
         except (Blocked, CoreBlocked, UnsafeToTest) as exc:
             reason = safe_reason(exc).lower()
+            status = report["articles"].get(session.channel, {})
+            diagnostic = dict(status.get("blocker") or {})
+            if not diagnostic:
+                call = getattr(router, "last_call", {})
+                stage = report.get("stage", session.next_stage)
+                diagnostic = {"stage": stage, "reason": reason,
+                              "model": call.get("model") if call.get("stage", "").split("/", 1)[-1].startswith(
+                                  stage.split("/", 1)[-1]) else None,
+                              "attempt": call.get("attempt"),
+                              "recommended_action": "inspect_stage_evidence_before_retry"}
+            encoded = json_bytes(diagnostic)
+
             def record(c):
                 _, pending = c.article_work(article)
                 if pending:
@@ -719,6 +753,7 @@ def execute(core, article, token, *, target=None, transport=call, balance=credit
                     c.stage_result(article, pending, {"status": "blocked", "reason": reason,
                                                       "checks": checks})
             core.access(record, change=True)
+            session.save("diagnostics/" + digest(encoded) + ".json", encoded)
             raise
 
 

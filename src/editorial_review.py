@@ -59,6 +59,10 @@ EXCEPTION_RULE_V2 = (
 def rules():
     if active_policy() == "v1":
         return RULES
+    if active_policy() == "v3":
+        return (LENGTH_RULE_V2.replace("4000–6000", "3000–6000")
+                + EXCEPTION_RULE_V2.replace("6001–6500", "6001–7000") + STRUCTURE_RULES
+                + "Кроме строки обоснования объёма возвращай только текст статьи.")
     return (LENGTH_RULE_V2 + EXCEPTION_RULE_V2 + STRUCTURE_RULES
             + "Кроме строки обоснования объёма возвращай только текст статьи.")
 

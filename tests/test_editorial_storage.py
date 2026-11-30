@@ -140,6 +140,7 @@ class StorageTests(unittest.TestCase):
         article = {"intro": ["Synthetic intro"], "sections": [
             {"heading": f"Synthetic heading {n}", "paragraphs": [f"Synthetic paragraph {n}"]}
             for n in range(1, 7)]}
+        article["sections"][-1]["paragraphs"].append("Synthetic CTA: Легенды тёмных улиц.")
         sha = digest(canonical(article))
         session.quality_report = {"article": article, "text_sha256": sha, "facts": {"evidence": []}}
         with TemporaryDirectory() as directory:

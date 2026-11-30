@@ -10,7 +10,11 @@ on:
         type: boolean
         default: false
       pilot_job:
-        description: Confirmed Telegram agent job ID, with two articles per channel. Empty runs intake only.
+        description: Confirmed Telegram agent job ID, with up to three articles per channel. Empty runs intake only.
+        type: string
+        default: ''
+      pilot_articles:
+        description: 'Optional subset of the approved order, e.g. cinema/1,legends/2,science/1.'
         type: string
         default: ''
       pilot_passes:
@@ -47,7 +51,7 @@ jobs:
     timeout-minutes: 200
     steps:
       - name: Reject conflicting settings and pilot inputs
-        if: inputs.settings_only && (inputs.pilot_job != '' || (inputs.pilot_passes != '1' && inputs.pilot_passes != 'auto'))
+        if: inputs.settings_only && (inputs.pilot_job != '' || inputs.pilot_articles != '' || (inputs.pilot_passes != '1' && inputs.pilot_passes != 'auto'))
         run: exit 1
       - uses: actions/checkout@v4
         with:
@@ -86,6 +90,7 @@ jobs:
           ZEN_CORE_SETTINGS_ONLY: ${{ github.ref == 'refs/heads/main' && inputs.settings_only == true }}
           ZEN_CORE_SETTINGS_SYNC_ENABLED: ${{ github.ref == 'refs/heads/main' && vars.ZEN_CORE_SETTINGS_SYNC_ENABLED == 'true' }}
           ZEN_CORE_PILOT_JOB: ${{ github.ref == 'refs/heads/main' && inputs.pilot_job || '' }}
+          ZEN_CORE_PILOT_ARTICLES: ${{ github.ref == 'refs/heads/main' && inputs.pilot_articles || '' }}
           ZEN_CORE_PILOT_PASSES: ${{ inputs.pilot_passes || 'auto' }}
           ZEN_CORE_CHANNEL: ${{ matrix.channel }}
           ZEN_CORE_WAIVE_LANE: ${{ github.ref == 'refs/heads/main' && inputs.pilot_job != '' && contains(format(',{0},', inputs.waive_lanes), format(',{0},', matrix.channel)) && matrix.channel || '' }}

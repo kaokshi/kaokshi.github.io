@@ -18,6 +18,45 @@ class TwoArticleTest(unittest.TestCase):
         self.assertEqual(set(two.PILOT_CHANNELS), {"legends", "science"})
         self.assertEqual((two.BUDGET, two.DAILY, two.MONTHLY), (70, 300, 9000))
 
+    def test_truncated_reply_uses_one_separately_metered_retry(self):
+        spend = two.Spend.__new__(two.Spend)
+        spend.report, spend.reasoning = {"calls": []}, {"brain": "high"}
+        calls = []
+
+        def request(channel, stage, role, path, payload, bound, **kwargs):
+            calls.append((stage, payload["max_tokens"], payload["reasoning"], bound))
+            spend.report["calls"].append({"cost_rub": "0.01"})
+            return {"choices": [{"finish_reason": "length" if len(calls) == 1 else "stop",
+                                 "message": {"content": "Synthetic output"}}]}
+
+        with patch.object(spend, "request", side_effect=request), patch.object(
+                spend, "text_bound", side_effect=lambda role, input_tokens, output_tokens: Decimal(output_tokens)):
+            self.assertEqual(spend.chat("science", "image-01-attempt-1-retry-check", "brain", "fixture", 200),
+                             "Synthetic output")
+        self.assertEqual(calls, [
+            ("image-01-attempt-1-retry-check", 200, {"enabled": False}, Decimal(200)),
+            ("image-01-attempt-1-retry-check-length-retry", 712, {"enabled": False}, Decimal(712)),
+        ])
+
+    def test_finish_filter_and_second_truncation_stop_with_distinct_reasons(self):
+        for reason, expected, attempts in (("length", "routerai_length_retry_exhausted", 2),
+                                           ("content_filter", "routerai_response_content_filtered", 1),
+                                           ("tool_calls", "routerai_unexpected_tool_calls", 1),
+                                           (None, "routerai_unknown_finish_reason", 1)):
+            with self.subTest(reason=reason):
+                spend = two.Spend.__new__(two.Spend)
+                spend.report, spend.reasoning = {"calls": []}, {"brain": "low"}
+
+                def request(*args, **kwargs):
+                    spend.report["calls"].append({})
+                    return {"choices": [{"finish_reason": reason, "message": {"content": "Fixture"}}]}
+
+                with patch.object(spend, "request", side_effect=request) as transport, patch.object(
+                        spend, "text_bound", return_value=Decimal(1)):
+                    with self.assertRaisesRegex(two.UnsafeToTest, expected):
+                        spend.chat("science", "plan", "brain", "fixture", 1200)
+                    self.assertEqual(transport.call_count, attempts)
+
     def test_private_storage_failure_prevents_spend(self):
         with patch.object(two, "Spend") as spend:
             with self.assertRaisesRegex(two.UnsafeToTest, "private_storage_secret_missing"):

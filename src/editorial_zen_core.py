@@ -4,7 +4,7 @@ import hashlib
 from datetime import datetime, date, timezone, timedelta
 from decimal import Decimal, InvalidOperation
 import json
-from .editorial_length import CURRENT_POLICY
+from .editorial_length import CURRENT_POLICY, POLICIES
 import os
 from pathlib import Path
 import re
@@ -186,8 +186,10 @@ class Core:
             row = self.db.execute("SELECT intent FROM jobs WHERE id=?", (job_id,)).fetchone()
             if row is None:
                 self.db.execute("INSERT INTO jobs VALUES (?, ?)", (job_id, encoded))
-            elif row[0] not in (encoded, legacy):
-                raise CoreBlocked("job_id_conflict")
+            elif row[0] != legacy:
+                pinned = json.loads(row[0])
+                if pinned.pop("lengthPolicy", None) not in POLICIES or pinned != intent:
+                    raise CoreBlocked("job_id_conflict")
         return job_id
 
     def mode_state(self, job_id, plan):
@@ -477,7 +479,7 @@ class Core:
                                         (article, slot)).fetchone()[0]
                 job = self.db.execute("SELECT intent FROM jobs WHERE id=?", (article.split("/", 1)[0],)).fetchone()
                 # Policy v2 orders get two more image attempts (owner decision 2026-11-29).
-                extra = 2 if job and json.loads(job[0]).get("lengthPolicy") == "v2" else 0
+                extra = 2 if job and json.loads(job[0]).get("lengthPolicy") in {"v2", "v3"} else 0
                 if prior >= 1 + self.policy["max_image_retries"] + extra:
                     raise CoreBlocked("image_retry_limit")
                 if reason != ("image_correction" if prior else "missing_image"):

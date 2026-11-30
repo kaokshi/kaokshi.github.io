@@ -16,7 +16,7 @@ from intake_runner import CHECKPOINT, CURSOR, validate_checkpoint
 from src.editorial_memory import digest
 from src.editorial_zen_cloud import CloudCore, GitHubStore, STATE
 from src.editorial_zen_control import configured_account, configured_guard
-from src.editorial_zen_core import CoreBlocked
+from src.editorial_zen_core import CoreBlocked, amount
 from src.editorial_zen_dispatch import dispatch_one
 from src.editorial_zen_executor import execute
 from src.editorial_zen_recovery import AUTO_RETRY, release_blocked_stage
@@ -78,12 +78,13 @@ PILOT_AUTO_PASSES = 40
 
 
 def dispatch_cycle(core, endpoint, secret, token, *, guard, account, job_scope=None,
-                   advance=dispatch_one, deliver=push_receipt, executor=execute, per_cycle=2, channel=None):
+                   advance=dispatch_one, deliver=push_receipt, executor=execute, per_cycle=2, channel=None, article_scope=None):
     recover_recorded_response(core, account, channel)
     jobs = core.access(lambda c: c.snapshot())["jobs"]
     candidates = sorted(a["id"] for j in jobs if not job_scope or j["id"] == job_scope for a in j["articles"]
                         if any(s["status"] != "passed" for s in a["stages"])
-                        and (channel is None or a["id"].split("/")[1] == channel))
+                        and (channel is None or a["id"].split("/")[1] == channel)
+                        and (article_scope is None or a["id"] in article_scope))
     if not candidates:
         return {"attempted": 0, "receipts": 0}
     cursor = DISPATCH_CURSOR if channel is None else f"dispatch-cursor-{channel}.json"
@@ -148,7 +149,22 @@ def dispatch_cycle(core, endpoint, secret, token, *, guard, account, job_scope=N
     return {"attempted": attempted, "receipts": receipts}
 
 
-def owner_releases(core, raw, job_scope, channel=None):
+def pilot_scope(job, raw):
+    if not raw:
+        return None
+    if not job:
+        raise CoreBlocked("article_scope_requires_pilot_job")
+    names = raw.split(",")
+    if len(names) > 9 or len(set(names)) != len(names) or any(
+            not re.fullmatch(r"(cinema|legends|science)/[1-3]", item) for item in names):
+        raise CoreBlocked("invalid_pilot_article_scope")
+    ids = {f"{job['id']}/{name}" for name in names}
+    if not ids <= {article["id"] for article in job["articles"]}:
+        raise CoreBlocked("pilot_article_not_confirmed")
+    return ids
+
+
+def owner_releases(core, raw, job_scope, channel=None, article_scope=None):
     """Owner-requested release of blocked stages of the pilot before dispatch.
 
     Bookkeeping only (release_blocked_stage): no provider call, no charge, nothing
@@ -159,13 +175,15 @@ def owner_releases(core, raw, job_scope, channel=None):
     if not job_scope:
         raise CoreBlocked("release_requires_pilot_job")
     done = []
-    for item in raw.split(",")[:6]:
+    for item in raw.split(",")[:9]:
         match = re.fullmatch(r"(cinema|legends|science)/([1-9]):([a-z_]{2,20}):([a-z0-9_]{1,80})", item.strip())
         if not match:
             raise CoreBlocked("invalid_release_request")
         if channel is not None and match[1] != channel:
             continue
         article = f"{job_scope}/{match[1]}/{match[2]}"
+        if article_scope is not None and article not in article_scope:
+            raise CoreBlocked("release_outside_pilot_scope")
         result = core.access(lambda c: release_blocked_stage(c, article, match[3], match[4], confirm=True), change=True)
         done.append({"article": article.split("/", 1)[1], "stage": result["stage"],
                      "releasedReason": result["releasedReason"]})
@@ -173,7 +191,7 @@ def owner_releases(core, raw, job_scope, channel=None):
 
 
 def dispatch_passes(core, endpoint, secret, token, *, guard, account, job_scope, count, deliver,
-                    per_cycle=2, minutes=25, channel=None):
+                    per_cycle=2, minutes=25, channel=None, article_scope=None):
     """Run bounded passes for one explicit pilot, with the same per-stage controls."""
     totals = {"attempted": 0, "receipts": 0}
     cutoff = monotonic() + minutes * 60
@@ -184,7 +202,7 @@ def dispatch_passes(core, endpoint, secret, token, *, guard, account, job_scope,
         started = monotonic()
         result = dispatch_cycle(core, endpoint, secret, token, guard=guard,
                                 account=account, job_scope=job_scope, executor=executor, per_cycle=per_cycle,
-                                channel=channel)
+                                channel=channel, article_scope=article_scope)
         for field in totals:
             totals[field] += result[field]
         if count > 1:
@@ -203,7 +221,8 @@ def dispatch_passes(core, endpoint, secret, token, *, guard, account, job_scope,
         if job["mode"] != "autonomous" or not any(
                 next((stage["status"] for stage in article["stages"] if stage["status"] != "passed"), None)
                 in ("not_started", "released") for article in job["articles"]
-                if channel is None or article["id"].split("/")[1] == channel):
+                if (channel is None or article["id"].split("/")[1] == channel)
+                and (article_scope is None or article["id"] in article_scope)):
             break
     return totals
 
@@ -246,17 +265,20 @@ def main():
     intake = (accept_cycle(core, endpoint, secret, production) if channel in (None, "cinema")
               else {"delivered": 0})
     pilot = os.getenv("ZEN_CORE_PILOT_JOB", "")
+    job = None
     if pilot:
         if not production or not re.fullmatch(r"agent:[a-f0-9-]{36}", pilot):
             raise CoreBlocked("invalid_production_pilot_job")
         jobs = core.access(lambda c: c.snapshot())["jobs"]
         job = next((job for job in jobs if job["id"] == pilot), None)
-        # Owner decision 2026-11-29: any confirmed order of up to six articles, at most
-        # two per channel, may run as a pilot (e.g. the articles still missing).
+        # The confirmed order can hold the three-channel pilot or the nine-article follow-up.
         counts = {row["channel"]: row["count"] for row in job["items"]} if job else {}
         if (job is None or not counts or set(counts) - {"cinema", "legends", "science"}
-                or any(type(n) is not int or not 1 <= n <= 2 for n in counts.values())):
+                or any(type(n) is not int or not 1 <= n <= 3 for n in counts.values())):
             raise CoreBlocked("confirmed_pilot_order_required")
+    scope = pilot_scope(job, os.getenv("ZEN_CORE_PILOT_ARTICLES", ""))
+    if scope is not None and amount(os.environ["ZEN_CORE_OWNER_MAIN_DAILY_RUB"]) > 300:
+        raise CoreBlocked("scoped_pilot_daily_budget_exceeds_300")
     if channel is not None and not pilot:
         raise CoreBlocked("channel_requires_pilot_job")
     waive = os.getenv("ZEN_CORE_WAIVE_LANE", "")
@@ -271,7 +293,7 @@ def main():
                 core, configured_account(), confirm=True, expected_reserve=report.get("reservedRub"), lane=channel,
                 allow_execution=True)}),
                 flush=True)
-    releases = owner_releases(core, os.getenv("ZEN_CORE_RELEASE", ""), pilot, channel) if production else []
+    releases = owner_releases(core, os.getenv("ZEN_CORE_RELEASE", ""), pilot, channel, scope) if production else []
     if releases:
         print(json.dumps({"ownerReleases": releases}, ensure_ascii=False), flush=True)
     count = os.getenv("ZEN_CORE_PILOT_PASSES", "1")
@@ -285,7 +307,8 @@ def main():
     def deliver(snapshot):
         job = next((job for job in snapshot["jobs"] if job["id"] == delivery_job), None)
         if job:
-            articles = [a for a in job["articles"] if channel is None or a["id"].split("/")[1] == channel]
+            articles = [a for a in job["articles"] if (channel is None or a["id"].split("/")[1] == channel)
+                        and (scope is None or a["id"] in scope)]
             result = deliver_documents(core.store, articles, delivery_job,
                                        os.getenv("TELEGRAM_BOT_TOKEN"), os.getenv("TELEGRAM_OWNER_ID"))
             documents["sent"] += result["sent"]
@@ -295,7 +318,7 @@ def main():
                             guard=configured_guard(), account=configured_account(), job_scope=pilot,
                             count=int(count), deliver=deliver,
                             per_cycle=PILOT_PER_CYCLE if pilot else 2,
-                            minutes=PILOT_MINUTES if pilot else 25, channel=channel) if production else {}
+                            minutes=PILOT_MINUTES if pilot else 25, channel=channel, article_scope=scope) if production else {}
     if production and delivery_job:
         steps["telegramDocuments"] = documents
     print(json.dumps({"intakeDelivered": intake["delivered"], **steps,

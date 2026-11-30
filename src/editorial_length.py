@@ -10,9 +10,10 @@ from contextlib import contextmanager
 #     already-paid prompts and checkpoints keep matching.
 # v2: owner rule of 2026-11-29: 4000-6000, up to 6500 only when necessary and
 #     justified; volume follows the material instead of gravitating to the minimum.
-POLICIES = {"v1": (3000, 6000, 7000), "v2": (4000, 6000, 6500)}
+# v3 keeps the modern QA route and restores the owner-requested length window.
+POLICIES = {"v1": (3000, 6000, 7000), "v2": (4000, 6000, 6500), "v3": (3000, 6000, 7000)}
 DEFAULT_POLICY = "v1"
-CURRENT_POLICY = "v2"  # assigned to newly submitted orders
+CURRENT_POLICY = "v3"  # assigned to newly submitted orders
 
 # Legacy constants (v1) for callers that validate historical material.
 MIN_CHARS, STANDARD_MAX, HARD_MAX = POLICIES["v1"]
