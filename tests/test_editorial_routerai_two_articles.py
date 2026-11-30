@@ -234,6 +234,17 @@ if __name__ == "__main__":
 
 
 class CinemaPlanFixtureTest(unittest.TestCase):
+    def test_cinema_plan_cannot_request_a_logo_as_a_film_still(self):
+        image = {"subject": "Official film title logo on dark cinematic background",
+                 "brief": "Synthetic image brief", "anchor": "Synthetic intro"}
+        plan = {"style": "Synthetic style", "images": [image]}
+        with length_policy("v3"):
+            with self.assertRaisesRegex(two.UnsafeToTest, "cinema_scene_still_required"):
+                two.plan_images(plan, [], cinema=True)
+            image["subject"] = "A character encounters the logo on a door"
+            _, scenes = two.plan_images(plan, [], cinema=True)
+            self.assertEqual(scenes[0]["kind"], "photo")
+
     def test_common_schema_reuses_exact_catalogue_identity_without_spoilers(self):
         from src.editorial_routerai_two_articles import resolve_cinema_plan, UnsafeToTest
 
