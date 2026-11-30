@@ -1,11 +1,13 @@
 """Offline-only fault injection for cloud checkpoints and model transport."""
+from io import BytesIO
 import json
 import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch
+from urllib.error import HTTPError
 
-from src.editorial_zen_cloud import CloudCore, Conflict, STATE, blob_sha
+from src.editorial_zen_cloud import CloudCore, Conflict, GitHubStore, STATE, StorageUnavailable, blob_sha
 from src.editorial_zen_core import CoreBlocked
 from src.editorial_zen_executor import MODELS, classify, MeteredRouter, Pause, Session, seed_rights_verified, verify_seed_route
 
@@ -44,6 +46,26 @@ class ExecutorTest(unittest.TestCase):
         self.cloud.access(lambda c: c.submit(self.intent), change=True)
         self.calls = []
         self.fail = False
+
+    def test_storage_retries_get_500_but_does_not_resend_put(self):
+        store = GitHubStore("fixture")
+        error = HTTPError("https://api.github.com", 500, "synthetic outage", {}, None)
+        with patch("src.editorial_zen_cloud.time.sleep"), patch.object(store.opener, "open",
+                side_effect=[error, BytesIO(b'{"status":"ok"}')]) as transport:
+            self.assertEqual(store.api("/fixture"), {"status": "ok"})
+            self.assertEqual(transport.call_count, 2)
+        with patch.object(store.opener, "open", side_effect=error) as transport:
+            with self.assertRaisesRegex(StorageUnavailable, "cloud_storage_unavailable"):
+                store.api("/fixture", {"content": "synthetic"})
+            transport.assert_called_once()
+
+    def test_storage_confirms_immutable_write_if_response_was_lost(self):
+        store = GitHubStore("fixture")
+        with patch.object(store, "write", side_effect=StorageUnavailable("cloud_storage_unavailable")) as write, \
+                patch.object(store, "read", return_value=(b"synthetic", None)) as read:
+            store.immutable("fixture", b"synthetic")
+            write.assert_called_once()
+            read.assert_called_once_with("fixture")
 
     def transport(self, path, _, payload=None, **kwargs):
         if path == "/models":
