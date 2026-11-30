@@ -181,7 +181,8 @@ class ExecutorTest(unittest.TestCase):
         def rejected(channel, router, save, report, *args, **kwargs):
             report["articles"][channel] = {"assembled": False, "blocker": detail}
 
-        with self.assertRaisesRegex(CoreBlocked, "verified_photo_unavailable"):
+        with (patch("src.editorial_zen_executor.ImageIndex"),
+              self.assertRaisesRegex(CoreBlocked, "verified_photo_unavailable")):
             execute(self.cloud, self.article, "synthetic", transport=self.transport, pipeline=rejected,
                     guard=lambda *_: 0, account=lambda *_: {})
         job = self.cloud.access(lambda core: core.snapshot())["jobs"][0]
