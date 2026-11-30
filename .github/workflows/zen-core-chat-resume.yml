@@ -1,0 +1,32 @@
+name: ZEN CORE scoped chat resume
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '9,24,39,54 * * * *'
+permissions:
+  contents: read
+  actions: write
+concurrency:
+  group: zen-core-scoped-chat-resume
+  cancel-in-progress: false
+jobs:
+  resume:
+    if: github.ref == 'refs/heads/main' && github.repository == 'kaokshi/kaokshi.github.io' && (github.event_name == 'workflow_dispatch' || vars.ZEN_CHAT_RESUME_ENABLED == 'true')
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Verify the scoped resume contract offline
+        run: python -m unittest tests.test_editorial_zen_chat_resume -q
+      - name: Process one approved scoped request
+        env:
+          EDITORIAL_PRIVATE_TOKEN: ${{ secrets.EDITORIAL_PRIVATE_TOKEN }}
+          ZEN_CORE_INTAKE_SECRET: ${{ secrets.ZEN_CORE_INTAKE_SECRET }}
+          ZEN_CHAT_RESUME_ENABLED: ${{ vars.ZEN_CHAT_RESUME_ENABLED == 'true' && 'true' || 'false' }}
+          ZEN_CHAT_DISPATCH_TOKEN: ${{ vars.ZEN_CHAT_RESUME_ENABLED == 'true' && github.token || '' }}
+        run: python -m src.editorial_zen_chat_resume

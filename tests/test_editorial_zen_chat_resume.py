@@ -1,0 +1,132 @@
+import json
+import unittest
+from contextlib import closing
+
+from src.editorial_zen_chat_resume import REQUEST, RECEIPTS, CLAIMS, validate, preflight, process
+from src.editorial_zen_chat_mailbox import encode
+from src.editorial_zen_cloud import STATE
+from src.editorial_zen_core import Core, CoreBlocked
+
+# Synthetic fixtures; no network, production ledger, credentials or provider calls.
+NOW = 1796067000000
+ID = "00000000-0000-4000-8000-000000000002"
+JOB = "agent:00000000-0000-4000-8000-000000000003"
+REV = "a" * 40
+
+
+def request(**changes):
+    return {"schema": "zen-core/chat-resume-v1", "id": ID, "command": "resume_pilot",
+            "confirm": True, "issuedAt": NOW, "expiresAt": NOW + 60000,
+            "jobId": JOB, "articles": ["science/1"], "ledgerRevision": REV, **changes}
+
+
+class Store:
+    def __init__(self, value=None, ledger=None):
+        self.data = {} if value is None else {REQUEST: encode(value)}
+        if ledger is not None:
+            self.data[STATE] = ledger
+
+    def read(self, name):
+        return self.data.get(name), REV if name in self.data else None
+
+    def write(self, name, data, previous):
+        if name in self.data or previous is not None:
+            raise CoreBlocked("fixture_cas_conflict")
+        self.data[name] = data
+
+    def immutable(self, name, data):
+        self.write(name, data, None)
+
+
+def fixture_ledger(mode="autonomous"):
+    core = Core(":memory:")
+    with closing(core.db):
+        core.submit({"id": JOB, "mode": mode, "plan": {
+            "items": [{"channel": "science", "count": 1}, {"channel": "legends", "count": 1}],
+            "day": None, "instructions": "Synthetic fixture"}})
+        return core.db.serialize()
+
+
+def bridge(secret, route):
+    return {
+        "queue": {"schema": "zen-core/queue-v1", "stopped": False, "publicationAuthorized": False, "rssEnabled": False},
+        "account": {"schema": "zen-core/account-status-v1", "executionEnabled": True, "productionLanes": {}},
+        "executor-settings": {"schema": "zen-core/budget-policy-v1", "mainKop": 30000, "reserveKop": 5000},
+    }[route]
+
+
+class ChatResumeTest(unittest.TestCase):
+    def test_strict_scope(self):
+        for changes in ({"confirm": False}, {"articles": []}, {"articles": ["science/1", "legends/1"]},
+                        {"articles": ["science/1", "science/1"]}, {"articles": ["science/9"]},
+                        {"command": "publish"}, {"release_stages": "qa"}, {"expiresAt": NOW + 1800001},
+                        {"ledgerRevision": "invalid"}):
+            with self.subTest(changes=changes):
+                with self.assertRaises(CoreBlocked):
+                    validate(encode(request(**changes)))
+
+    def test_live_preflight_synthetic_ledger(self):
+        store = Store(request(), fixture_ledger())
+        payload = preflight(store, request(), "", bridge=bridge, guard_factory=lambda *a: lambda *b: 0)
+        self.assertEqual(payload["ref"], "main")
+        self.assertEqual(payload["inputs"]["pilot_articles"], "science/1")
+        self.assertEqual(payload["inputs"]["pilot_channel"], "science")
+        self.assertEqual(payload["inputs"]["pilot_passes"], "1")
+        self.assertEqual(payload["inputs"]["release_stages"], "")
+        self.assertEqual(payload["inputs"]["waive_lanes"], "")
+        self.assertEqual(set(store.data), {REQUEST, STATE})
+
+    def test_preflight_fails_closed(self):
+        store = Store(request(), fixture_ledger())
+        guard = lambda *a: lambda *b: 0
+        with self.assertRaisesRegex(CoreBlocked, "resume_ledger_changed"):
+            preflight(store, request(ledgerRevision="b" * 40), "", bridge=bridge, guard_factory=guard)
+        with self.assertRaisesRegex(CoreBlocked, "resume_article_not_confirmed"):
+            preflight(store, request(articles=["science/2"]), "", bridge=bridge, guard_factory=guard)
+        with self.assertRaisesRegex(CoreBlocked, "resume_article_not_ready"):
+            preflight(Store(request(), fixture_ledger("manual")), request(), "", bridge=bridge, guard_factory=guard)
+        def stopped(secret, route):
+            result = bridge(secret, route)
+            if route == "queue":
+                result["stopped"] = True
+            return result
+        with self.assertRaisesRegex(CoreBlocked, "resume_control_or_hold"):
+            preflight(store, request(), "", bridge=stopped, guard_factory=guard)
+
+    def test_dry_run_and_replay(self):
+        store = Store(request())
+        calls = []
+        def submit(*a):
+            calls.append(a)
+        args = {"clock": lambda: NOW, "planner": lambda *a: {}, "submit": submit}
+        self.assertEqual(process(store, "", "", **args), "preflight_passed")
+        self.assertEqual(process(store, "", "", enabled=True, **args), "already_recorded")
+        self.assertEqual(calls, [])
+        self.assertNotIn(CLAIMS + ID + ".json", store.data)
+
+    def test_dispatch_at_most_once_and_uncertain(self):
+        store = Store(request())
+        calls = []
+        def submit(*a):
+            self.assertIn(CLAIMS + ID + ".json", store.data)
+            calls.append(a)
+            raise RuntimeError("PRIVATE_FIXTURE_SECRET")
+        args = {"enabled": True, "clock": lambda: NOW, "planner": lambda *a: {}, "submit": submit}
+        self.assertEqual(process(store, "", "", **args), "dispatch_unknown")
+        self.assertEqual(process(store, "", "", **args), "already_recorded")
+        self.assertEqual(len(calls), 1)
+        self.assertNotIn(b"PRIVATE_FIXTURE_SECRET", store.data[RECEIPTS + ID + ".json"])
+        del store.data[RECEIPTS + ID + ".json"]
+        self.assertEqual(process(store, "", "", **args), "claim_requires_reconciliation")
+        self.assertEqual(len(calls), 1)
+
+    def test_expired_never_calls_planner(self):
+        store = Store(request())
+        def forbidden(*a):
+            raise AssertionError("unexpected call")
+        self.assertEqual(process(store, "", "", enabled=True, clock=lambda: NOW + 60001,
+                                 planner=forbidden, submit=forbidden), "expired")
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,0 +1,187 @@
+"""Typed resumption of an already approved private pilot; no new order or stage release."""
+import hashlib
+import json
+import os
+import re
+from contextlib import closing
+from decimal import Decimal
+from time import time
+from urllib.request import Request, build_opener
+
+from .editorial_http import NoRedirect
+from .editorial_zen_chat_mailbox import UUID, encode, bridge_read, read_data
+from .editorial_zen_cloud import GitHubStore, STATE
+from .editorial_zen_control import control_guard
+from .editorial_zen_core import Core, CoreBlocked
+from .editorial_zen_dispatch import select_stage
+
+REQUEST = "chat-resume/request.json"
+RECEIPTS = "chat-resume/receipts/"
+CLAIMS = "chat-resume/claims/"
+CONTROL = "https://zen-editorial-control.kvasrapr.workers.dev/internal/zen-core/control"
+DISPATCH = "https://api.github.com/repos/kaokshi/kaokshi.github.io/actions/workflows/zen-core-intake-runner.yml/dispatches"
+
+
+def validate(raw):
+    try:
+        if not isinstance(raw, bytes) or len(raw) > 2048:
+            raise ValueError
+        row = json.loads(raw)
+        if (not isinstance(row, dict) or set(row) != {
+                "schema", "id", "command", "confirm", "issuedAt", "expiresAt",
+                "jobId", "articles", "ledgerRevision"}
+                or row["schema"] != "zen-core/chat-resume-v1"
+                or row["command"] != "resume_pilot" or row["confirm"] is not True
+                or not isinstance(row["id"], str) or not UUID.fullmatch(row["id"])
+                or not isinstance(row["jobId"], str) or not re.fullmatch(r"agent:[a-f0-9-]{36}", row["jobId"])
+                or not isinstance(row["ledgerRevision"], str)
+                or not re.fullmatch(r"[a-f0-9]{40}", row["ledgerRevision"])
+                or type(row["issuedAt"]) is not int or type(row["expiresAt"]) is not int
+                or not 1 <= row["expiresAt"] - row["issuedAt"] <= 1800000):
+            raise ValueError
+        articles = row["articles"]
+        if (not isinstance(articles, list) or not 1 <= len(articles) <= 3
+                or any(not isinstance(a, str) or not re.fullmatch(r"(cinema|science|legends)/[1-3]", a) for a in articles)
+                or len(set(articles)) != len(articles)
+                or len({a.split("/")[0] for a in articles}) != 1):
+            raise ValueError
+        return row
+    except (ValueError, KeyError, TypeError):
+        raise CoreBlocked("invalid_chat_resume_request") from None
+
+
+def preflight(store, row, secret, *, bridge=bridge_read, guard_factory=control_guard):
+    raw, revision = store.read(STATE)
+    if not raw or revision != row["ledgerRevision"]:
+        raise CoreBlocked("resume_ledger_changed")
+    channel = row["articles"][0].split("/")[0]
+    state = read_data(store, "get_status", secret, bridge=bridge)
+    if (state["stopped"] or not state["privateExecutionConfigured"]
+            or state["productionHold"] or state["claudyHold"] or state["chatHold"]
+            or state["laneHolds"][channel]):
+        raise CoreBlocked("resume_control_or_hold")
+    policy = bridge(secret, "executor-settings")
+    main = policy.get("mainKop")
+    if (policy.get("schema") != "zen-core/budget-policy-v1" or type(main) is not int
+            or not 100 <= main <= 1000000 or policy.get("reserveKop") != 5000):
+        raise CoreBlocked("resume_budget_policy_unavailable")
+    core = Core(":memory:", checkpoint=raw)
+    with closing(core.db):
+        if core.policy.get("private_executor_available") is not True:
+            raise CoreBlocked("resume_executor_unavailable")
+        # In-memory planning only; the actual runner retains every execution gate.
+        core.policy["execution_enabled"] = True
+        core.main = min(Decimal(main) / 100, Decimal(300))
+        core.rolling_cap = core.main * 30
+        snap = core.snapshot()
+        budget = snap["budget"]
+        if (budget["unsettledRequest"] or budget["overrun"] or budget["rollingOverrun"]
+                or Decimal(budget["mainRemainingRub"]) <= 0 or Decimal(budget["rollingRemainingRub"]) <= 0):
+            raise CoreBlocked("resume_budget_blocked")
+        job = next((j for j in snap["jobs"] if j["id"] == row["jobId"]), None)
+        if job is None:
+            raise CoreBlocked("resume_job_not_confirmed")
+        articles = {a["id"]: a for a in job["articles"]}
+        guard = guard_factory(CONTROL, secret)
+        if guard(job["id"], job["mode"]) != job["modeRevision"]:
+            raise CoreBlocked("resume_mode_changed")
+        for name in row["articles"]:
+            article = row["jobId"] + "/" + name
+            if article not in articles:
+                raise CoreBlocked("resume_article_not_confirmed")
+            if select_stage(core, article)["status"] != "ready":
+                raise CoreBlocked("resume_article_not_ready")
+    # Do not let a stale preflight authorize a later ledger version.
+    if store.read(STATE)[1] != revision:
+        raise CoreBlocked("resume_ledger_changed")
+    return {"ref": "main", "inputs": {
+        "pilot_job": row["jobId"], "pilot_articles": ",".join(row["articles"]),
+        "pilot_channel": channel, "pilot_passes": "1", "release_stages": "",
+        "waive_lanes": "", "settings_only": "false"}}
+
+
+def dispatch(payload, token):
+    if not token:
+        raise CoreBlocked("resume_dispatch_not_configured")
+    req = Request(DISPATCH, method="POST", data=encode(payload), headers={
+        "Authorization": "Bearer " + token, "Content-Type": "application/json",
+        "Accept": "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28"})
+    # Never retry a dispatch POST: its response can be lost after acceptance.
+    with build_opener(NoRedirect()).open(req, timeout=20) as response:
+        if response.status not in (200, 204):
+            raise CoreBlocked("resume_dispatch_unknown")
+
+
+def process(store, secret, token, *, enabled=False, clock=lambda: int(time() * 1000),
+            planner=preflight, submit=dispatch):
+    raw, _ = store.read(REQUEST)
+    if raw is None:
+        return "idle"
+    row = validate(raw)
+    digest = hashlib.sha256(raw).hexdigest()
+    receipt_path = RECEIPTS + row["id"] + ".json"
+    claim_path = CLAIMS + row["id"] + ".json"
+    old, _ = store.read(receipt_path)
+    if old is not None:
+        if json.loads(old).get("requestSha256") != digest:
+            raise CoreBlocked("resume_id_conflict")
+        return "already_recorded"
+    # An interrupted or uncertain submission is never replayed.
+    claim, _ = store.read(claim_path)
+    if claim is not None:
+        if json.loads(claim).get("requestSha256") != digest:
+            raise CoreBlocked("resume_id_conflict")
+        return "claim_requires_reconciliation"
+    now = clock()
+    if not row["issuedAt"] - 30000 <= now <= row["expiresAt"]:
+        outcome = {"status": "expired"}
+    elif not enabled:
+        # Preflight only: a separate explicit deployment decision enables dispatch.
+        try:
+            planner(store, row, secret)
+            outcome = {"status": "preflight_passed"}
+        except Exception:
+            outcome = {"status": "blocked"}
+    else:
+        try:
+            payload = planner(store, row, secret)
+        except Exception:
+            outcome = {"status": "blocked"}
+        else:
+            if clock() > row["expiresAt"]:
+                outcome = {"status": "expired"}
+            else:
+                # Compare-and-swap CREATE, not immutable(): only the creator may submit.
+                # Any ambiguous create response aborts before dispatch.
+                store.write(claim_path, encode({"requestSha256": digest, "claimedAt": clock()}), None)
+                try:
+                    if clock() > row["expiresAt"]:
+                        outcome = {"status": "expired"}
+                    else:
+                        submit(payload, token)
+                        outcome = {"status": "dispatch_accepted"}
+                except Exception:
+                    outcome = {"status": "dispatch_unknown"}
+    receipt = {"schema": "zen-core/chat-resume-receipt-v1", "id": row["id"],
+               "requestSha256": digest, "observedAt": clock(), "jobId": row["jobId"],
+               "articles": row["articles"], "publicationAuthorized": False, "rssEnabled": False,
+               **outcome}
+    store.immutable(receipt_path, encode(receipt))
+    return outcome["status"]
+
+
+def main():
+    try:
+        status = process(GitHubStore(os.environ.get("EDITORIAL_PRIVATE_TOKEN")),
+                         os.environ.get("ZEN_CORE_INTAKE_SECRET"),
+                         os.environ.get("ZEN_CHAT_DISPATCH_TOKEN"),
+                         enabled=os.environ.get("ZEN_CHAT_RESUME_ENABLED") == "true")
+    except Exception:
+        print("ZEN chat resume: unavailable")
+        return 1
+    print("ZEN chat resume: " + status)
+    return 0 if status in ("idle", "already_recorded", "preflight_passed", "dispatch_accepted") else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
