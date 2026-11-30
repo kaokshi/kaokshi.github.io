@@ -6,9 +6,10 @@ import re
 from contextlib import closing
 from decimal import Decimal
 from time import time
-from urllib.request import Request, build_opener
+from urllib.error import HTTPError, URLError
+from urllib.request import Request
 
-from .editorial_http import NoRedirect
+from .editorial_zen_transport import bridge_opener
 from .editorial_zen_cloud import GitHubStore, STATE
 from .editorial_zen_core import Core, CoreBlocked
 
@@ -53,11 +54,24 @@ def bridge_read(secret, route):
         raise CoreBlocked("chat_bridge_not_available")
     req = Request(ENDPOINT + route, method="POST", data=encode(payloads[route]),
                   headers={"Authorization": "Bearer " + secret, "Content-Type": "application/json"})
-    with build_opener(NoRedirect).open(req, timeout=15) as response:
-        raw = response.read(16385)
+    try:
+        with bridge_opener().open(req, timeout=15) as response:
+            raw = response.read(16385)
+    except HTTPError as exc:
+        # Fixed, non-sensitive diagnostics. Never propagate response bodies or credentials.
+        code = exc.code if exc.code in (400, 401, 403, 404, 405, 409, 429, 500, 502, 503, 504) else "other"
+        raise CoreBlocked(f"chat_bridge_{route.replace('-', '_')}_http_{code}") from None
+    except (URLError, OSError):
+        raise CoreBlocked("chat_bridge_network_unavailable") from None
     if len(raw) > 16384:
         raise CoreBlocked("chat_bridge_response_too_large")
-    return json.loads(raw)
+    try:
+        data = json.loads(raw)
+    except (ValueError, UnicodeError):
+        raise CoreBlocked("chat_bridge_invalid_json") from None
+    if not isinstance(data, dict):
+        raise CoreBlocked("chat_bridge_contract_invalid")
+    return data
 
 
 def jobs_projection(snap):
@@ -142,9 +156,20 @@ def process(store, secret, *, clock=lambda: int(time() * 1000), reader=read_data
         try:
             data = reader(store, req["command"], secret)
             outcome = {"status": "ok", "data": data}
+        except CoreBlocked as exc:
+            reason = str(exc)
+            allowed = {"chat_bridge_not_available", "chat_bridge_network_unavailable",
+                       "chat_bridge_response_too_large", "chat_bridge_invalid_json",
+                       "chat_bridge_contract_invalid", "chat_ledger_unavailable",
+                       "chat_owner_budget_unavailable"}
+            if reason not in allowed and not re.fullmatch(
+                    r"chat_bridge_(queue|account|executor_settings)_http_(400|401|403|404|405|409|429|500|502|503|504|other)",
+                    reason):
+                reason = "chat_read_unavailable"
+            outcome = {"status": "unavailable", "reason": reason}
         except Exception:
             # Never include exceptions, provider responses, tokens or instructions.
-            outcome = {"status": "unavailable"}
+            outcome = {"status": "unavailable", "reason": "chat_read_unavailable"}
     receipt = {"schema": "zen-core/chat-receipt-v1", "id": req["id"],
                "command": req["command"], "requestSha256": digest,
                "observedAt": clock(), "scope": "read_only", **outcome}
