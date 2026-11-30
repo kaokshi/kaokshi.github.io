@@ -536,7 +536,7 @@ class Session:
         return result
 
     def document(self, title, article, checks, rows, image_folder):
-        from .editorial_package import package
+        from .editorial_package import dzen_upload_zip, package
         from .editorial_review import canonical
         from .editorial_subscription import approved_url, split_cta
 
@@ -560,6 +560,12 @@ class Session:
                 except (OSError, ValueError) as exc:
                     raise CoreBlocked("docx_packaging_failed") from exc
             self.save("delivery/article.docx", existing)
+        if self.read("delivery/dzen-upload.zip") is None:
+            try:
+                upload = dzen_upload_zip(existing, rows, image_folder)
+            except (OSError, ValueError) as exc:
+                raise CoreBlocked("dzen_upload_packaging_failed") from exc
+            self.save("delivery/dzen-upload.zip", upload)
         self.save("delivery/manifest.json", json_bytes({
             "article": self.article, "sha256": digest(existing), "images": len(rows),
             "text_sha256": checks["text_sha256"], "chars_without_spaces": checks["chars_without_spaces"],

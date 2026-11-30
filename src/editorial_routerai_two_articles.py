@@ -992,6 +992,8 @@ def render(article, title, cover, pictures, records, *, private_preview=False, c
     def image_lines(row):
         if row is None and private_preview:
             return ["> Иллюстрация ожидает проверки или подбора.", ""]
+        if channel:
+            return [f"![](images/{row['file']})", ""]
         label = row.get("label", "ИИ-иллюстрация")
         if row.get("kind") == "diagram" and row.get("source"):
             label += f" · [научный источник]({row['source']})"

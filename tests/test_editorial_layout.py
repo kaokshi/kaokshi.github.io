@@ -154,8 +154,9 @@ class LayoutTests(unittest.TestCase):
             checks = json.loads((dest / "Статус и проверки.json").read_text(encoding="utf-8"))
             self.assertEqual(checks["layout_status"], "verified")
             md = (dest / "Статья.md").read_text(encoding="utf-8")
-            self.assertLess(md.index("**Оглавление**"), md.index("![Сцена 2]"))
-            self.assertIn("**Раздел 1**\n\n![Сцена 1]", md)
+            self.assertLess(md.index("**Оглавление**"), md.index("![](images/picture-2.jpg)"))
+            self.assertIn("**Раздел 1**\n\n![](images/picture-1.jpg)", md)
+            self.assertNotIn("<figcaption>", html)
 
     def test_photo_license_does_not_overwrite_subscription_url(self):
         with TemporaryDirectory() as temp:
@@ -182,7 +183,8 @@ class LayoutTests(unittest.TestCase):
             self.assertEqual(checks["subscription_link_status"], "linked")
             self.assertEqual(checks["subscription_url"], "https://dzen.ru/sciencebox")
             html = (folder / "Статья.html").read_text(encoding="utf-8")
-            self.assertIn("https://creativecommons.org/licenses/by/4.0/", html)
+            self.assertEqual(checks["images"][1]["license_url"], "https://creativecommons.org/licenses/by/4.0/")
+            self.assertNotIn("creativecommons.org", html)
             self.assertIn('href="https://dzen.ru/sciencebox"', html)
 
     def test_intro_is_valid_before_first_heading(self):
