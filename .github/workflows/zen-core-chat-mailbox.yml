@@ -10,7 +10,7 @@ concurrency:
   cancel-in-progress: false
 jobs:
   read:
-    if: github.ref == 'refs/heads/main' && github.repository == 'kaokshi/kaokshi.github.io' && (github.event_name == 'workflow_dispatch' || vars.ZEN_CHAT_MAILBOX_ENABLED == 'true')
+    if: github.ref == 'refs/heads/main' && github.repository == 'kaokshi/kaokshi.github.io' && (github.event_name == 'workflow_dispatch' || vars.ZEN_CHAT_MAILBOX_ENABLED == '' || vars.ZEN_CHAT_MAILBOX_ENABLED == 'true')
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
