@@ -124,6 +124,7 @@ class StorageTests(unittest.TestCase):
 
     def test_production_docx_uses_validated_text_and_embeds_every_saved_image(self):
         from io import BytesIO
+        from zipfile import ZipFile
         from docx import Document
         from PIL import Image
         from src.editorial_memory import digest
@@ -154,11 +155,27 @@ class StorageTests(unittest.TestCase):
             checks = {"text_sha256": sha, "chars_without_spaces": 3200, "editorial_attempts": 2}
             session.document("Synthetic fixture", article, checks, rows, Path(directory))
             data = session.read("delivery/article.docx")
+            upload = session.read("delivery/dzen-upload.zip")
             session.document("Synthetic fixture", article, checks, rows, Path(directory))
             self.assertEqual(data, session.read("delivery/article.docx"))
+            self.assertEqual(upload, session.read("delivery/dzen-upload.zip"))
+            with ZipFile(BytesIO(upload)) as archive:
+                self.assertIsNone(archive.testzip())
+                self.assertEqual(archive.read("Статья.docx"), data)
+                paste = Document(BytesIO(archive.read("Текст для вставки.docx")))
+                self.assertEqual(len(paste.inline_shapes), 0)
+                self.assertEqual([p.text for p in paste.paragraphs if p.text],
+                                 [p.text for p in Document(BytesIO(data)).paragraphs if p.text])
+                self.assertIn("https://dzen.ru/darklegends", [r.target_ref for r in paste.part.rels.values()
+                                                           if r.is_external])
+                for slot, row in enumerate(rows):
+                    self.assertEqual(digest(archive.read(f"images/{slot:02d}.jpg")), row["sha256"])
+                credits = json.loads(archive.read("Источники и права.json"))
+                self.assertEqual(len(credits), 7)
+                self.assertTrue(all(row["ai_generated"] for row in credits))
         doc = Document(BytesIO(data))
         self.assertEqual(len(doc.inline_shapes), 7)
-        self.assertEqual([p.text for p in doc.paragraphs].count("ИИ-иллюстрация"), 7)
+        self.assertNotIn("ИИ-иллюстрация", [p.text for p in doc.paragraphs])
         self.assertEqual(json.loads(session.read("delivery/manifest.json"))["sha256"], digest(data))
 
 

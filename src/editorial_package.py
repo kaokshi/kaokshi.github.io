@@ -84,8 +84,7 @@ def package(folder, title, version, report, images, image_folder, summary):
            f"<title>{escape(title)}</title>",
            "<style>body{font:18px/1.6 system-ui;margin:2rem auto;max-width:760px;padding:0 1rem}"
            "img{max-width:100%;height:auto;display:block}figure{margin:0}"
-           "h1,h2,p,nav,ol,li{margin-block:0}nav{margin-bottom:0}"
-           "figcaption{font-size:.83em;color:#555}</style>",
+           "h1,h2,p,nav,ol,li{margin-block:0}nav{margin-bottom:0}</style>",
            f"<h1>{escape(title)}</h1>",
            '<nav aria-label="Оглавление"><strong>Оглавление</strong><ol>']
     lines = ["# " + title, "**Оглавление**"]
@@ -130,13 +129,8 @@ def package(folder, title, version, report, images, image_folder, summary):
         destination = folder / "images" / name
         write(destination, raw)
         document.add_picture(io.BytesIO(raw), width=Inches(5.95))
-        scene = picture_row["scene"]
-        out.append(f'<figure><img src="images/{escape(name, quote=True)}" alt="{escape(scene, quote=True)}"></figure>')
-        lines.append(f"![{scene}](images/{name})")
-        if picture_row.get("ai_generated") is True:
-            document.add_paragraph("ИИ-иллюстрация", "Caption")
-            out[-1] = out[-1].replace("</figure>", "<figcaption>ИИ-иллюстрация</figcaption></figure>")
-            lines.append("*ИИ-иллюстрация*")
+        out.append(f'<figure><img src="images/{escape(name, quote=True)}" alt=""></figure>')
+        lines.append(f"![](images/{name})")
 
     # Dzen screenshot structure: title -> contents -> the best cover -> intro.
     # An image immediately follows every bold section heading, before its prose.
@@ -161,23 +155,6 @@ def package(folder, title, version, report, images, image_folder, summary):
             out.append(f'<li><a href="{escape(url)}">{escape(url)}</a></li>')
             document.add_paragraph(url, "Caption")
         out.append("</ul></aside>")
-    photos = [picture for picture in ordered if picture["kind"] == "photo"]
-    if photos:
-        out.append("<aside><h2>Источники фотографий</h2><ul>")
-        document.add_heading("Источники фотографий", 1)
-        for picture in photos:
-            name = picture["file"]
-            credit = " · ".join(str(picture.get(k) or "уточняется")
-                                for k in ("source", "creator", "license"))
-            terms = picture.get("license_url") or ""
-            attribution = picture.get("attribution") or ""
-            license_link = (f' · <a href="{escape(terms)}">условия использования</a>'
-                            if terms.startswith("https://") else "")
-            out.append(f'<li>{escape(name)} · {escape(credit)} · {escape(attribution)} · '
-                       f'<a href="{escape(picture["source_page"])}">страница снимка</a>{license_link}</li>')
-            document.add_paragraph(f'{name} · {credit} · {attribution} · {picture["source_page"]} · {terms}',
-                                   "Caption")
-        out.append("</ul></aside>")
     out.append("</html>")
     html = "\n".join(out)
     doc_file = io.BytesIO()
@@ -185,7 +162,7 @@ def package(folder, title, version, report, images, image_folder, summary):
     word = doc_file.getvalue()
 
     # Check both exports against the original canonical visible text, using the
-    # same bytes sent to QA. Captions and attribution live outside the prose.
+    # Same bytes sent to QA. Illustration credits are stored with the upload files.
     original = canonical(article)
     if digest(original) != report["text_sha256"]:
         raise ValueError("qa_sha_mismatch")
@@ -228,6 +205,48 @@ def package(folder, title, version, report, images, image_folder, summary):
             hashes.append(f"{digest(path.read_bytes())}  {path.relative_to(folder).as_posix()}")
     write(folder / "SHA256SUMS.txt", ("\n".join(hashes) + "\n").encode("utf-8"))
     return {"text_sha256": report["text_sha256"], "cover": cover, "files": len(hashes)}
+
+
+def dzen_upload_zip(word, ordered, image_folder):
+    """Preserve the approved JPEGs as local files the Dzen editor can upload."""
+    import json
+    from docx import Document
+    from PIL import Image
+
+    text = Document(io.BytesIO(word))
+    for paragraph in text.paragraphs:
+        if paragraph._p.xpath(".//w:drawing"):
+            if paragraph.text.strip():
+                raise ValueError("dzen_upload_mixed_image_and_text")
+            paragraph._p.getparent().remove(paragraph._p)
+    text_file = io.BytesIO()
+    text.save(text_file)
+    credits = []
+    compressed = io.BytesIO()
+    with ZipFile(compressed, mode="w", compression=ZIP_DEFLATED) as archive:
+        archive.writestr("Статья.docx", word)
+        archive.writestr("Текст для вставки.docx", text_file.getvalue())
+        for slot, row in enumerate(ordered):
+            raw = (image_folder / row["file"]).read_bytes()
+            if digest(raw) != row["sha256"]:
+                raise ValueError("saved_image_sha_mismatch")
+            with Image.open(io.BytesIO(raw)) as picture:
+                if picture.format != "JPEG":
+                    raise ValueError("dzen_upload_image_not_jpeg")
+                picture.verify()
+            name = f"images/{slot:02d}.jpg"
+            archive.writestr(name, raw)
+            credits.append({"file": name, **{field: row[field] for field in (
+                "kind", "sha256", "source", "source_page", "creator", "license",
+                "license_url", "attribution", "ai_generated", "rights_status") if field in row}})
+        archive.writestr("Источники и права.json", json.dumps(credits, ensure_ascii=False, indent=2))
+        archive.writestr("Перенос в Дзен.txt", (
+            "Вставьте содержимое файла «Текст для вставки.docx» в черновик Дзена.\n"
+            "Добавьте отдельные JPEG кнопкой загрузки файлов в редакторе.\n"
+            "00.jpg — обложка после оглавления, 01.jpg и далее — после соответствующих подзаголовков.\n"
+            "Сведения об источниках и условиях использования хранятся в отдельном JSON.\n"
+        ))
+    return compressed.getvalue()
 
 
 def zip_packet(root, destination):
