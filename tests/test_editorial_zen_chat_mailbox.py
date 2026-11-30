@@ -1,7 +1,9 @@
 import json
 import unittest
+from unittest.mock import patch
+from urllib.error import HTTPError
 
-from src.editorial_zen_chat_mailbox import REQUEST, RECEIPTS, encode, process, validate, read_data, jobs_projection
+from src.editorial_zen_chat_mailbox import REQUEST, RECEIPTS, encode, process, validate, read_data, jobs_projection, bridge_read
 from src.editorial_zen_core import CoreBlocked
 
 # Synthetic fixtures only, no production data, provider calls or network.
@@ -60,6 +62,31 @@ class MailboxTest(unittest.TestCase):
         s = Store(request())
         self.assertEqual(process(s, "", clock=lambda: NOW, reader=blocked), "unavailable")
         self.assertNotIn(b"PRIVATE_FIXTURE_SECRET", s.data[s.writes[0]])
+
+    def test_bridge_uses_shared_transport_and_safe_http_reason(self):
+        with patch("src.editorial_zen_chat_mailbox.bridge_opener") as opener:
+            opener.return_value.open.side_effect = HTTPError(
+                "https://fixture.invalid", 403, "PRIVATE_FIXTURE_SECRET", {}, None)
+            with self.assertRaisesRegex(CoreBlocked, "^chat_bridge_queue_http_403$"):
+                bridge_read("a" * 64, "queue")
+            opener.assert_called_once()
+            req = opener.return_value.open.call_args.args[0]
+            self.assertEqual(req.full_url.rsplit("/", 1)[-1], "queue")
+            self.assertEqual(req.method, "POST")
+
+    def test_safe_diagnostic_receipt(self):
+        for failure, expected in [
+            ("chat_bridge_account_http_401", "chat_bridge_account_http_401"),
+            ("PRIVATE_FIXTURE_SECRET", "chat_read_unavailable"),
+        ]:
+            with self.subTest(failure=failure):
+                s = Store(request())
+                def blocked(*args):
+                    raise CoreBlocked(failure)
+                self.assertEqual(process(s, "", clock=lambda: NOW, reader=blocked), "unavailable")
+                receipt = json.loads(s.data[s.writes[0]])
+                self.assertEqual(receipt["reason"], expected)
+                self.assertNotIn("PRIVATE_FIXTURE_SECRET", json.dumps(receipt))
 
     def test_missing_ledger_never_reported_as_empty(self):
         with self.assertRaises(CoreBlocked):
