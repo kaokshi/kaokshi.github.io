@@ -1,0 +1,29 @@
+name: ZEN CORE private chat mailbox
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '4,19,34,49 * * * *'
+permissions:
+  contents: read
+concurrency:
+  group: zen-core-private-chat-mailbox
+  cancel-in-progress: false
+jobs:
+  read:
+    if: github.ref == 'refs/heads/main' && github.repository == 'kaokshi/kaokshi.github.io' && (github.event_name == 'workflow_dispatch' || vars.ZEN_CHAT_MAILBOX_ENABLED == 'true')
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Verify the read-only contract offline
+        run: python -m unittest tests.test_editorial_zen_chat_mailbox -q
+      - name: Process one private request
+        env:
+          EDITORIAL_PRIVATE_TOKEN: ${{ secrets.EDITORIAL_PRIVATE_TOKEN }}
+          ZEN_CORE_INTAKE_SECRET: ${{ secrets.ZEN_CORE_INTAKE_SECRET }}
+        run: python -m src.editorial_zen_chat_mailbox
