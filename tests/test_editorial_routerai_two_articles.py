@@ -241,6 +241,22 @@ if __name__ == "__main__":
 
 
 class CinemaPlanFixtureTest(unittest.TestCase):
+    def test_cinema_recovery_keeps_the_movie_and_requires_a_cover_anchor(self):
+        film = {"original_title": "Synthetic Film", "year": 2001}
+        scene = {"kind": "photo", "subject": "Film logo", "section": 1}
+        spend = Mock()
+        result = {"subject": "A character opens a door", "brief": "A verified scene",
+                  "anchor": "a character opens a door"}
+        spend.chat.return_value = two.json_bytes(result).decode()
+        article = {"intro": ["In the opening, a character opens a door."]}
+        fixed = two.cinema_cover_repair(spend, article, "Synthetic title", film, scene, Decimal(0))
+        self.assertEqual(fixed[0], {**scene, **result})
+        self.assertIn("Synthetic Film (2001)", spend.chat.call_args.args[3])
+        result["anchor"] = "An unrelated invented scene"
+        spend.chat.return_value = two.json_bytes(result).decode()
+        with self.assertRaisesRegex(two.UnsafeToTest, "cinema_cover_repair_plan_invalid"):
+            two.cinema_cover_repair(spend, article, "Synthetic title", film, scene, Decimal(0))
+
     def test_cinema_plan_cannot_request_a_logo_as_a_film_still(self):
         image = {"subject": "Official film title logo on dark cinematic background",
                  "brief": "Synthetic image brief", "anchor": "Synthetic intro"}
