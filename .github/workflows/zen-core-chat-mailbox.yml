@@ -1,6 +1,10 @@
 name: ZEN CORE private chat mailbox
 on:
   workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/zen-core-chat-mailbox.yml'
   schedule:
     - cron: '4,19,34,49 * * * *'
 permissions:
