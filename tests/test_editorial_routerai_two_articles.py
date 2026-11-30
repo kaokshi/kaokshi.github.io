@@ -69,6 +69,13 @@ class TwoArticleTest(unittest.TestCase):
         self.assertEqual(spend.chat.call_args_list[0], spend.chat.call_args_list[1])
         checkpoint.save.assert_called_once()
         self.assertNotIn("Keep this photo", spend.chat.call_args.args[3])
+        with length_policy("v2"):
+            cover = two.science_image_repair(spend, checkpoint, article, "Example style", scenes, {
+                0: {"stage": "science/image-00-repair-attempt-1", "reason": "image_semantic_review_rejected"},
+            }, Decimal(0), title="Synthetic target object")
+        self.assertEqual(cover, first)
+        self.assertEqual(spend.chat.call_args.args[1], "science-cover-repair")
+        self.assertIn("Synthetic target object", spend.chat.call_args.args[3])
 
     def test_finish_filter_and_second_truncation_stop_with_distinct_reasons(self):
         for reason, expected, attempts in (("length", "routerai_length_retry_exhausted", 2),
