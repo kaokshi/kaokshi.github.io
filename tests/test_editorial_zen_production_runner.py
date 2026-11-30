@@ -65,6 +65,19 @@ class TestCycle(unittest.TestCase):
         self.assertEqual(closed, [(self.job, operation, "settled")])
         self.assertEqual(self.cloud.access(lambda c: c.snapshot())["budget"]["meteredRub"], "1.000000000000001")
 
+    def test_pilot_scope_requires_existing_article_and_does_not_dispatch_unselected_material(self):
+        other = "agent:test/science/2"
+        job = {"id": self.job, "articles": [{"id": self.article}]}
+        for invalid in ("science/2", "science/1,science/1", "science/0"):
+            with self.assertRaises(CoreBlocked):
+                runner.pilot_scope(job, invalid)
+        scope = runner.pilot_scope(job, "science/1")
+        self.assertEqual(scope, {self.article})
+        result = runner.dispatch_cycle(self.cloud, "", "", "", guard=None,
+                                       account=lambda *_: {"production": None}, article_scope={other},
+                                       advance=lambda *_args, **_kwargs: self.fail("unselected article dispatched"))
+        self.assertEqual(result, {"attempted": 0, "receipts": 0})
+
     def test_bounded_dispatch_reports_checkpointed_progress(self):
         dispatched, receipts = [], []
         def advance(cloud, article, token, **kwargs):

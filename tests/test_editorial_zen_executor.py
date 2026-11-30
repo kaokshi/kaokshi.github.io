@@ -171,6 +171,39 @@ class ExecutorTest(unittest.TestCase):
         self.assertEqual((router.models[visual[2]], visual[4]["reasoning"]),
                          (models["visual_plan"], {"effort": "medium"}))
 
+    def test_executor_preserves_the_slot_blocker_instead_of_generic_assembly_status(self):
+        from src.editorial_zen_executor import execute
+
+        detail = {"stage": "legends/image-03-attempt-5", "slot": 3, "attempt": 5,
+                  "reason": "verified_photo_unavailable", "model": None,
+                  "recommended_action": "find_source_backed_replacement"}
+
+        def rejected(channel, router, save, report, *args, **kwargs):
+            report["articles"][channel] = {"assembled": False, "blocker": detail}
+
+        with self.assertRaisesRegex(CoreBlocked, "verified_photo_unavailable"):
+            execute(self.cloud, self.article, "synthetic", transport=self.transport, pipeline=rejected,
+                    guard=lambda *_: 0, account=lambda *_: {})
+        job = self.cloud.access(lambda core: core.snapshot())["jobs"][0]
+        self.assertEqual(job["articles"][0]["stages"][0]["reason"], detail["reason"])
+        diagnostics = [json.loads(raw) for name, raw in self.store.data.items() if "/diagnostics/" in name]
+        self.assertEqual(diagnostics, [detail])
+
+    def test_length_retry_keeps_original_stage_and_slot_policy(self):
+        self.assertEqual(classify("plan-length-retry", "brain"), ("plan", "new_article", None))
+        self.assertEqual(classify("image-05-attempt-3-qas-length-retry", "brain"),
+                         ("images", "required_check", None))
+
+    def test_short_reasoning_override_persists_without_modifying_historical_payload(self):
+        router = self.router()
+        stage = "image-05-attempt-3-qas"
+        router.session.save(f"requests/{stage}.json", b"synthetic historical fixture")
+        self.assertEqual(router.chat_reasoning(stage, "medium", True), "medium")
+        new = "image-05-attempt-4-qas"
+        self.assertEqual(router.chat_reasoning(new, "medium", True), "off")
+        router.session.save(f"requests/{new}.json", b"synthetic replay fixture")
+        self.assertEqual(self.router().chat_reasoning(new, "medium", True), "off")
+
     def test_deadline_blocks_new_charge_but_replays_saved_response(self):
         router = self.router()
         router.session.paid_call_cutoff = 0

@@ -3,6 +3,7 @@
 Never guess channel addresses or link to the public RSS bridge instead of Dzen.
 """
 import json
+import re
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -43,7 +44,8 @@ def split_cta(value, channel, url):
     if not url or not name:
         return None
     # Link the channel's name only, preserving punctuation and quotation marks.
-    location = value.rfind(name)
-    if location < 0:
+    matches = list(re.finditer(re.escape(name), value, flags=re.IGNORECASE))
+    if not matches:
         return None
-    return value[:location], name, value[location + len(name):]
+    match = matches[-1]
+    return value[:match.start()], match.group(), value[match.end():]
