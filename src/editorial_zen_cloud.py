@@ -22,6 +22,10 @@ class Conflict(CoreBlocked):
     pass
 
 
+class StorageUnavailable(CoreBlocked):
+    pass
+
+
 def blob_sha(data):
     return hashlib.sha1(f"blob {len(data)}\0".encode() + data, usedforsecurity=False).hexdigest()
 
@@ -40,20 +44,26 @@ class GitHubStore:
                       data=json.dumps(payload).encode() if payload is not None else None,
                       headers={"Authorization": "Bearer " + self.token, "Accept": "application/vnd.github.object+json",
                                "Content-Type": "application/json", "X-GitHub-Api-Version": "2022-11-28"})
-        try:
-            with self.opener.open(req, timeout=45) as response:
-                raw = response.read(30_000_001)
-                if len(raw) > 30_000_000:
-                    raise CoreBlocked("cloud_response_too_large")
-                return json.loads(raw)
-        except HTTPError as exc:
-            if exc.code == 404 and missing:
-                return None
-            if payload is not None and exc.code in (409, 422):
-                raise Conflict("cloud_compare_and_swap_conflict") from None
-            raise CoreBlocked(f"cloud_http_{exc.code}") from None
-        except (URLError, OSError, ValueError):
-            raise CoreBlocked("cloud_storage_unavailable") from None
+        attempts = 3 if payload is None else 1
+        for attempt in range(attempts):
+            try:
+                with self.opener.open(req, timeout=45) as response:
+                    raw = response.read(30_000_001)
+                    if len(raw) > 30_000_000:
+                        raise CoreBlocked("cloud_response_too_large")
+                    return json.loads(raw)
+            except HTTPError as exc:
+                if exc.code == 404 and missing:
+                    return None
+                if payload is not None and exc.code in (409, 422):
+                    raise Conflict("cloud_compare_and_swap_conflict") from None
+                if not 500 <= exc.code < 600:
+                    raise CoreBlocked(f"cloud_http_{exc.code}") from None
+            except (URLError, OSError, ValueError):
+                pass
+            if attempt + 1 < attempts:
+                time.sleep(0.5 * (attempt + 1))
+        raise StorageUnavailable("cloud_storage_unavailable")
 
     def verified_path(self, name):
         if not re.fullmatch(r"[a-zA-Z0-9_./-]+", name) or ".." in name or name.startswith("/"):
@@ -101,7 +111,7 @@ class GitHubStore:
             try:
                 self.write(name, data, None)
                 return
-            except Conflict:
+            except (Conflict, StorageUnavailable):
                 existing, _ = self.read(name)
                 if existing == data:
                     return
@@ -133,4 +143,11 @@ class CloudCore:
             except Conflict:
                 # Only retry local state changes. No provider calls inside this transaction.
                 continue
+            except StorageUnavailable:
+                # A failed response can hide a successful write. Confirm the
+                # exact new blob before reporting success; never replay blindly.
+                confirmed, _ = self.store.read(STATE)
+                if confirmed == data:
+                    return result
+                raise
         raise CoreBlocked("cloud_ledger_busy")
