@@ -66,12 +66,12 @@ class TestCycle(unittest.TestCase):
         self.assertEqual(self.cloud.access(lambda c: c.snapshot())["budget"]["meteredRub"], "1.000000000000001")
 
     def test_pilot_scope_requires_existing_article_and_does_not_dispatch_unselected_material(self):
-        other = "agent:test/science/2"
+        other = "agent:test/legends/2"
         job = {"id": self.job, "articles": [{"id": self.article}]}
-        for invalid in ("science/2", "science/1,science/1", "science/0"):
+        for invalid in ("legends/2", "legends/1,legends/1", "legends/0"):
             with self.assertRaises(CoreBlocked):
                 runner.pilot_scope(job, invalid)
-        scope = runner.pilot_scope(job, "science/1")
+        scope = runner.pilot_scope(job, "legends/1")
         self.assertEqual(scope, {self.article})
         result = runner.dispatch_cycle(self.cloud, "", "", "", guard=None,
                                        account=lambda *_: {"production": None}, article_scope={other},
