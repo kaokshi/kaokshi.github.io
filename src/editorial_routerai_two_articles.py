@@ -700,6 +700,17 @@ def illustrate(spend, save, report, channel, article, title, visual, scenes, ind
             accepted = checkpoints.image(slot, path / channel / "images")
             if accepted is not None:
                 accepted_images[slot] = accepted
+        # A partial repair must never silently regenerate an accepted slot.
+        # Validate all preserved checkpoints before making any paid request.
+        missing = [slot for slot in range(len(scenes))
+                   if slot not in accepted_images and slot not in repairs]
+        if missing:
+            report["stage"] = f"{channel}/image-repair-checkpoint"
+            for slot in missing:
+                image_failure(report, channel, "image-repair-checkpoint", slot, None,
+                              "image_repair_accepted_checkpoint_missing",
+                              "restore_verified_accepted_image_checkpoint")
+            raise UnsafeToTest("image_repair_accepted_checkpoint_missing")
     for slot, scene in enumerate(scenes):
         if slot == 0 and skip_cover:
             continue

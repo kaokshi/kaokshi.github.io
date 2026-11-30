@@ -77,6 +77,21 @@ class TwoArticleTest(unittest.TestCase):
         self.assertEqual(spend.chat.call_args.args[1], "science-cover-repair")
         self.assertIn("Synthetic target object", spend.chat.call_args.args[3])
 
+    def test_science_repair_missing_preserved_slot_blocks_before_paid_calls(self):
+        from pathlib import Path
+        spend, save, checkpoint = Mock(), Mock(), Mock()
+        checkpoint.image.return_value = None
+        report = {}
+        scenes = [{"kind": "photo"}, {"kind": "photo"}]
+        with self.assertRaisesRegex(two.UnsafeToTest, "image_repair_accepted_checkpoint_missing"):
+            two.illustrate(spend, save, report, "science", {}, "Fixture", "", scenes,
+                           Mock(), Path("."), 0, [], checkpoints=checkpoint,
+                           repairs={0: scenes[0]})
+        self.assertEqual(report["image_attempt_failures"][1]["reason"],
+                         "image_repair_accepted_checkpoint_missing")
+        self.assertEqual(spend.mock_calls, [])
+        save.assert_not_called()
+
     def test_finish_filter_and_second_truncation_stop_with_distinct_reasons(self):
         for reason, expected, attempts in (("length", "routerai_length_retry_exhausted", 2),
                                            ("content_filter", "routerai_response_content_filtered", 1),
