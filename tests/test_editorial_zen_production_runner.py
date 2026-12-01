@@ -152,13 +152,13 @@ class TestCycle(unittest.TestCase):
         self.assertEqual(self.store.read(STATE), before)
         # Simulate the second article changing before a new, otherwise valid request.
         self.cloud.access(lambda c: c.stage_result(job + "/cinema/2", "images", {
-            "status": "blocked", "reason": "quality_gate_incomplete"}), change=True)
+            "status": "blocked", "reason": "quality_gate_incomplete", "checks": {"slot_0": "passed"}}), change=True)
         changed = self.store.read(STATE)
         with self.assertRaises(CoreBlocked):
             run(changed[1])
         self.assertEqual(self.store.read(STATE), changed)
         self.cloud.access(lambda c: c.stage_result(job + "/cinema/2", "images", {
-            "status": "blocked", "reason": "image_semantic_review_rejected"}), change=True)
+            "status": "blocked", "reason": "image_semantic_review_rejected", "checks": {"slot_0": "passed"}}), change=True)
         rev = self.store.read(STATE)[1]
         self.assertEqual(len(run(rev)), 2)
         def verify(core):
