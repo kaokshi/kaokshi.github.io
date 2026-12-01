@@ -21,7 +21,7 @@ from .editorial_http import Blocked
 from .editorial_review import qa, sources
 from .editorial_no_repeat import topic_duplicate_reason
 from .editorial_routerai import UnsafeToTest, call, credits
-from .editorial_routerai_two_articles import (MODELS, ROOT, SYSTEM, ROUTERAI_LENGTH_RETRY_SUFFIX, Spend, cinema_key, evaluate_channel, json_bytes,
+from .editorial_routerai_two_articles import (MODELS, ROOT, SYSTEM, ROUTERAI_LENGTH_RETRY_SUFFIX, Spend, chat_payload, cinema_key, evaluate_channel, json_bytes,
                                               money, safe_reason, usage_details)
 from .editorial_zen_cloud import CloudCore, GitHubStore
 from .editorial_zen_core import CONFIG, STAGES, CoreBlocked
@@ -52,7 +52,7 @@ def classify(step, role):
         return "qa", "required_check", None
     if (step, role) in {("science-title-recovery", "edit"), ("science-title-recovery-qa", "brain")}:
         return "qa", "required_check", None
-    if role == "brain" and (step in {"science-image-repair", "science-cover-repair"} or
+    if role == "brain" and (step in {"science-image-repair", "science-cover-repair", "cinema-image-repair"} or
                              re.fullmatch(r"image-\d{2}-repair(?:-2)?-attempt-1-(qas|scene-review)", step)):
         return "images", "required_check", None
     image = re.fullmatch(r"image-(\d{2})-attempt-([1-5])(?:-(qas|scene-review|correction|retry-check|revised-brief|revised-brief-check))?", step)
@@ -160,6 +160,19 @@ class MeteredRouter(Spend):
         if self.providers.get(role) == "claudy":
             return self.claudy_chat(channel, stage, role, prompt, cap, **kwargs)
         return super().chat(channel, stage, role, prompt, cap, **kwargs)
+
+    def matches_saved_visual_plan_correction(self, prompt):
+        response = self.session.read("requests/image-plan-correction.json")
+        if response is None:
+            return False
+        role = "visual_plan" if "visual_plan" in self.models else "brain"
+        if self.providers.get(role) == "claudy":
+            path = CLAUDY_PATH
+            body = editorial_request(self.models[role], SYSTEM, prompt, (), self.reasoning.get(role, "off"), 5000)
+        else:
+            path = "/chat/completions"
+            body = {"model": self.models[role], **chat_payload(prompt, 5000, self.reasoning.get(role, "off"))}
+        return json.loads(response).get("fingerprint") == digest(json_bytes({"path": path, "body": body}))
 
     def claudy_chat(self, channel, stage, role, prompt, cap, *, pictures=(), reserve=0):
         model = self.models[role]
