@@ -1,0 +1,33 @@
+name: ZEN CORE private layout repair
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/zen-core-layout-repair.yml']
+permissions:
+  contents: read
+concurrency:
+  group: zen-core-private-layout-repair
+  cancel-in-progress: false
+jobs:
+  repair:
+    if: github.repository == 'kaokshi/kaokshi.github.io' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install only document dependencies
+        run: python -m pip install python-docx==1.2.0 Pillow
+      - name: Verify the format-only repair contract
+        run: python -m unittest tests.test_editorial_layout tests.test_editorial_layout_repair -q
+      - name: Repair explicitly requested private documents and send updated copies
+        env:
+          EDITORIAL_PRIVATE_TOKEN: ${{ secrets.EDITORIAL_PRIVATE_TOKEN }}
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_OWNER_ID: ${{ secrets.TELEGRAM_OWNER_ID }}
+        run: python -u telegram-control/layout_repair.py
