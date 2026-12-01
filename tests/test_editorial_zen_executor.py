@@ -82,6 +82,12 @@ class ExecutorTest(unittest.TestCase):
         self.assertFalse(router.matches_saved_visual_plan_correction("Altered synthetic plan"))
         self.assertEqual(self.calls, [])
 
+    def test_last_cinema_repair_allows_one_distinct_alternate_check(self):
+        self.assertEqual(classify("image-05-repair-2-attempt-2-qas", "brain"),
+                         ("images", "required_check", None))
+        with self.assertRaisesRegex(CoreBlocked, "unknown_routerai_operation"):
+            classify("image-05-repair-2-attempt-3-qas", "brain")
+
     def transport(self, path, _, payload=None, **kwargs):
         if path == "/models":
             return {"data": [{"id": model, "pricing_units": {"image_output": "image"},
