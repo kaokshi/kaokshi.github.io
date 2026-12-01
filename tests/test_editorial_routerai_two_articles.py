@@ -39,6 +39,27 @@ class TwoArticleTest(unittest.TestCase):
         self.assertIn("Fixture title", two.title_contract_instruction("Fixture title", True))
         self.assertEqual(two.title_contract_instruction("Fixture title", False), "")
 
+    def test_final_cinema_evidence_correction_has_an_independent_pinned_request(self):
+        film = {"original_title": "Synthetic Film", "year": 2001}
+        article = {"intro": ["Synthetic introduction."],
+                   "sections": [{"paragraphs": ["Synthetic paragraph about a verified press still."]}]}
+        scene = {"kind": "photo", "subject": "Original synthetic photo", "section": 1}
+        rows = {"images": [{"slot": 1, "subject": "An existing synthetic film still",
+                            "brief": "Only what the source supplies",
+                            "anchor": "a verified press still"}]}
+        checkpoint, spend = Mock(), Mock()
+        checkpoint.read.return_value = None
+        spend.chat.return_value = two.json_bytes(rows).decode()
+        result = two.cinema_image_repair(spend, checkpoint, article, "Synthetic press evidence",
+                                        film, [scene, scene], {
+                                            1: {"stage": "cinema/image-01-repair-attempt-1",
+                                                "reason": "image_semantic_review_rejected"}},
+                                        Decimal(0), final=True)
+        self.assertEqual(set(result), {1})
+        self.assertEqual(checkpoint.save.call_args.args[0], "inputs/cinema-image-repair-final.json")
+        self.assertEqual(spend.chat.call_args.args[1], "cinema-image-repair-final")
+        self.assertIn("непроверенным", spend.chat.call_args.args[3])
+
     def test_existing_paid_contract_is_not_changed(self):
         for evidence in ("requests/plan.json", "requests/plan.generation.json",
                          "requests/edit.json", "requests/editorial_and_image_plan.json"):

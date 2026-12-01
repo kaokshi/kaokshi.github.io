@@ -693,9 +693,10 @@ def science_image_repair(spend, checkpoints, article, visual, scenes, failures, 
     return {slot: validated[slot] for slot in expected}
 
 
-def cinema_image_repair(spend, checkpoints, article, title, film, scenes, failures, reserve):
+def cinema_image_repair(spend, checkpoints, article, title, film, scenes, failures, reserve, *, final=False):
     """Pin one new brief for each missing still, with the original texts and QC."""
-    key = "inputs/cinema-image-repair.json"
+    operation = "cinema-image-repair-final" if final else "cinema-image-repair"
+    key = f"inputs/{operation}.json"
     raw = checkpoints.read(key)
     if raw is None:
         context = []
@@ -710,14 +711,20 @@ def cinema_image_repair(spend, checkpoints, article, title, film, scenes, failur
         raw = json_bytes(context)
         checkpoints.save(key, raw)
     context = json.loads(raw)
-    reply = object_response(spend.chat("cinema", "cinema-image-repair", "brain", (
+    evidence_rule = (
+        "Учитывай смысл оговорок: предмет, который текст прямо называет непроверенным или "
+        "неизученным, не может быть обязательным для кадра. Если раздел анализирует ограничения "
+        "пресс-материалов, выбери настоящий проверенный кадр как пример официального визуального "
+        "материала к фильму. Не выдавай кадр за доказательство того, что автор оговаривает. "
+        if final else "")
+    reply = object_response(spend.chat("cinema", operation, "brain", (
         "Исправь только указанные задания на кадры. Для каждого опиши один реальный кадр того же "
         "фильма: видимое действие, предмет или персонажа из текста этого раздела. "
         "Не используй логотипы, постеры, титры, страницы галереи, коллажи и вымышленные детали. "
         "Приведи короткую дословную цитату из текста соответствующего слота в anchor. "
         "Список ниже содержит редакционные материалы и замечания. "
         'Ответ JSON {"images":[{"slot":0,"subject":"объект","brief":"содержание кадра","anchor":"цитата"}]}. '
-        f"Фильм: {film['original_title']} ({film['year']}). Заголовок: {title}. "
+        f"{evidence_rule}Фильм: {film['original_title']} ({film['year']}). Заголовок: {title}. "
         f"Слоты: {json.dumps(context, ensure_ascii=False)}"
     ), 2500, reserve=reserve))
     expected = {entry["slot"]: entry["text"] for entry in context}
@@ -1566,6 +1573,18 @@ def evaluate_channel(channel, spend, save, report, index, path, catalogue, prior
         rows, previews, failed = illustrate(spend, save, report, channel, article, title, visual, scenes,
                                             index, path, other_images, records, checkpoints=checkpoints,
                                             film=film, film_registry=film_registry, repairs=repairs)
+        if (len(failed) == 1 and failed[0] > 0
+                and "пресс" in " ".join(article["sections"][failed[0] - 1]["paragraphs"]).casefold()
+                and report["image_attempt_failures"][failed[0]]["reason"] == "image_semantic_review_rejected"):
+            failures = {slot: report["image_attempt_failures"][slot] for slot in failed}
+            report["stage"] = "cinema/cinema-image-repair-final"
+            final_repair = cinema_image_repair(
+                spend, checkpoints, article, title, film,
+                [repairs.get(slot, scene) for slot, scene in enumerate(scenes)], failures, reserve, final=True)
+            rows, previews, failed = illustrate(spend, save, report, channel, article, title, visual, scenes,
+                                                index, path, other_images, records, checkpoints=checkpoints,
+                                                film=film, film_registry=film_registry, repairs=final_repair,
+                                                repair_round=2)
     status["accepted_images"] = len(rows)
     if failed:
         causes = [report["image_attempt_failures"][slot] for slot in failed]
