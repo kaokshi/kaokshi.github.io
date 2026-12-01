@@ -24,6 +24,33 @@ DISPATCH = "https://api.github.com/repos/kaokshi/kaokshi.github.io/actions/workf
 RETRY_SCHEMA = "zen-core/chat-cinema-retry-v1"
 RETRY_REASON = "image_semantic_review_rejected"
 
+# Only fixed internal codes are suitable for a private receipt. No arbitrary
+# exception messages, provider responses, URLs, credentials or article text.
+PREFLIGHT_REASONS = frozenset({
+    "resume_ledger_changed", "resume_control_or_hold",
+    "resume_budget_policy_unavailable", "resume_executor_unavailable",
+    "resume_budget_blocked", "resume_job_not_confirmed", "resume_mode_changed",
+    "resume_mode_not_autonomous", "resume_article_not_confirmed",
+    "resume_article_not_ready", "recovery_state_changed",
+    "recovery_reason_not_releasable", "financial_reconciliation_required",
+    "control_observation_invalid", "control_blocked", "control_mode_changed",
+    "control_execution_disabled", "control_unavailable",
+    "chat_bridge_not_available", "chat_bridge_network_unavailable",
+    "chat_bridge_response_too_large", "chat_bridge_invalid_json",
+    "chat_bridge_contract_invalid", "cloud_storage_rate_limited",
+    "cloud_storage_unavailable", "cloud_ledger_busy",
+})
+
+
+def blocked_receipt(exc):
+    reason = str(exc) if isinstance(exc, CoreBlocked) else ""
+    if reason not in PREFLIGHT_REASONS and not re.fullmatch(
+            r"chat_bridge_(queue|account|executor_settings)_http_(400|401|403|404|405|409|429|500|502|503|504|other)",
+            reason):
+        reason = "resume_preflight_unavailable"
+    return {"status": "blocked", "reason": reason}
+
+
 
 def validate(raw):
     try:
@@ -158,13 +185,13 @@ def process(store, secret, token, *, enabled=False, clock=lambda: int(time() * 1
         try:
             planner(store, row, secret)
             outcome = {"status": "preflight_passed"}
-        except Exception:
-            outcome = {"status": "blocked"}
+        except Exception as exc:
+            outcome = blocked_receipt(exc)
     else:
         try:
             payload = planner(store, row, secret)
-        except Exception:
-            outcome = {"status": "blocked"}
+        except Exception as exc:
+            outcome = blocked_receipt(exc)
         else:
             if clock() > row["expiresAt"]:
                 outcome = {"status": "expired"}
