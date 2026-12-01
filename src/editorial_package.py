@@ -1,5 +1,6 @@
 """Readable owner review packages with round-trip checks on text and images."""
 from collections import Counter
+from base64 import b64encode
 from html import escape, unescape
 from xml.sax.saxutils import escape as xml_escape
 from html.parser import HTMLParser
@@ -207,6 +208,59 @@ def package(folder, title, version, report, images, image_folder, summary):
     return {"text_sha256": report["text_sha256"], "cover": cover, "files": len(hashes)}
 
 
+def dzen_clipboard_html(document, ordered):
+    """Build a local rich-copy document from the verified Word paragraphs."""
+    from docx.oxml.ns import qn
+    from docx.text.hyperlink import Hyperlink
+    from urllib.parse import urlsplit
+
+    fragments = []
+    images = iter(ordered)
+    for paragraph in document.paragraphs:
+        drawings = paragraph._p.xpath(".//a:blip")
+        if drawings:
+            row = next(images, None)
+            if len(drawings) != 1 or row is None or paragraph.text.strip():
+                raise ValueError("dzen_clipboard_image_layout_invalid")
+            ref = drawings[0].get(qn("r:embed"))
+            part = paragraph.part.related_parts.get(ref)
+            if part is None or part.content_type != "image/jpeg" or digest(part.blob) != row["sha256"]:
+                raise ValueError("dzen_clipboard_image_integrity_failed")
+            encoded = b64encode(part.blob).decode("ascii")
+            fragments.append(f'<p><img src="data:image/jpeg;base64,{encoded}" alt=""></p>')
+            continue
+        if not paragraph.text.strip():
+            continue
+        tag = {"Title": "h1", "Heading 1": "h2", "Heading 2": "h2"}.get(paragraph.style.name, "p")
+        blocks = []
+        for item in paragraph.iter_inner_content():
+            content = escape(item.text)
+            if isinstance(item, Hyperlink) and urlsplit(item.url).scheme == "https":
+                content = f'<a href="{escape(item.url, quote=True)}">{content}</a>'
+            elif getattr(item, "bold", False):
+                content = f"<strong>{content}</strong>"
+            blocks.append(content)
+        fragments.append(f"<{tag}>{''.join(blocks)}</{tag}>")
+    if next(images, None) is not None:
+        raise ValueError("dzen_clipboard_image_layout_invalid")
+    return ('<!doctype html><html lang="ru"><meta charset="utf-8"><title>Вставить с иллюстрациями</title>'
+            '<style>body{max-width:740px;margin:2rem auto;padding:0 1rem;font:18px/1.5 system-ui}'
+            'img{max-width:100%;height:auto}button{font:inherit}</style>'
+            '<button type="button" id="copy">Скопировать текст и иллюстрации</button>'
+            '<p id="result" role="status"></p><main id="article">' + "".join(fragments) + '</main>'
+            '<script>const article=document.getElementById("article");'
+            'const result=document.getElementById("result");'
+            'document.getElementById("copy").onclick=async()=>{try{'
+            'await navigator.clipboard.write([new ClipboardItem({'
+            '"text/html":new Blob([article.innerHTML],{type:"text/html"}),'
+            '"text/plain":new Blob([article.innerText],{type:"text/plain"})})]);'
+            'result.textContent="Скопировано. Вставьте в редактор.";return;'
+            '}catch{const range=document.createRange();range.selectNodeContents(article);'
+            'const selection=getSelection();selection.removeAllRanges();selection.addRange(range);'
+            'result.textContent="Материал выделен. Нажмите Ctrl+C или ⌘C, затем вставьте в редактор.";}};'
+            '</script></html>').encode("utf-8")
+
+
 def dzen_upload_zip(word, ordered, image_folder):
     """Preserve the approved JPEGs as local files the Dzen editor can upload."""
     import json
@@ -214,6 +268,7 @@ def dzen_upload_zip(word, ordered, image_folder):
     from PIL import Image
 
     text = Document(io.BytesIO(word))
+    clipboard = dzen_clipboard_html(text, ordered)
     for paragraph in text.paragraphs:
         if paragraph._p.xpath(".//w:drawing"):
             if paragraph.text.strip():
@@ -225,6 +280,7 @@ def dzen_upload_zip(word, ordered, image_folder):
     compressed = io.BytesIO()
     with ZipFile(compressed, mode="w", compression=ZIP_DEFLATED) as archive:
         archive.writestr("Статья.docx", word)
+        archive.writestr("Вставить с иллюстрациями.html", clipboard)
         archive.writestr("Текст для вставки.docx", text_file.getvalue())
         for slot, row in enumerate(ordered):
             raw = (image_folder / row["file"]).read_bytes()
@@ -244,8 +300,9 @@ def dzen_upload_zip(word, ordered, image_folder):
                              json.dumps(credit, ensure_ascii=False, indent=2))
         archive.writestr("Источники и права.json", json.dumps(credits, ensure_ascii=False, indent=2))
         archive.writestr("Перенос в Дзен.txt", (
-            "Вставьте содержимое файла «Текст для вставки.docx» в черновик Дзена.\n"
-            "Добавьте отдельные JPEG кнопкой загрузки файлов в редакторе.\n"
+            "Откройте «Вставить с иллюстрациями.html» в браузере и скопируйте материал целиком.\n"
+            "Если редактор не принимает встроенные картинки, вставьте текст из отдельного DOCX "
+            "и загрузите JPEG кнопкой редактора.\n"
             "00.jpg — обложка после оглавления, 01.jpg и далее — после соответствующих подзаголовков.\n"
             "Рядом с каждым JPEG лежит JSON с источником и сведениями о правах.\n"
         ))
