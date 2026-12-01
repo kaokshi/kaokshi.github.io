@@ -12,7 +12,8 @@ from src.editorial_zen_transport import bridge_opener
 
 def send_document(token, owner, filename, data):
     boundary = uuid4().hex
-    mime = "application/zip" if filename.endswith(".zip") else "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+    mime = ("text/html" if filename.endswith(".html") else "application/zip" if filename.endswith(".zip")
+            else "application/vnd.openxmlformats-officedocument.wordprocessingml.document")
     body = (f'--{boundary}\r\nContent-Disposition: form-data; name="chat_id"\r\n\r\n{owner}\r\n'
             f'--{boundary}\r\nContent-Disposition: form-data; name="document"; filename="{filename}"\r\n'
             f'Content-Type: {mime}\r\n\r\n').encode()

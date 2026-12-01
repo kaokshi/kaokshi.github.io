@@ -9,11 +9,11 @@ from zipfile import ZipFile
 from docx import Document
 from PIL import Image
 from src.editorial_package import add_word_hyperlink
-from src.editorial_dzen_transfer import transfer_zip
+from src.editorial_dzen_transfer import transfer_zip, single_article_html
 from src.editorial_memory import digest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "telegram-control"))
-from dzen_transfer_delivery import deliver_transfer_documents
+from dzen_transfer_delivery import deliver_transfer_documents, deliver_single_articles
 from src.editorial_zen_core import STAGES
 
 
@@ -66,6 +66,28 @@ class TransferTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "block_count_invalid"):
             transfer_zip(word, 8)
 
+    def test_single_article_retains_all_content_and_images_in_one_file(self):
+        from base64 import b64decode
+        import re
+        word = fixture()
+        html = single_article_html(word, 7)
+        self.assertEqual(html, single_article_html(word, 7))
+        text = html.decode()
+        body = text.split('<main id="article">', 1)[1].split("</main>", 1)[0]
+        self.assertEqual(body.count("<img "), 7)
+        self.assertIn("<h1>Synthetic fixture title</h1>", body)
+        self.assertIn('<p><strong>Synthetic heading 1</strong></p><img ', body)
+        self.assertIn('<p>Synthetic paragraph 1</p><p>Second paragraph</p>', body)
+        self.assertIn('href="https://example.com/"', body)
+        self.assertNotIn("style=", body)
+        self.assertNotIn("<p></p>", body)
+        with ZipFile(io.BytesIO(transfer_zip(word, 7))) as z:
+            self.assertEqual([digest(b64decode(v)) for v in re.findall(r'data:image/jpeg;base64,([A-Za-z0-9+/=]+)', body)],
+                             [digest(z.read(f"images/{i:02d}.jpg")) for i in range(7)])
+        self.assertIn("range.selectNodeContents(article)", text)
+        self.assertIn("content.innerHTML", text)
+        self.assertIn("Скопировать всю статью", text)
+
     def test_legacy_verified_docx_delivered_as_zip_only_once(self):
         job = "agent:00000000-0000-4000-8000-000000000001"
         article = job+"/legends/1"
@@ -97,3 +119,38 @@ class TransferTest(unittest.TestCase):
         self.assertEqual(deliver_transfer_documents(store, articles, job, "123:fixture", "123", send=send)["sent"], 1)
         self.assertEqual(deliver_transfer_documents(store, articles, job, "123:fixture", "123", send=send)["alreadySent"], 1)
         self.assertEqual(len(calls), 1)
+
+    def test_one_file_delivery_is_independently_deduplicated(self):
+        job = "agent:00000000-0000-4000-8000-000000000001"
+        article = job+"/legends/1"
+        prefix = "articles/"+digest(article)+"/delivery/"
+        word = fixture()
+        class Store:
+            def __init__(self):
+                self.data = {prefix+"article.docx": word, prefix+"manifest.json": json.dumps({
+                    "article": article, "sha256": digest(word), "images": 7,
+                    "publication_authorized": False}).encode()}
+            def read(self, key):
+                v = self.data.get(key)
+                return v, digest(v) if v is not None else None
+            def immutable(self, key, value):
+                if key in self.data and self.data[key] != value:
+                    raise AssertionError("immutable conflict")
+                self.data[key] = value
+            def write(self, key, value, revision):
+                self.data[key] = value
+        store = Store()
+        calls = []
+        def send(token, owner, name, data):
+            self.assertEqual(name, "legends-1-article-v4.html")
+            self.assertEqual(data, single_article_html(word, 7))
+            calls.append(name)
+            return 1
+        articles = [{"id": article, "stages": [{"id": s, "status": "passed"} for s in STAGES]}]
+        self.assertEqual(deliver_single_articles(store, articles, job, "123:fixture", "123", send=send)["sent"], 1)
+        self.assertEqual(deliver_single_articles(store, articles, job, "123:fixture", "123", send=send)["alreadySent"], 1)
+        self.assertEqual(len(calls), 1)
+        receipt = json.loads(store.data[prefix+"article-v4/telegram.json"])
+        self.assertEqual(receipt["status"], "sent")
+        manifest = json.loads(store.data[prefix+"article-v4/manifest.json"])
+        self.assertFalse(manifest["live_dzen_verified"])

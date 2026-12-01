@@ -10,16 +10,18 @@ from zipfile import ZipFile
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from document_delivery import send_document
-from src.editorial_dzen_transfer import transfer_zip
+from src.editorial_dzen_transfer import transfer_zip, single_article_html
 from src.editorial_memory import digest, json_bytes
 from src.editorial_zen_cloud import CloudCore, GitHubStore, Conflict
 from src.editorial_zen_core import STAGES, CoreBlocked
 
 REQUEST = "dzen-transfer/request.json"
 VERSION = "transfer-v3"
+SINGLE_REQUEST = "single-article/request.json"
+SINGLE_VERSION = "article-v4"
 
 
-def deliver_transfer_documents(store, articles, job, token, owner, *, send=send_document):
+def deliver_transfer_documents(store, articles, job, token, owner, *, send=send_document, single_file=False):
     if (not re.fullmatch(r"agent:[a-f0-9-]{36}", job or "")
             or not re.fullmatch(r"[1-9][0-9]{0,15}", owner or "")
             or not re.fullmatch(r"[0-9]+:[A-Za-z0-9_-]+", token or "")):
@@ -30,7 +32,8 @@ def deliver_transfer_documents(store, articles, job, token, owner, *, send=send_
         if not match or [(s["id"], s["status"]) for s in article["stages"]] != [(s, "passed") for s in STAGES]:
             continue
         prefix = "articles/" + digest(article["id"]) + "/delivery/"
-        dest = prefix + VERSION + "/"
+        version = SINGLE_VERSION if single_file else VERSION
+        dest = prefix + version + "/"
         existing, _ = store.read(dest+"telegram.json")
         if existing is not None:
             counts["alreadySent" if json.loads(existing).get("status") == "sent" else "unconfirmed"] += 1
@@ -41,8 +44,8 @@ def deliver_transfer_documents(store, articles, job, token, owner, *, send=send_
         if (not word or manifest.get("article") != article["id"] or manifest.get("sha256") != digest(word)
                 or manifest.get("publication_authorized") is not False or manifest.get("images") not in (7, 8)):
             raise CoreBlocked("dzen_transfer_source_not_verified")
-        package = transfer_zip(word, manifest["images"])
-        store.immutable(dest+"dzen-transfer.zip", package)
+        package = single_article_html(word, manifest["images"]) if single_file else transfer_zip(word, manifest["images"])
+        store.immutable(dest+("article.html" if single_file else "dzen-transfer.zip"), package)
         store.immutable(dest+"manifest.json", json_bytes({"article": article["id"],
             "sha256": digest(package), "source_docx_sha256": digest(word), "images": manifest["images"],
             "live_dzen_verified": False, "publication_authorized": False}))
@@ -54,7 +57,8 @@ def deliver_transfer_documents(store, articles, job, token, owner, *, send=send_
             continue
         _, revision = store.read(dest+"telegram.json")
         try:
-            mid = send(token, owner, f"{match[1]}-{match[2]}-dzen-v3.zip", package)
+            filename = f"{match[1]}-{match[2]}-article-v4.html" if single_file else f"{match[1]}-{match[2]}-dzen-v3.zip"
+            mid = send(token, owner, filename, package)
         except (OSError, ValueError, CoreBlocked):
             counts["unconfirmed"] += 1
             continue
@@ -63,17 +67,21 @@ def deliver_transfer_documents(store, articles, job, token, owner, *, send=send_
     return counts
 
 
+def deliver_single_articles(store, articles, job, token, owner, *, send=send_document):
+    return deliver_transfer_documents(store, articles, job, token, owner, send=send, single_file=True)
+
+
 def main():
     try:
         store = GitHubStore(os.environ.get("EDITORIAL_PRIVATE_TOKEN"))
-        raw, _ = store.read(REQUEST)
+        raw, _ = store.read(SINGLE_REQUEST)
         if raw is None:
             print("DZEN_TRANSFER_IDLE")
             return 0
         row = json.loads(raw)
         now = int(time()*1000)
         if (set(row) != {"schema", "jobId", "confirm", "issuedAt", "expiresAt"}
-                or row["schema"] != "zen-core/dzen-transfer-v1" or row["confirm"] is not True
+                or row["schema"] != "zen-core/dzen-single-article-v1" or row["confirm"] is not True
                 or not re.fullmatch(r"agent:[a-f0-9-]{36}", row["jobId"])
                 or type(row["issuedAt"]) is not int or type(row["expiresAt"]) is not int
                 or not 0 < row["expiresAt"]-row["issuedAt"] <= 3600000
@@ -85,7 +93,7 @@ def main():
                 [(s["id"], s["status"]) for s in a["stages"]] != [(s, "passed") for s in STAGES]
                 for a in articles):
             raise CoreBlocked("dzen_transfer_job_not_ready")
-        result = deliver_transfer_documents(store, articles, row["jobId"],
+        result = deliver_single_articles(store, articles, row["jobId"],
             os.environ.get("TELEGRAM_BOT_TOKEN"), os.environ.get("TELEGRAM_OWNER_ID"))
         print(json.dumps({**result, "publicationAuthorized": False, "liveDzenVerified": False}), flush=True)
         return int(result["unconfirmed"] != 0)

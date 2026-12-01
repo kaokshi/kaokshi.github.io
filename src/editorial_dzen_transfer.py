@@ -132,3 +132,94 @@ def transfer_zip(word, image_count):
             info.compress_type = ZIP_DEFLATED
             z.writestr(info, raw)
     return out.getvalue()
+
+
+def single_article_html(word, image_count):
+    """One offline article, with a clean whole-body clipboard payload.
+
+    This validates source fidelity, not acceptance by an external editor.
+    Images are embedded in the only file and are never hosted publicly.
+    """
+    from base64 import b64encode
+    from html.parser import HTMLParser
+
+    with ZipFile(io.BytesIO(transfer_zip(word, image_count))) as archive:
+        manifest = json.loads(archive.read("manifest.json"))
+        blocks = manifest["blocks"]
+        fragments, expected = [], []
+        for b in blocks:
+            if b["kind"] == "image":
+                raw = archive.read(b["file"])
+                if digest(raw) != b["sha256"]:
+                    raise ValueError("dzen_single_image_integrity")
+                src = "data:image/jpeg;base64," + b64encode(raw).decode("ascii")
+                fragments.append(f'<img src="{src}" alt="">')
+                expected.append(("image", b["sha256"]))
+            else:
+                value = b["html"]
+                if b["kind"] == "title":
+                    value = "<h1>" + value[3:-4] + "</h1>"
+                fragments.append(value)
+                expected.append(("text", b["text"]))
+
+    # Explicit block boundaries, no Office XML/CSS or spacer nodes.
+    body = "".join(fragments)
+
+    class Verify(HTMLParser):
+        def __init__(self):
+            super().__init__(convert_charrefs=True)
+            self.rows = []
+            self.pending = None
+        def handle_starttag(self, tag, attrs):
+            if tag in ("p", "h1"):
+                if self.pending is not None:
+                    raise ValueError("dzen_single_nested_paragraph")
+                self.pending = []
+            elif tag == "img":
+                from base64 import b64decode
+                src = dict(attrs).get("src", "")
+                if not src.startswith("data:image/jpeg;base64,") or self.pending is not None:
+                    raise ValueError("dzen_single_image_layout")
+                self.rows.append(("image", digest(b64decode(src.split(",", 1)[1], validate=True))))
+            elif tag not in ("strong", "a"):
+                raise ValueError("dzen_single_unexpected_markup")
+        def handle_data(self, data):
+            if self.pending is not None:
+                self.pending.append(data)
+        def handle_endtag(self, tag):
+            if tag in ("p", "h1"):
+                self.rows.append(("text", "".join(self.pending)))
+                self.pending = None
+
+    check = Verify()
+    check.feed(body)
+    if check.rows != expected or check.pending is not None:
+        raise ValueError("dzen_single_roundtrip_failed")
+    title = blocks[0]["text"]
+    return ('<!doctype html><html lang="ru"><head><meta charset="utf-8">'
+            '<meta name="viewport" content="width=device-width, initial-scale=1">'
+            '<title>' + escape(title) + '</title>'
+            '<style>body{max-width:760px;margin:1.5rem auto;padding:0 1rem;font:18px/1.5 system-ui}'
+            'main h1{font-size:1.7em;line-height:1.2;margin:.6em 0}main p{margin:0 0 .55em}'
+            'main img{display:block;max-width:100%;height:auto;margin:.45em 0}'
+            'nav{padding:.75em 0;border-bottom:1px solid #bbb}button{font:inherit;margin:.25em .4em .25em 0}'
+            '#status{font-size:.85em}</style></head><body>'
+            '<nav><button id="copyAll" type="button">Скопировать всю статью</button>'
+            '<button id="copyBody" type="button">Скопировать тело без заголовка</button>'
+            '<span id="status" role="status">Откройте в браузере. Вставьте в черновик Дзена.</span></nav>'
+            '<main id="article">' + body + '</main>'
+            '<script>const article=document.getElementById("article"),status=document.getElementById("status");'
+            'async function copyArticle(withTitle){'
+            'const range=document.createRange();range.selectNodeContents(article);'
+            'if(!withTitle){range.setStartAfter(article.firstElementChild)}'
+            'const content=document.createElement("div");content.append(range.cloneContents());'
+            'const html=content.innerHTML;'
+            'const plain=Array.from(content.children).filter(el=>el.tagName!=="IMG").map(el=>el.textContent).join("\\n\\n");'
+            'try{await navigator.clipboard.write([new ClipboardItem({"text/html":new Blob([html],{type:"text/html"}),'
+            '"text/plain":new Blob([plain],{type:"text/plain"})})]);'
+            'status.textContent="Статья скопирована. Вставьте в черновик; проверьте все изображения и абзацы.";return;}catch{}'
+            'const selection=getSelection();selection.removeAllRanges();selection.addRange(range);'
+            'let ok=false;try{ok=document.execCommand("copy")}catch{}'
+            'status.textContent=ok?"Статья скопирована. Проверьте результат в Дзене.":"Статья выделена. Нажмите Ctrl+C.";'
+            '}document.getElementById("copyAll").onclick=()=>copyArticle(true);'
+            'document.getElementById("copyBody").onclick=()=>copyArticle(false);</script></body></html>').encode("utf-8")
