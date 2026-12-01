@@ -67,6 +67,21 @@ class ExecutorTest(unittest.TestCase):
             write.assert_called_once()
             read.assert_called_once_with("fixture")
 
+    def test_paid_visual_plan_is_matched_against_exact_historical_request(self):
+        from src.editorial_memory import digest
+        from src.editorial_routerai_two_articles import chat_payload, json_bytes
+
+        router = self.router()
+        plan = "Synthetic historical visual plan"
+        model = router.models["brain"]
+        level = router.reasoning["brain"]
+        fingerprint = digest(json_bytes({"path": "/chat/completions", "body": {
+            "model": model, **chat_payload(plan, 5000, level)}}))
+        router.session.save("requests/image-plan-correction.json", json_bytes({"fingerprint": fingerprint}))
+        self.assertTrue(router.matches_saved_visual_plan_correction(plan))
+        self.assertFalse(router.matches_saved_visual_plan_correction("Altered synthetic plan"))
+        self.assertEqual(self.calls, [])
+
     def transport(self, path, _, payload=None, **kwargs):
         if path == "/models":
             return {"data": [{"id": model, "pricing_units": {"image_output": "image"},
