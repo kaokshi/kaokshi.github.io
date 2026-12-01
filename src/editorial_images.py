@@ -88,7 +88,7 @@ def validate_plan(plan, section_count, channel, settings, *, licensed_photos=Fal
                       else "science_visual_mix_required")
 
 
-def commons_photos(query):
+def commons_photos(query, *, private_review=False):
     for row in commons.search(query + " filetype:bitmap" if len(query) < 133 else query, limit=12,
                               opener=lambda req, timeout: io.BytesIO(
                                   request(req.full_url, COMMONS, timeout=timeout, limit=3_000_000)))["candidates"]:
@@ -98,6 +98,8 @@ def commons_photos(query):
                     and terms.rstrip("/") + "/" == LICENSES[row["license_claimed"]]
                     and row["artist"] and not row["restrictions"])
         if NONPHOTO.search(meta) or RESTRICTED.search(row["credit"]):
+            continue
+        if private_review and (row["restrictions"] or not row["artist"] or RESTRICTED.search(row["license_claimed"])):
             continue
         yield {"kind": "photo", "source": "Wikimedia Commons", "source_page": row["source_page"],
                "asset_url": row["asset_url"], "creator": row["artist"], "credit": row["credit"],

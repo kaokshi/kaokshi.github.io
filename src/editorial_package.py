@@ -236,15 +236,18 @@ def dzen_upload_zip(word, ordered, image_folder):
                 picture.verify()
             name = f"images/{slot:02d}.jpg"
             archive.writestr(name, raw)
-            credits.append({"file": name, **{field: row[field] for field in (
+            credit = {"file": name, **{field: row.get(field) for field in (
                 "kind", "sha256", "source", "source_page", "creator", "license",
-                "license_url", "attribution", "ai_generated", "rights_status") if field in row}})
+                "license_url", "attribution", "ai_generated", "rights_status")}}
+            credits.append(credit)
+            archive.writestr(f"images/{slot:02d}.license.json",
+                             json.dumps(credit, ensure_ascii=False, indent=2))
         archive.writestr("Источники и права.json", json.dumps(credits, ensure_ascii=False, indent=2))
         archive.writestr("Перенос в Дзен.txt", (
             "Вставьте содержимое файла «Текст для вставки.docx» в черновик Дзена.\n"
             "Добавьте отдельные JPEG кнопкой загрузки файлов в редакторе.\n"
             "00.jpg — обложка после оглавления, 01.jpg и далее — после соответствующих подзаголовков.\n"
-            "Сведения об источниках и условиях использования хранятся в отдельном JSON.\n"
+            "Рядом с каждым JPEG лежит JSON с источником и сведениями о правах.\n"
         ))
     return compressed.getvalue()
 
