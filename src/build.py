@@ -116,6 +116,11 @@ def read_posts(now):
         images = post.get("image_files", [])
         if len(images) < 7 or any(not (BASE / f).is_file() for f in images):
             continue
+        # A feed item must carry the whole article, images included. A body
+        # without its illustrations is not publishable material.
+        used = re.findall(r'<img\b[^>]*\bsrc="([^"]+)"', post.get("body_html", ""))
+        if len(used) != len(images) or len(set(used)) != len(images):
+            continue
         date = parse_date(post["publish_at"])
         if date > now:
             continue

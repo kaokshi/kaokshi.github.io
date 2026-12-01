@@ -94,7 +94,7 @@ def process(store, token, owner, *, clock=lambda: int(time()*1000), send=send_do
     legacy_word_only = 0
     for article in articles:
         aid = article["id"]
-        match = re.fullmatch(re.escape(job) + r"/(cinema|legends|science)/([1-3])", aid)
+        match = re.fullmatch(re.escape(job) + r"/(cinema|legends|science)/([1-9])", aid)
         if not match:
             raise CoreBlocked("layout_repair_article_invalid")
         prefix = "articles/" + digest(aid) + "/delivery/"

@@ -11,11 +11,30 @@ from settings_client import publish_catalogue, synchronize
 from chat_order import owner_request
 from src.editorial_zen_chat_mailbox import read_data, model_readiness
 from src.editorial_zen_cloud import CloudCore, GitHubStore
-from src.editorial_zen_core import CoreBlocked, settings_canonical
+from src.editorial_zen_core import CoreBlocked, MODEL_ROLES, settings_canonical
 from src.editorial_memory import digest, json_bytes
 
 REQUEST = "model-cutover/request.json"
 ENDPOINT = "https://zen-editorial-control.kvasrapr.workers.dev/internal/zen-core/intake"
+CONFIG = Path(__file__).resolve().parents[1] / "config" / "zen_core.json"
+# The two cutovers the owner already approved. Each names the single role it
+# changes and the model that role had before it.
+DRAFT_CUTOVER = ("draft", "anthropic/claude-sonnet-5.5")
+EDITOR_CUTOVER = ("edit", "deepseek/deepseek-v4-pro-0813")
+
+
+def pinned_target():
+    """The model set the owner pinned in config/zen_core.json.
+
+    The cutover code must never carry its own copy of the model set: a
+    mismatch between the two would block a legitimate change or, worse,
+    apply a change nobody approved.
+    """
+    settings = json.loads(CONFIG.read_text(encoding="utf-8"))
+    target = settings.get("future_order_models")
+    if not isinstance(target, dict) or set(target) != set(MODEL_ROLES):
+        raise CoreBlocked("model_cutover_target_invalid")
+    return target
 
 
 def validate(raw, now):
@@ -35,16 +54,18 @@ def validate(raw, now):
 
 
 def prior_policy(target, req):
-    if req["schema"] == "zen-core/model-editor-cutover-v1":
-        expected = {"plan": "anthropic/claude-sonnet-5.5", "draft": "google/gemini-3.5-flash",
-                    "edit": "anthropic/claude-sonnet-5.5", "visual_plan": "anthropic/claude-sonnet-5.5",
-                    "images": "bytedance-seed/seedream-5-0-flash"}
-        if target != expected:
-            raise CoreBlocked("model_cutover_target_invalid")
-        return {**target, "edit": "deepseek/deepseek-v4-pro-0813"}
-    if target.get("edit") != "deepseek/deepseek-v4-pro-0813":
+    """The policy in force before the approved cutover.
+
+    Only the role the owner approved may differ from the pinned target, and
+    it must differ in exactly the documented way. Every other role stays as
+    config/zen_core.json declares it.
+    """
+    if target != pinned_target():
         raise CoreBlocked("model_cutover_target_invalid")
-    return {**target, "draft": "anthropic/claude-sonnet-5.5"}
+    role, previous = EDITOR_CUTOVER if req["schema"] == "zen-core/model-editor-cutover-v1" else DRAFT_CUTOVER
+    if target.get(role) == previous:
+        raise CoreBlocked("model_cutover_target_invalid")
+    return {**target, role: previous}
 
 
 def apply_editor(view, req, call):

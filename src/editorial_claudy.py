@@ -25,7 +25,10 @@ RATES = MappingProxyType({
     "anthropic/claude-sonnet-5.5": ("claude-sonnet-5-5", 30, 150),
     "anthropic/claude-opus-5.5": ("claude-opus-5-5", 45, 225),
 })
-ROUTER_TEXT = frozenset({"qwen/qwen3.6-plus", "deepseek/deepseek-v4-pro-0813"})
+# The RouterAI text models are exactly the catalogue entries the transport
+# accepts for /chat/completions. Keeping the two lists apart would let a
+# model be pinned in the settings and then fail to route at preview time.
+from .editorial_routerai import TEXT_CANDIDATES as ROUTER_TEXT
 ROUTER_IMAGE = "bytedance-seed/seedream-5-0-flash"
 
 def target_provider(model):

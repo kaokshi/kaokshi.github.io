@@ -45,6 +45,27 @@ class TestRSSPreview(unittest.TestCase):
         self.assertNotIn(".license.json", whole)
         self.assertEqual(item.find("enclosure").attrib["type"],"image/jpeg")
         self.assertLess(len(xml.encode("utf-8")),10_000_000)
+    def test_feed_carries_nine_articles_with_all_their_images(self):
+        """A channel feed of nine articles must carry every illustration."""
+        from xml.etree import ElementTree as ET
+        posts=[]
+        for n in range(1,10):
+            body="".join(f'<figure><img src="/assets/legends/image-{i:02d}.jpg" alt=""></figure>'
+                         for i in range(7))
+            posts.append({"title":f"Synthetic {n}","path":f"/legends/p{n}/",
+                          "date":datetime(2026,12,1,tzinfo=timezone.utc),
+                          "body_html":body,
+                          "image_files":["content/assets/truman/01_seahaven_site.jpg"]})
+        xml=build.rss("legends",build.CHANNELS["legends"],posts,"https://kaokshi.github.io")
+        root=ET.fromstring(xml)
+        items=root.findall("./channel/item")
+        self.assertEqual(len(items),9)
+        for item in items:
+            whole=item.findtext(CONTENT_NS+"encoded")
+            self.assertEqual(whole.count("<img"),7)
+            self.assertEqual(whole.count('src="https://kaokshi.github.io/assets/'),7)
+            self.assertNotIn("data:image",whole)
+
     def test_freeze_stays_active(self):
         config,_=build.config()
         self.assertIs(config.get("auto_release_enabled"),True)

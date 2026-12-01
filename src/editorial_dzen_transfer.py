@@ -147,14 +147,20 @@ def single_article_html(word, image_count):
         manifest = json.loads(archive.read("manifest.json"))
         blocks = manifest["blocks"]
         fragments, expected = [], []
+        slot = 0
         for b in blocks:
             if b["kind"] == "image":
                 raw = archive.read(b["file"])
                 if digest(raw) != b["sha256"]:
                     raise ValueError("dzen_single_image_integrity")
                 src = "data:image/jpeg;base64," + b64encode(raw).decode("ascii")
+                # No extra attributes here: the clipboard payload must stay a
+                # clean Dzen fragment. The download list below numbers the
+                # images by their position, which matches the JPEG names in
+                # the transfer ZIP.
                 fragments.append(f'<img src="{src}" alt="">')
                 expected.append(("image", b["sha256"]))
+                slot += 1
             else:
                 value = b["html"]
                 if b["kind"] == "title":
@@ -204,11 +210,22 @@ def single_article_html(word, image_count):
             'main img{display:block;max-width:100%;height:auto;margin:.45em 0}'
             'nav{padding:.75em 0;border-bottom:1px solid #bbb}button{font:inherit;margin:.25em .4em .25em 0}'
             '#status{font-size:.85em}</style></head><body>'
-            '<nav><button id="copyAll" type="button">Скопировать всю статью</button>'
+            '<nav><button id="copyAll" type="button">Скопировать всю статью с картинками</button>'
             '<button id="copyBody" type="button">Скопировать тело без заголовка</button>'
+            '<button id="copyText" type="button">Скопировать только текст</button>'
             '<span id="status" role="status">Откройте в браузере. Вставьте в черновик Дзена.</span></nav>'
             '<main id="article">' + body + '</main>'
+            '<section id="images"><h2>Файлы JPEG</h2>'
+            '<p>Если редактор не принимает встроенные картинки, сохраните JPEG ниже и загрузите их '
+            'кнопкой изображения в Дзене. Нумерация файлов совпадает с порядком картинок в статье; '
+            'первый файл — обложка.</p>'
+            '<ul id="imageList"></ul></section>'
             '<script>const article=document.getElementById("article"),status=document.getElementById("status");'
+            'const list=document.getElementById("imageList");'
+            'article.querySelectorAll("img").forEach((img,i)=>{'
+            'const name=String(i).padStart(2,"0")+".jpg";'
+            'const li=document.createElement("li");const a=document.createElement("a");'
+            'a.href=img.src;a.download=name;a.textContent=name;li.appendChild(a);list.appendChild(li);});'
             'async function copyArticle(withTitle){'
             'const range=document.createRange();range.selectNodeContents(article);'
             'if(!withTitle){range.setStartAfter(article.firstElementChild)}'
@@ -222,4 +239,10 @@ def single_article_html(word, image_count):
             'let ok=false;try{ok=document.execCommand("copy")}catch{}'
             'status.textContent=ok?"Статья скопирована. Проверьте результат в Дзене.":"Статья выделена. Нажмите Ctrl+C.";'
             '}document.getElementById("copyAll").onclick=()=>copyArticle(true);'
-            'document.getElementById("copyBody").onclick=()=>copyArticle(false);</script></body></html>').encode("utf-8")
+            'document.getElementById("copyBody").onclick=()=>copyArticle(false);'
+            'document.getElementById("copyText").onclick=async()=>{'
+            'const plain=Array.from(article.children).filter(el=>el.tagName!=="IMG").map(el=>el.textContent).join("\\n\\n");'
+            'try{await navigator.clipboard.write([new ClipboardItem({"text/plain":new Blob([plain],{type:"text/plain"})})]);'
+            'status.textContent="Текст скопирован. Картинки загрузите отдельно из списка JPEG ниже.";return;}catch{}'
+            'status.textContent="Не удалось скопировать текст. Выделите статью и нажмите Ctrl+C.";};'
+            '</script></body></html>').encode("utf-8")

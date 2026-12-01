@@ -8,9 +8,8 @@ from model_cutover import apply_editor, validate, prior_policy
 from src.editorial_zen_core import settings_canonical, CoreBlocked
 from src.editorial_memory import digest
 
-TARGET = {"plan": "anthropic/claude-sonnet-5.5", "draft": "google/gemini-3.5-flash",
-          "edit": "anthropic/claude-sonnet-5.5", "visual_plan": "anthropic/claude-sonnet-5.5",
-          "images": "bytedance-seed/seedream-5-0-flash"}
+TARGET = json.loads((Path(__file__).resolve().parents[1] / "config" / "zen_core.json")
+                     .read_text(encoding="utf-8"))["future_order_models"]
 PRIOR = {**TARGET, "edit": "deepseek/deepseek-v4-pro-0813"}
 REASONING = {r: "off" if r == "images" else "low" for r in TARGET}
 NOW = 1796131080000
@@ -49,3 +48,11 @@ class EditorCutoverTests(unittest.TestCase):
     def test_reject_other_changes(self):
         with self.assertRaises(CoreBlocked):
             prior_policy({**TARGET, "plan": "qwen/qwen3.6-plus"}, REQ)
+
+    def test_prior_policy_follows_the_owner_configuration(self):
+        """The cutover code must not carry its own copy of the model set."""
+        from model_cutover import pinned_target
+        self.assertEqual(pinned_target(), TARGET)
+        # A target that differs from config/zen_core.json is refused.
+        with self.assertRaisesRegex(CoreBlocked, "model_cutover_target_invalid"):
+            prior_policy({**TARGET, "images": "qwen/qwen3.6-plus"}, REQ)

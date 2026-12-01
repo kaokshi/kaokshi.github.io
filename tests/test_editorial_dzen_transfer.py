@@ -88,6 +88,23 @@ class TransferTest(unittest.TestCase):
         self.assertIn("content.innerHTML", text)
         self.assertIn("Скопировать всю статью", text)
 
+    def test_single_article_offers_the_same_jpegs_for_the_editor_button(self):
+        word = fixture()
+        text = single_article_html(word, 7).decode()
+        # The single file must still let the owner upload the very same JPEGs
+        # with the editor's image button when it refuses embedded images.
+        self.assertIn("Файлы JPEG", text)
+        self.assertIn('id="imageList"', text)
+        self.assertIn('a.download=name', text)
+        self.assertIn('String(i).padStart(2,"0")+".jpg"', text)
+        # The download list lives outside the copied article, so the clipboard
+        # payload stays a clean Dzen fragment.
+        self.assertLess(text.index('<main id="article">'), text.index('<section id="images">'))
+        self.assertLess(text.index('</main>'), text.index('<section id="images">'))
+        with ZipFile(io.BytesIO(transfer_zip(word, 7))) as z:
+            names = sorted(n for n in z.namelist() if n.startswith("images/"))
+            self.assertEqual(len(names), 7)
+
     def test_legacy_verified_docx_delivered_as_zip_only_once(self):
         job = "agent:00000000-0000-4000-8000-000000000001"
         article = job+"/legends/1"
@@ -119,6 +136,43 @@ class TransferTest(unittest.TestCase):
         self.assertEqual(deliver_transfer_documents(store, articles, job, "123:fixture", "123", send=send)["sent"], 1)
         self.assertEqual(deliver_transfer_documents(store, articles, job, "123:fixture", "123", send=send)["alreadySent"], 1)
         self.assertEqual(len(calls), 1)
+
+    def test_nine_articles_are_delivered_once_each(self):
+        job = "agent:00000000-0000-4000-8000-000000000009"
+        word = fixture()
+        class Store:
+            def __init__(self):
+                self.data = {}
+                for n in range(1, 10):
+                    aid = job + f"/legends/{n}"
+                    prefix = "articles/"+digest(aid)+"/delivery/"
+                    self.data[prefix+"article.docx"] = word
+                    self.data[prefix+"manifest.json"] = json.dumps({
+                        "article": aid, "sha256": digest(word), "images": 7,
+                        "publication_authorized": False}).encode()
+            def read(self, key):
+                v = self.data.get(key)
+                return v, digest(v) if v is not None else None
+            def immutable(self, key, value):
+                if key in self.data and self.data[key] != value:
+                    raise AssertionError("immutable conflict")
+                self.data[key] = value
+            def write(self, key, value, revision):
+                self.data[key] = value
+        store = Store()
+        calls = []
+        def send(token, owner, name, data):
+            calls.append(name)
+            return 1
+        articles = [{"id": job+f"/legends/{n}", "stages": [{"id": s, "status": "passed"} for s in STAGES]}
+                    for n in range(1, 10)]
+        result = deliver_single_articles(store, articles, job, "123:fixture", "123", send=send)
+        self.assertEqual(result["sent"], 9)
+        self.assertEqual(len(calls), 9)
+        self.assertEqual(calls[-1], "legends-9-article-v4.html")
+        again = deliver_single_articles(store, articles, job, "123:fixture", "123", send=send)
+        self.assertEqual(again["alreadySent"], 9)
+        self.assertEqual(len(calls), 9)
 
     def test_one_file_delivery_is_independently_deduplicated(self):
         job = "agent:00000000-0000-4000-8000-000000000001"

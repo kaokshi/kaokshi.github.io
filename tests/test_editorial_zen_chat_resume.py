@@ -68,7 +68,8 @@ def bridge(secret, route):
 class ChatResumeTest(unittest.TestCase):
     def test_strict_scope(self):
         for changes in ({"confirm": False}, {"articles": []}, {"articles": ["science/1", "legends/1"]},
-                        {"articles": ["science/1", "science/1"]}, {"articles": ["science/9"]},
+                        {"articles": ["science/1", "science/1"]}, {"articles": ["science/10"]},
+                        {"articles": [f"science/{n}" for n in range(1, 11)]},
                         {"command": "publish"}, {"release_stages": "qa"}, {"expiresAt": NOW + 1800001},
                         {"ledgerRevision": "invalid"}):
             with self.subTest(changes=changes):
