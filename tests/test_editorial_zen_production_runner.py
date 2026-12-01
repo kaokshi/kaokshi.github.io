@@ -26,6 +26,31 @@ class TestCycle(unittest.TestCase):
             "items": [{"channel": "legends", "count": 1}], "day": None,
             "instructions": "Synthetic fixture"}}), change=True)
 
+    def test_paid_legends_plan_releases_are_atomic_and_keep_costs(self):
+        from tests.test_editorial_zen_chat_resume import paid_legends_fixture, JOB
+        from src.editorial_plan_contract import LEGENDS_PLAN_REASON
+        ledger, artifacts = paid_legends_fixture()
+        self.store = Store()
+        self.store.immutable(STATE, ledger)
+        for key, raw in artifacts.items():
+            self.store.immutable(key, raw)
+        self.cloud = CloudCore(self.store)
+        scope = {JOB+"/legends/1", JOB+"/legends/2"}
+        raw = ",".join("legends/"+str(i)+":plan:"+LEGENDS_PLAN_REASON for i in (1, 2))
+        revision = self.store.read(STATE)[1]
+        def run():
+            return runner.chat_cinema_releases(self.cloud, raw, revision, JOB, "legends", scope,
+                guard=lambda *_: 0, account=lambda *_: {"executionEnabled": True, "productionLanes": {}})
+        self.assertEqual(len(run()), 2)
+        def verify(c):
+            for article in scope:
+                self.assertEqual(c.article_work(article)[1], "plan")
+                self.assertEqual(c.db.execute("SELECT actual FROM spend WHERE id=?", (article+"/plan",)).fetchone()[0], "1.25")
+                self.assertEqual(c.check_stage(article, "plan").get("plan"), None)
+        self.cloud.access(verify)
+        with self.assertRaises(CoreBlocked):
+            run()
+
     def test_settings_only_synchronizes_without_touching_orders(self):
         env = {"ZEN_CORE_INTAKE_ENDPOINT": runner.ENDPOINT, "ZEN_CORE_INTAKE_SECRET": "a" * 64,
                "EDITORIAL_PRIVATE_TOKEN": "fixture", "ROUTERAI_API_KEY": "fixture",
