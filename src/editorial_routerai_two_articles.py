@@ -127,6 +127,11 @@ def reasoning_payload(level):
     raise UnsafeToTest("unsupported_reasoning_level")
 
 
+def chat_payload(content, cap, level):
+    return {"messages": [{"role": "system", "content": SYSTEM}, {"role": "user", "content": content}],
+            "max_tokens": cap, "reasoning": reasoning_payload(level)}
+
+
 ROUTERAI_LENGTH_RETRY_SUFFIX = "-length-retry"
 FINISH_REASONS = {
     "content_filter": "routerai_response_content_filtered",
@@ -274,11 +279,9 @@ class Spend:
             current_cap = cap if attempt == 1 else min(16000, max(cap * 2, cap + 512))
             current_level = level if attempt == 1 else "off" if short_check else base_level
             self.last_call = {"stage": f"{channel}/{operation}", "model": model, "attempt": attempt}
-            answer = self.request(channel, operation, role, "/chat/completions", {
-                "messages": [{"role": "system", "content": SYSTEM},
-                             {"role": "user", "content": content}],
-                "max_tokens": current_cap, "reasoning": reasoning_payload(current_level),
-            }, self.text_bound(role, tokens, current_cap), reserve=reserve)
+            answer = self.request(channel, operation, role, "/chat/completions",
+                                  chat_payload(content, current_cap, current_level),
+                                  self.text_bound(role, tokens, current_cap), reserve=reserve)
             try:
                 choice = answer["choices"][0]
                 finish = choice.get("finish_reason")
@@ -1117,6 +1120,18 @@ def title_contract_instruction(title, enabled):
             "Не добавляй недоказанных фактов. Заголовок в тело статьи не вставляй.\n")
 
 
+def visual_plan_correction_prompt(name, article, audit, failed_rule):
+    return (f"Канал «{name}». Исправь только визуальный план. Статью не переписывай. "
+            "Верни JSON с полями style и images. Для обложки скопируй anchor дословно из "
+            "вступления. В каждом следующем слоте возьми короткую непрерывную цитату anchor "
+            "из текста соответствующего раздела, без заголовка, без кавычек и многоточий. "
+            "Сохрани порядок: обложка, затем разделы 1–6. Сохрани типы изображений и источники, "
+            "кроме изменений, необходимых для исправления ошибки. Не повторяй brief. "
+            f"Ошибка проверки: {failed_rule}. "
+            f"План: {json.dumps({'style': audit.get('style'), 'images': audit.get('images')}, ensure_ascii=False)}"
+            f"\nТекст статьи:\n{canonical(article)}")
+
+
 def may_defer_editorial_issues(strict_title_contract, fact_issues, issues, attempts):
     # Preserve the old replay path for already-paid articles only. New articles
     # must resolve every substantive blocking issue before spending on pictures.
@@ -1404,35 +1419,39 @@ def evaluate_channel(channel, spend, save, report, index, path, catalogue, prior
                       "legacy": legacy_visual, "licensed_photos": licensed_photos}
     photo_cache = {}
     findable = bool(checkpoints and licensed_photos and active_policy() != "v1")
-    try:
-        visual, scenes = plan_images(audit, article["sections"], **visual_options)
-        if findable:
-            require_findable_photos(scenes, photo_cache)
-    except UnsafeToTest as exc:
-        if not checkpoints or str(exc) not in {"image_plan_anchor_outside_section", "image_plan_count",
-                                               "image_plan_duplicate_brief", "science_visual_mix_required",
-                                               "image_plan_template_invalid", "licensed_photos_required",
-                                               "image_plan_photo_unavailable", "cinema_scene_still_required"}:
-            raise
-        failed_rule = str(exc)
-        if failed_rule == "image_plan_photo_unavailable":
-            failed_rule += (f": слоты {getattr(exc, 'slots', [])} — по их query на Wikimedia Commons нет "
-                            "подходящих фотографий с проверенной лицензией. Замени subject, brief и query этих "
-                            "слотов на обычные, часто фотографируемые реальные объекты из того же раздела")
-        elif failed_rule == "cinema_scene_still_required":
-            failed_rule += (": нужен реальный кадр сцены из этого фильма. Замени логотипы, постеры, "
-                            "титры и текстовые карточки на предмет или действие, описанные в соответствующем тексте")
-        replacement = object_response(spend.chat(channel, "image-plan-correction", "brain", (
-            f"Канал «{name}». Исправь только визуальный план. Статью не переписывай. "
-            "Верни JSON с полями style и images. Для обложки скопируй anchor дословно из "
-            "вступления. В каждом следующем слоте возьми короткую непрерывную цитату anchor "
-            "из текста соответствующего раздела, без заголовка, без кавычек и многоточий. "
-            "Сохрани порядок: обложка, затем разделы 1–6. Сохрани типы изображений и источники, "
-            "кроме изменений, необходимых для исправления ошибки. Не повторяй brief. "
-            f"Ошибка проверки: {failed_rule}. "
-            f"План: {json.dumps({'style': audit.get('style'), 'images': audit.get('images')}, ensure_ascii=False)}"
-            f"\nТекст статьи:\n{canonical(article)}"
-        ), 5000, reserve=reserve))
+    correction_prompt = None
+    replay_matches = getattr(spend, "matches_saved_visual_plan_correction", None)
+    if checkpoints and channel == "science" and replay_matches is not None:
+        # Older validation rejected an unknown diagram template. The current
+        # route can turn it into a photo. Replay the paid correction only if
+        # the historical request matches this exact article, plan and model.
+        historical = visual_plan_correction_prompt(name, article, audit, "image_plan_template_invalid")
+        if replay_matches(historical):
+            correction_prompt = historical
+    if correction_prompt is None:
+        try:
+            visual, scenes = plan_images(audit, article["sections"], **visual_options)
+            if findable:
+                require_findable_photos(scenes, photo_cache)
+        except UnsafeToTest as exc:
+            if not checkpoints or str(exc) not in {"image_plan_anchor_outside_section", "image_plan_count",
+                                                   "image_plan_duplicate_brief", "science_visual_mix_required",
+                                                   "image_plan_template_invalid", "licensed_photos_required",
+                                                   "image_plan_photo_unavailable", "cinema_scene_still_required"}:
+                raise
+            failed_rule = str(exc)
+            if failed_rule == "image_plan_photo_unavailable":
+                failed_rule += (f": слоты {getattr(exc, 'slots', [])} — по их query на Wikimedia Commons нет "
+                                "подходящих фотографий с проверенной лицензией. Замени subject, brief и query этих "
+                                "слотов на обычные, часто фотографируемые реальные объекты из того же раздела")
+            elif failed_rule == "cinema_scene_still_required":
+                failed_rule += (": нужен реальный кадр сцены из этого фильма. Замени логотипы, постеры, "
+                                "титры и текстовые карточки на предмет или действие, описанные в соответствующем тексте")
+            correction_prompt = visual_plan_correction_prompt(name, article, audit, failed_rule)
+    if correction_prompt is not None:
+        report["stage"] = channel + "/image-plan-correction"
+        replacement = object_response(spend.chat(channel, "image-plan-correction", "brain",
+                                                 correction_prompt, 5000, reserve=reserve))
         save(f"{channel}/qwen-visual-plan-correction.json", json_bytes(replacement))
         visual, scenes = plan_images(replacement, article["sections"], **{**visual_options, "legacy": False})
         if findable:
