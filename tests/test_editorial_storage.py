@@ -4,6 +4,7 @@ from hashlib import sha256
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
@@ -123,6 +124,7 @@ class StorageTests(unittest.TestCase):
 
 
     def test_production_docx_uses_validated_text_and_embeds_every_saved_image(self):
+        from base64 import b64decode
         from io import BytesIO
         from zipfile import ZipFile
         from docx import Document
@@ -162,6 +164,14 @@ class StorageTests(unittest.TestCase):
             with ZipFile(BytesIO(upload)) as archive:
                 self.assertIsNone(archive.testzip())
                 self.assertEqual(archive.read("Статья.docx"), data)
+                clipboard = archive.read("Вставить с иллюстрациями.html").decode()
+                visible = clipboard.split('<main id="article">', 1)[1].split("</main>", 1)[0]
+                images = re.findall(r'src="data:image/jpeg;base64,([A-Za-z0-9+/=]+)"', visible)
+                self.assertEqual([digest(b64decode(encoded)) for encoded in images],
+                                 [row["sha256"] for row in rows])
+                self.assertIn('href="https://dzen.ru/darklegends"', visible)
+                self.assertLess(visible.index("Оглавление"), visible.index("<img"))
+                self.assertIn("<h2>Synthetic heading 1</h2><p><img", visible)
                 paste = Document(BytesIO(archive.read("Текст для вставки.docx")))
                 self.assertEqual(len(paste.inline_shapes), 0)
                 self.assertEqual([p.text for p in paste.paragraphs if p.text],

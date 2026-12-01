@@ -40,6 +40,9 @@ class TestRSSPreview(unittest.TestCase):
         self.assertGreater(len(re.sub(r"\s","",re.sub("<[^>]+>","",whole))),3000)
         self.assertEqual(whole.count("<img"),8)
         self.assertNotIn('src="/',whole)
+        self.assertEqual(whole.count('src="https://kaokshi.github.io/assets/'), 8)
+        self.assertNotIn("data:image", whole)
+        self.assertNotIn(".license.json", whole)
         self.assertEqual(item.find("enclosure").attrib["type"],"image/jpeg")
         self.assertLess(len(xml.encode("utf-8")),10_000_000)
     def test_freeze_stays_active(self):
