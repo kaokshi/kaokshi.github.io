@@ -26,6 +26,7 @@ from .editorial_memory import digest
 from .editorial_no_repeat import normalize, topic_duplicate_reason, words
 from .editorial_http import Blocked, ProviderError, request
 from .editorial_length import active_policy
+from .editorial_plan_contract import LEGENDS_ASSIGNMENT_MAX
 from .editorial_review import (
     RULES, STRICT_RULES, rules as policy_rules, strict_rules as policy_strict_rules, canonical, fact_evidence, grammar, parse_article, source_context, sources,
     structural_checks,
@@ -1435,7 +1436,9 @@ def evaluate_channel(channel, spend, save, report, index, path, catalogue, prior
                                                                      "sha256": digest(replacement)}))
             plan = resolve_cinema_plan(object_response(replacement), replacements)
     title = field(plan, "title", 180)
-    assignment = field(plan, "assignment", 2200)
+    # A complete six-section legends brief can exceed 2200 characters. Keep
+    # the original prompt and immutable answer unchanged for paid replays.
+    assignment = field(plan, "assignment", LEGENDS_ASSIGNMENT_MAX if channel == "legends" else 2200)
     title_requirement = title_contract_instruction(title, strict_title_contract)
     if topic_duplicate_reason(channel, title, history_titles):
         raise UnsafeToTest("duplicate_topic")

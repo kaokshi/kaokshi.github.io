@@ -15,6 +15,7 @@ from .editorial_zen_control import control_guard
 from .editorial_zen_core import Core, CoreBlocked
 from .editorial_zen_dispatch import select_stage
 from .editorial_zen_recovery import release_blocked_stage
+from .editorial_plan_contract import LEGENDS_PLAN_REASON, release_paid_legends_plan
 
 REQUEST = "chat-resume/request.json"
 RECEIPTS = "chat-resume/receipts/"
@@ -23,6 +24,7 @@ CONTROL = "https://zen-editorial-control.kvasrapr.workers.dev/internal/zen-core/
 DISPATCH = "https://api.github.com/repos/kaokshi/kaokshi.github.io/actions/workflows/zen-core-intake-runner.yml/dispatches"
 RETRY_SCHEMA = "zen-core/chat-cinema-retry-v1"
 RETRY_REASON = "image_semantic_review_rejected"
+LEGENDS_RETRY_SCHEMA = "zen-core/chat-legends-plan-replay-v1"
 
 # Only fixed internal codes are suitable for a private receipt. No arbitrary
 # exception messages, provider responses, URLs, credentials or article text.
@@ -31,7 +33,7 @@ PREFLIGHT_REASONS = frozenset({
     "resume_budget_policy_unavailable", "resume_executor_unavailable",
     "resume_budget_blocked", "resume_job_not_confirmed", "resume_mode_changed",
     "resume_mode_not_autonomous", "resume_article_not_confirmed",
-    "resume_article_not_ready", "recovery_state_changed",
+    "resume_article_not_ready", "recovery_state_changed", "saved_legends_plan_not_verified",
     "recovery_reason_not_releasable", "financial_reconciliation_required",
     "control_observation_invalid", "control_blocked", "control_mode_changed",
     "control_execution_disabled", "control_unavailable",
@@ -61,7 +63,8 @@ def validate(raw):
                 "schema", "id", "command", "confirm", "issuedAt", "expiresAt",
                 "jobId", "articles", "ledgerRevision"}
                 or (row["schema"], row["command"]) not in (("zen-core/chat-resume-v1", "resume_pilot"),
-                                                             (RETRY_SCHEMA, "retry_cinema_images"))
+                                                             (RETRY_SCHEMA, "retry_cinema_images"),
+                                                             (LEGENDS_RETRY_SCHEMA, "replay_legends_plan"))
                 or row["confirm"] is not True
                 or not isinstance(row["id"], str) or not UUID.fullmatch(row["id"])
                 or not isinstance(row["jobId"], str) or not re.fullmatch(r"agent:[a-f0-9-]{36}", row["jobId"])
@@ -79,6 +82,8 @@ def validate(raw):
                 or len({a.split("/")[0] for a in articles}) != 1):
             raise ValueError
         if row["schema"] == RETRY_SCHEMA and any(not a.startswith("cinema/") for a in articles):
+            raise ValueError
+        if row["schema"] == LEGENDS_RETRY_SCHEMA and (len(articles) > 2 or any(not a.startswith("legends/") for a in articles)):
             raise ValueError
         return row
     except (ValueError, KeyError, TypeError):
@@ -120,7 +125,7 @@ def preflight(store, row, secret, *, bridge=bridge_read, guard_factory=control_g
         guard = guard_factory(CONTROL, secret)
         if guard(job["id"], job["mode"]) != job["modeRevision"]:
             raise CoreBlocked("resume_mode_changed")
-        retry = row["schema"] == RETRY_SCHEMA
+        retry = row["schema"] in (RETRY_SCHEMA, LEGENDS_RETRY_SCHEMA)
         if retry and job["mode"] != "autonomous":
             raise CoreBlocked("resume_mode_not_autonomous")
         releases = []
@@ -128,7 +133,10 @@ def preflight(store, row, secret, *, bridge=bridge_read, guard_factory=control_g
             article = row["jobId"] + "/" + name
             if article not in articles:
                 raise CoreBlocked("resume_article_not_confirmed")
-            if retry:
+            if row["schema"] == LEGENDS_RETRY_SCHEMA:
+                release_paid_legends_plan(store, core, article)
+                releases.append(f"{name}:plan:{LEGENDS_PLAN_REASON}")
+            elif retry:
                 # Simulate the exact owner release on this disposable ledger copy.
                 # The actual runner must verify the same blob and re-run all QA.
                 release_blocked_stage(core, article, "images", RETRY_REASON, confirm=True)

@@ -2,11 +2,13 @@ import json
 import unittest
 from contextlib import closing
 
-from src.editorial_zen_chat_resume import REQUEST, RECEIPTS, CLAIMS, RETRY_SCHEMA, validate, preflight, process
+from src.editorial_zen_chat_resume import REQUEST, RECEIPTS, CLAIMS, RETRY_SCHEMA, LEGENDS_RETRY_SCHEMA, validate, preflight, process
+from src.editorial_plan_contract import LEGENDS_ASSIGNMENT_MAX, LEGENDS_PLAN_REASON, verify_paid_legends_plan
 from src.editorial_zen_cloud import CloudCore
 from src.editorial_zen_chat_mailbox import encode
 from src.editorial_zen_cloud import STATE
-from src.editorial_zen_core import Core, CoreBlocked
+from src.editorial_zen_core import Core, CoreBlocked, settings_canonical
+from hashlib import sha256
 
 # Synthetic fixtures; no network, production ledger, credentials or provider calls.
 NOW = 1796067000000
@@ -55,6 +57,33 @@ def fixture_ledger(mode="autonomous", cinema_block=None):
                 with core.db:
                     core.db.execute("INSERT INTO images VALUES (?,?,?)", (article, 0, "{}"))
         return core.db.serialize()
+
+
+def paid_legends_fixture():
+    models = {"plan": "anthropic/claude-sonnet-5.5", "draft": "google/gemini-3.5-flash",
+              "edit": "anthropic/claude-sonnet-5.5", "visual_plan": "anthropic/claude-sonnet-5.5",
+              "images": "bytedance-seed/seedream-5-0-flash"}
+    reasoning = {k: "off" if k == "images" else "low" for k in models}
+    spec = {"models": {"revision": 6, "hash": sha256(settings_canonical(models, reasoning).encode()).hexdigest(),
+                       "value": models}, "reasoning": reasoning}
+    core = Core(":memory:")
+    with closing(core.db):
+        core.submit({"id": JOB, "mode": "autonomous", "editorialSettings": spec, "plan": {
+            "items": [{"channel": "legends", "count": 2}], "day": None, "instructions": "Synthetic fixture"}})
+        artifacts = {}
+        for n in (1, 2):
+            article = f"{JOB}/legends/{n}"
+            raw = json.dumps({"title": f"Synthetic fixture {n}", "assignment": "x"* (2300 if n == 1 else 2587),
+                              "source_topic": ""})
+            prefix = "articles/" + sha256(article.encode()).hexdigest() + "/"
+            artifacts[prefix + "requests/plan.json"] = encode({"fingerprint": "a"*64, "answer": {
+                "model": models["plan"], "choices": [{"finish_reason": "stop", "message": {"content": raw}}],
+                "usage": {"cost": "1.25"}}})
+            artifacts[prefix + "legends/qwen-plan.json"] = encode({"output": raw, "sha256": sha256(raw.encode()).hexdigest()})
+            core.reserve_call(article+"/plan", article, "plan", "new_article", 2)
+            core.settle(article+"/plan", "1.25")
+            core.stage_result(article, "plan", {"status": "blocked", "reason": LEGENDS_PLAN_REASON})
+        return core.db.serialize(), artifacts
 
 
 def bridge(secret, route):
@@ -127,6 +156,29 @@ class ChatResumeTest(unittest.TestCase):
         with self.assertRaisesRegex(CoreBlocked, "resume_ledger_changed"):
             CloudCore(store).access(lambda c: self.fail("stale revision must not execute"),
                                     change=True, expected_revision="b" * 40)
+
+    def test_scoped_paid_legends_replay(self):
+        row = request(schema=LEGENDS_RETRY_SCHEMA, command="replay_legends_plan",
+                      articles=["legends/1", "legends/2"])
+        self.assertEqual(validate(encode(row)), row)
+        ledger, artifacts = paid_legends_fixture()
+        store = Store(row, ledger)
+        store.data.update(artifacts)
+        guard = lambda *a: lambda *b: 0
+        payload = preflight(store, row, "", bridge=bridge, guard_factory=guard)
+        self.assertEqual(payload["inputs"]["resume_ledger_revision"], REV)
+        self.assertEqual(payload["inputs"]["release_stages"],
+                         "legends/1:plan:"+LEGENDS_PLAN_REASON+",legends/2:plan:"+LEGENDS_PLAN_REASON)
+        self.assertEqual(store.data[STATE], ledger)
+        for key in artifacts:
+            broken = Store(row, ledger)
+            broken.data.update(artifacts)
+            del broken.data[key]
+            with self.assertRaisesRegex(CoreBlocked, "saved_legends_plan_not_verified"):
+                preflight(broken, row, "", bridge=bridge, guard_factory=guard)
+        for bad in (["cinema/1"], ["legends/1", "legends/2", "legends/3"]):
+            with self.assertRaises(CoreBlocked):
+                validate(encode({**row, "articles": bad}))
 
     def test_dry_run_and_replay(self):
         store = Store(request())

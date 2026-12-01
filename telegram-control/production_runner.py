@@ -21,6 +21,7 @@ from src.editorial_zen_core import CoreBlocked, amount
 from src.editorial_zen_dispatch import dispatch_one
 from src.editorial_zen_executor import execute
 from src.editorial_zen_recovery import AUTO_RETRY, release_blocked_stage
+from src.editorial_plan_contract import LEGENDS_PLAN_REASON, release_paid_legends_plan
 from src.editorial_routerai import UnsafeToTest
 from src.editorial_http import Blocked
 
@@ -194,21 +195,24 @@ def owner_releases(core, raw, job_scope, channel=None, article_scope=None):
 
 
 def chat_cinema_releases(core, raw, revision, job_scope, channel, article_scope, *, guard, account):
-    """Atomically reopen only the explicitly requested cinema image checks.
+    """Atomically reopen explicit cinema image checks or settled legends plans.
 
     A changed ledger, mode, account hold or different reason aborts the whole
     request. No paid calls, finance changes or passed QA are created here.
     """
-    if (not re.fullmatch(r"[a-f0-9]{40}", revision) or channel != "cinema"
-            or not job_scope or not article_scope or not 1 <= len(article_scope) <= 3):
+    if (not re.fullmatch(r"[a-f0-9]{40}", revision) or channel not in ("cinema", "legends")
+            or not job_scope or not article_scope or not 1 <= len(article_scope) <= (2 if channel == "legends" else 3)):
         raise CoreBlocked("invalid_chat_cinema_release")
-    expected = {a.split("/", 1)[1] + ":images:image_semantic_review_rejected" for a in article_scope}
+    if channel == "legends":
+        expected = {a.split("/", 1)[1] + ":plan:" + LEGENDS_PLAN_REASON for a in article_scope}
+    else:
+        expected = {a.split("/", 1)[1] + ":images:image_semantic_review_rejected" for a in article_scope}
     if not raw or len(raw.split(",")) != len(expected) or set(raw.split(",")) != expected:
         raise CoreBlocked("invalid_chat_cinema_release")
     state = account("status")
     if (state.get("executionEnabled") is not True or state.get("production")
             or state.get("claudyEditorial") or state.get("chat")
-            or (state.get("productionLanes") or {}).get("cinema")):
+            or (state.get("productionLanes") or {}).get(channel)):
         raise CoreBlocked("resume_control_or_hold")
 
     def release(c):
@@ -223,9 +227,10 @@ def chat_cinema_releases(core, raw, revision, job_scope, channel, article_scope,
             raise CoreBlocked("resume_mode_changed")
         done = []
         for article in sorted(article_scope):
-            if not article.startswith(job_scope + "/cinema/"):
+            if not article.startswith(job_scope + "/" + channel + "/"):
                 raise CoreBlocked("invalid_chat_cinema_release")
-            result = release_blocked_stage(c, article, "images", "image_semantic_review_rejected", confirm=True)
+            result = (release_paid_legends_plan(core.store, c, article) if channel == "legends" else
+                      release_blocked_stage(c, article, "images", "image_semantic_review_rejected", confirm=True))
             done.append({"article": article.split("/", 1)[1], "stage": result["stage"],
                          "releasedReason": result["releasedReason"]})
         return done
