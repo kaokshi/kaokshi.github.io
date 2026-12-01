@@ -1,10 +1,12 @@
 import json
+import hashlib
 import unittest
 from unittest.mock import patch
 from urllib.error import HTTPError
 
 from src.editorial_zen_chat_mailbox import REQUEST, RECEIPTS, encode, process, validate, read_data, jobs_projection, bridge_read
-from src.editorial_zen_core import CoreBlocked
+from src.editorial_zen_core import CoreBlocked, settings_canonical
+from src.editorial_zen_chat_mailbox import model_readiness
 
 # Synthetic fixtures only, no production data, provider calls or network.
 NOW = 1796050000000
@@ -87,6 +89,42 @@ class MailboxTest(unittest.TestCase):
                 receipt = json.loads(s.data[s.writes[0]])
                 self.assertEqual(receipt["reason"], expected)
                 self.assertNotIn("PRIVATE_FIXTURE_SECRET", json.dumps(receipt))
+
+    def test_model_readiness_only_reads_catalogue_and_preserves_old_snapshot(self):
+        target = {"plan": "anthropic/claude-sonnet-5.5", "draft": "google/gemini-3.5-flash",
+                  "edit": "deepseek/deepseek-v4-pro-0813", "visual_plan": "anthropic/claude-sonnet-5.5",
+                  "images": "bytedance-seed/seedream-5-0-flash"}
+        reasoning = {r: "off" for r in target}
+        def settings(models, revision):
+            return {"models": {"revision": revision, "value": models,
+                               "hash": hashlib.sha256(settings_canonical(models, reasoning).encode()).hexdigest()},
+                    "reasoning": reasoning}
+        old = settings({**target, "plan": "qwen/qwen3.6-plus"}, 0)
+        new = settings(target, 1)
+        s = Store()
+        s.data["editorial-model-settings.json"] = encode(old)
+        def bridge(secret, route):
+            self.assertEqual(route, "model-settings")
+            return {"schema": "zen-core/settings-v1", "settings": new, "executionEnabled": False,
+                    "publicationAuthorized": False, "rssEnabled": False}
+        def provider(path, token, **kwargs):
+            self.assertEqual(path, "/models")
+            self.assertEqual(token, "fixture")
+            return {"data": [{"id": m, "pricing": {"prompt": "0.01", "completion": "0.02", "image_output": "0.1"},
+                              "pricing_units": {"prompt": "token", "completion": "token", "image_output": "image"}}
+                             for m in set(target.values())]}
+        with patch.dict("os.environ", {"ROUTERAI_API_KEY": "fixture"}):
+            result = model_readiness(s, "", target, bridge=bridge, provider=provider)
+            self.assertTrue(result["catalogueVerified"])
+            self.assertFalse(result["policyMatches"])
+            self.assertEqual(result["executorSnapshot"], old)
+            self.assertEqual(s.writes, [])
+            self.assertNotIn("fixture", json.dumps(result["catalogue"]))
+            s.data["editorial-model-settings.json"] = encode(new)
+            self.assertTrue(model_readiness(s, "", target, bridge=bridge, provider=provider)["policyMatches"])
+            missing = model_readiness(s, "", target, bridge=bridge, provider=lambda *a, **k: {"data": []})
+            self.assertFalse(missing["catalogueVerified"])
+            self.assertEqual(s.writes, [])
 
     def test_missing_ledger_never_reported_as_empty(self):
         with self.assertRaises(CoreBlocked):
