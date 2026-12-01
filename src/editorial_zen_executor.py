@@ -50,6 +50,8 @@ def classify(step, role):
         return "visual_plan", "required_check", None
     if step == "article_visual_review" and role == "brain":
         return "qa", "required_check", None
+    if step == "science-plan-photo-recovery" and role == "brain":
+        return "visual_plan", "required_check", None
     if (step, role) in {("science-title-recovery", "edit"), ("science-title-recovery-qa", "brain")}:
         return "qa", "required_check", None
     if role == "brain" and (step in {"science-image-repair", "science-cover-repair",
@@ -768,6 +770,9 @@ def execute(core, article, token, *, target=None, transport=call, balance=credit
                                   stage.split("/", 1)[-1]) else None,
                               "attempt": call.get("attempt"),
                               "recommended_action": "inspect_stage_evidence_before_retry"}
+            slots = getattr(exc, "slots", None)
+            if isinstance(slots, list) and all(type(slot) is int and 0 <= slot <= 7 for slot in slots):
+                diagnostic["slots"] = slots
             encoded = json_bytes(diagnostic)
 
             def record(c):

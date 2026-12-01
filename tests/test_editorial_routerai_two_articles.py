@@ -158,6 +158,15 @@ class TwoArticleTest(unittest.TestCase):
         self.assertEqual(cover, first)
         self.assertEqual(spend.chat.call_args.args[1], "science-cover-repair")
         self.assertIn("Synthetic target object", spend.chat.call_args.args[3])
+        with length_policy("v2"):
+            photo = two.science_image_repair(spend, checkpoint, article, "Example style",
+                                             [{**scenes[0], "kind": "photo", "query": "unfindable subject"},
+                                              scenes[1]], {
+                0: {"stage": "science/science-plan-photo-recovery", "reason": "image_plan_photo_unavailable"},
+            }, Decimal(0), plan_recovery=True)
+        self.assertEqual(photo, first)
+        self.assertEqual(spend.chat.call_args.args[1], "science-plan-photo-recovery")
+        self.assertIn("inputs/science-plan-photo-recovery.json", saved)
 
     def test_science_repair_missing_preserved_slot_blocks_before_paid_calls(self):
         from pathlib import Path
