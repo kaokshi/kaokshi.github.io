@@ -120,6 +120,17 @@ class ExecutorTest(unittest.TestCase):
         with self.assertRaisesRegex(CoreBlocked, "unknown_routerai_operation"):
             classify("image-05-repair-2-attempt-4-qas", "brain")
 
+    def test_gallery_recovery_is_a_bounded_metered_image_stage(self):
+        for operation in ("cinema-gallery-recovery", "image-05-repair-3-attempt-1-qas",
+                          "image-05-repair-3-attempt-1-scene-review",
+                          "image-05-repair-3-attempt-1-qas-length-retry"):
+            self.assertEqual(classify(operation, "brain"), ("images", "required_check", None))
+        for operation in ("image-05-repair-3-attempt-2-qas", "image-05-repair-4-attempt-1-qas"):
+            with self.assertRaisesRegex(CoreBlocked, "unknown_routerai_operation"):
+                classify(operation, "brain")
+        with self.assertRaisesRegex(CoreBlocked, "unknown_routerai_operation"):
+            classify("cinema-gallery-recovery", "image")
+
     def transport(self, path, _, payload=None, **kwargs):
         if path == "/models":
             return {"data": [{"id": model, "pricing_units": {"image_output": "image"},

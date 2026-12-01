@@ -72,6 +72,73 @@ class TwoArticleTest(unittest.TestCase):
         self.assertEqual(spend.chat.call_args.args[1], "cinema-image-repair-final")
         self.assertIn("непроверенным", spend.chat.call_args.args[3])
 
+    def test_gallery_requires_unique_registered_still_and_literal_anchor(self):
+        context = [{"slot": 1, "text": "Synthetic scene alpha."},
+                   {"slot": 2, "text": "Synthetic scene beta."}]
+        candidates = ["a" * 64, "b" * 64]
+        registry = {sha: {"sha256": sha} for sha in candidates}
+        scenes = [{"kind": "photo"} for _ in range(3)]
+        first = {"slot": 1, "candidate": 0, "subject": "Synthetic figure alpha",
+                 "brief": "Visible synthetic detail alpha", "anchor": "scene alpha"}
+        second = {"slot": 2, "candidate": 1, "subject": "Synthetic figure beta",
+                  "brief": "Visible synthetic detail beta", "anchor": "scene beta"}
+        repairs, selected = two.validate_cinema_gallery_selection(
+            {"images": [first, second]}, context, candidates, scenes, registry)
+        self.assertEqual(set(repairs), {1, 2})
+        self.assertEqual(selected[1]["sha256"], candidates[0])
+        self.assertEqual(selected[2]["sha256"], candidates[1])
+        for bad in ({**second, "candidate": 0}, {**second, "candidate": None},
+                    {**second, "candidate": 2}, {**second, "anchor": "unrelated text"},
+                    {**second, "slot": 1}):
+            with self.subTest(bad=bad), self.assertRaises(two.UnsafeToTest):
+                two.validate_cinema_gallery_selection(
+                    {"images": [first, bad]}, context, candidates, scenes, registry)
+        with self.assertRaisesRegex(two.UnsafeToTest, "film_still_unavailable"):
+            two.validate_cinema_gallery_selection(
+                {"images": [first, second]}, context, candidates, scenes, {candidates[0]: registry[candidates[0]]})
+
+    def test_gallery_replays_frozen_pixels_and_scope_without_new_search(self):
+        film = {"qid": "Q1", "original_title": "Synthetic Film", "year": 2001}
+        article = {"intro": ["Synthetic intro."], "sections": [
+            {"heading": "Alpha", "paragraphs": ["Synthetic scene alpha."]},
+            {"heading": "Beta", "paragraphs": ["Synthetic scene beta."]}]}
+        scenes = [{"kind": "photo", "subject": "Synthetic figure"} for _ in range(3)]
+        images = [b"synthetic-image-alpha", b"synthetic-image-beta", b"accepted-cover"]
+        registry = [{"sha256": two.digest(image)} for image in images]
+        reply = {"images": [
+            {"slot": 1, "candidate": 0, "subject": "Synthetic figure alpha",
+             "brief": "Visible synthetic detail alpha", "anchor": "scene alpha"},
+            {"slot": 2, "candidate": 1, "subject": "Synthetic figure beta",
+             "brief": "Visible synthetic detail beta", "anchor": "scene beta"}]}
+        checkpoint, spend = Mock(), Mock()
+        saved = {}
+        checkpoint.read.side_effect = saved.get
+        checkpoint.save.side_effect = saved.__setitem__
+        spend.chat.return_value = two.json_bytes(reply).decode()
+        failures = {1: {}, 2: {}}
+        with patch.object(two, "registered_stills", return_value=registry), \
+                patch.object(two, "still_candidates", return_value=registry), \
+                patch.object(two, "ranked_film_stills", return_value=[
+                    (images[0], {}), (images[1], {})]) as rank, \
+                patch.object(two, "decode_candidate", return_value=(Mock(), None)), \
+                patch.object(two, "thumbnail", return_value="synthetic-preview"), \
+                patch.object(two, "contact_sheet", return_value="synthetic-sheet"):
+            first = two.cinema_gallery_recovery(
+                spend, checkpoint, article, "Synthetic title", film, {}, scenes, failures,
+                [{"original_sha256": registry[2]["sha256"]}], Decimal(0))
+            self.assertEqual(rank.call_count, 2)
+            self.assertTrue(all(registry[2] not in call.args[2] for call in rank.call_args_list))
+            first_request = spend.chat.call_args
+            second = two.cinema_gallery_recovery(
+                spend, checkpoint, article, "Synthetic title", film, {}, scenes, {2: {}},
+                [{"original_sha256": registry[0]["sha256"]},
+                 {"original_sha256": registry[2]["sha256"]}], Decimal(0))
+            self.assertEqual(rank.call_count, 2)
+            self.assertEqual(first, second)
+            self.assertEqual(spend.chat.call_args, first_request)
+            checkpoint.save.assert_called_once()
+            self.assertEqual(spend.chat.call_args.kwargs["pictures"], ("synthetic-sheet",))
+
     def test_existing_paid_contract_is_not_changed(self):
         for evidence in ("requests/plan.json", "requests/plan.generation.json",
                          "requests/edit.json", "requests/editorial_and_image_plan.json"):
