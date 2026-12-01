@@ -10,7 +10,7 @@ from urllib.error import HTTPError
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from document_delivery import deliver_documents
-from dzen_transfer_delivery import deliver_transfer_documents
+from dzen_transfer_delivery import deliver_single_articles
 from intake_client import build_receipt, drain, push_receipt
 from settings_client import owner_budget, synchronize, publish_catalogue
 from intake_runner import CHECKPOINT, CURSOR, validate_checkpoint
@@ -354,21 +354,18 @@ def main():
         raise CoreBlocked("invalid_production_pilot_passes")
     delivery_job = pilot or os.getenv("ZEN_CORE_TELEGRAM_DOCX_JOB", "")
     documents = {"sent": 0, "unconfirmed": 0}
-    transfers = {"sent": 0, "unconfirmed": 0}
 
     def deliver(snapshot):
         job = next((job for job in snapshot["jobs"] if job["id"] == delivery_job), None)
         if job:
             articles = [a for a in job["articles"] if (channel is None or a["id"].split("/")[1] == channel)
                         and (scope is None or a["id"] in scope)]
-            result = deliver_documents(core.store, articles, delivery_job,
-                                       os.getenv("TELEGRAM_BOT_TOKEN"), os.getenv("TELEGRAM_OWNER_ID"))
+            # DOCX and ZIP stay in the private storage; the owner receives
+            # one self-contained article instead of several separate files.
+            result = deliver_single_articles(core.store, articles, delivery_job,
+                                               os.getenv("TELEGRAM_BOT_TOKEN"), os.getenv("TELEGRAM_OWNER_ID"))
             documents["sent"] += result["sent"]
             documents["unconfirmed"] = result["unconfirmed"]
-            transfer = deliver_transfer_documents(core.store, articles, delivery_job,
-                                                  os.getenv("TELEGRAM_BOT_TOKEN"), os.getenv("TELEGRAM_OWNER_ID"))
-            transfers["sent"] += transfer["sent"]
-            transfers["unconfirmed"] = transfer["unconfirmed"]
 
     steps = dispatch_passes(core, endpoint, secret, os.environ["ROUTERAI_API_KEY"],
                             guard=configured_guard(), account=configured_account(), job_scope=pilot,
@@ -377,7 +374,7 @@ def main():
                             minutes=PILOT_MINUTES if pilot else 25, channel=channel, article_scope=scope) if production else {}
     if production and delivery_job:
         steps["telegramDocuments"] = documents
-        steps["telegramTransferPackages"] = transfers
+        steps["telegramDocumentFormat"] = "article-v4-html"
     print(json.dumps({"intakeDelivered": intake["delivered"], **steps,
                       "executionEnabled": production, "publicationAuthorized": False, "rssEnabled": False}))
 

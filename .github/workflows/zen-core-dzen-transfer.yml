@@ -1,9 +1,9 @@
-name: ZEN CORE private Dzen transfer packages
+name: ZEN CORE private single-file articles
 on:
   workflow_dispatch:
   push:
     branches: [main]
-    paths: ['.github/workflows/zen-core-dzen-transfer.yml']
+    paths: ['.github/workflows/zen-core-dzen-transfer.yml', 'telegram-control/dzen_transfer_delivery.py']
 permissions:
   contents: read
 concurrency:
