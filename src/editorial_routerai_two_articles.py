@@ -450,20 +450,22 @@ PHOTO_POOL = 6
 UNRELATED = "an unrelated image with no connection to the scene"
 
 
-def ranked_photo_pool(scene, cache):
+def ranked_photo_pool(scene, cache, *, pending=False):
     """Free pre-selection for policy v2: download a few rights-verified Commons candidates,
     drop the ones SigLIP finds unrelated to the scene and order the rest best first, so
     paid QA sees the most relevant photo first."""
-    key = ("pool", scene["query"], scene["subject"])
+    key = ("pending-pool" if pending else "pool", scene["query"], scene["subject"])
     if key in cache:
         return cache[key]
     seen, pool = set(), []
     try:
         for query in photo_queries(scene["query"]):
-            if query not in cache:
-                cache[query] = [row for row in commons_photos(query)
-                                if row["rights_status"] == "license_metadata_verified"]
-            for row in cache[query]:
+            query_key = ("pending", query) if pending else query
+            if query_key not in cache:
+                options = commons_photos(query, private_review=True) if pending else commons_photos(query)
+                state = "rights_review_pending" if pending else "license_metadata_verified"
+                cache[query_key] = [row for row in options if row["rights_status"] == state]
+            for row in cache[query_key]:
                 if len(seen) >= PHOTO_POOL:
                     break
                 if row["asset_url"] in seen:
@@ -489,24 +491,31 @@ def ranked_photo_pool(scene, cache):
     return cache[key]
 
 
-def require_findable_photos(scenes, cache):
-    """Policy v2: every photo slot needs at least one relevant, rights-verified candidate
-    before any paid image work; otherwise the visual plan goes back for one correction."""
+def available_photo_pool(scene, cache, private_review):
+    verified = ranked_photo_pool(scene, cache)
+    if verified or not private_review:
+        return verified
+    return ranked_photo_pool(scene, cache, pending=True)
+
+
+def require_findable_photos(scenes, cache, *, private_review=False):
+    """Look for a source-backed candidate before paying to evaluate the plan."""
     missing = [slot for slot, scene in enumerate(scenes)
-               if scene["kind"] == "photo" and "query" in scene and not ranked_photo_pool(scene, cache)]
+               if scene["kind"] == "photo" and "query" in scene
+               and not available_photo_pool(scene, cache, private_review)]
     if missing:
         error = UnsafeToTest("image_plan_photo_unavailable")
         error.slots = missing
         raise error
 
 
-def science_asset(scene, records, photo_offset, cache=None):
+def science_asset(scene, records, photo_offset, cache=None, *, private_review=False):
     """Only verified Commons rights or an explicit, source-backed diagram template."""
     if scene["kind"] == "diagram":
         return render_diagram(scene["template"], records)
     cache = {} if cache is None else cache
     if active_policy() != "v1":
-        pool = ranked_photo_pool(scene, cache)
+        pool = available_photo_pool(scene, cache, private_review)
         if photo_offset < len(pool):
             return pool[photo_offset]
         raise UnsafeToTest("verified_photo_unavailable")
@@ -759,6 +768,7 @@ def illustrate(spend, save, report, channel, article, title, visual, scenes, ind
                       "restore_and_verify_cover")
     still_cache = {}
     photo_cache = {} if photo_cache is None else photo_cache
+    private_review = getattr(checkpoints, "private_photo_review", False) is True
     accepted_images = {}
     if repairs is not None:
         for slot in range(len(scenes)):
@@ -861,7 +871,11 @@ def illustrate(spend, save, report, channel, article, title, visual, scenes, ind
                 else:
                     try:
                         if repairs is None:
-                            raw, metadata = science_asset(scene, records, attempt - 1, photo_cache)
+                            if private_review:
+                                raw, metadata = science_asset(scene, records, attempt - 1, photo_cache,
+                                                              private_review=True)
+                            else:
+                                raw, metadata = science_asset(scene, records, attempt - 1, photo_cache)
                         else:
                             rejected = set()
                             for previous in range(1, 6):
@@ -872,8 +886,9 @@ def illustrate(spend, save, report, channel, article, title, visual, scenes, ind
                                 prior = checkpoints.read(f"{channel}/attempts/image-{slot:02d}-repair-attempt-1.json")
                                 if prior is not None:
                                     rejected.add(json.loads(prior)["original_sha256"])
-                            fresh = next(((raw, metadata) for raw, metadata in ranked_photo_pool(scene, photo_cache)
-                                          if digest(raw) not in rejected), None)
+                            pool = available_photo_pool(scene, photo_cache, private_review)
+                            fresh = next(((raw, metadata) for raw, metadata in pool if digest(raw) not in rejected),
+                                         None)
                             if fresh is None:
                                 raise UnsafeToTest("verified_replacement_photo_unavailable")
                             raw, metadata = fresh
@@ -1507,6 +1522,7 @@ def evaluate_channel(channel, spend, save, report, index, path, catalogue, prior
     visual_options = {"science": channel == "science", "cinema": bool(film),
                       "legacy": legacy_visual, "licensed_photos": licensed_photos}
     photo_cache = {}
+    private_review = getattr(checkpoints, "private_photo_review", False) is True
     findable = bool(checkpoints and licensed_photos and active_policy() != "v1")
     correction_prompt = None
     historical_correction = False
@@ -1523,7 +1539,7 @@ def evaluate_channel(channel, spend, save, report, index, path, catalogue, prior
         try:
             visual, scenes = plan_images(audit, article["sections"], **visual_options)
             if findable:
-                require_findable_photos(scenes, photo_cache)
+                require_findable_photos(scenes, photo_cache, private_review=private_review)
         except UnsafeToTest as exc:
             if not checkpoints or str(exc) not in {"image_plan_anchor_outside_section", "image_plan_count",
                                                    "image_plan_duplicate_brief", "science_visual_mix_required",
@@ -1553,7 +1569,7 @@ def evaluate_channel(channel, spend, save, report, index, path, catalogue, prior
                 failures = {}
             else:
                 try:
-                    require_findable_photos(scenes, photo_cache)
+                    require_findable_photos(scenes, photo_cache, private_review=private_review)
                 except UnsafeToTest as exc:
                     if not historical_correction or str(exc) != "image_plan_photo_unavailable":
                         raise
@@ -1564,7 +1580,7 @@ def evaluate_channel(channel, spend, save, report, index, path, catalogue, prior
                 repairs = science_image_repair(spend, checkpoints, article, visual, scenes, failures,
                                                reserve, plan_recovery=True)
                 scenes = [repairs.get(slot, scene) for slot, scene in enumerate(scenes)]
-                require_findable_photos(scenes, photo_cache)
+                require_findable_photos(scenes, photo_cache, private_review=private_review)
     if checkpoints:
         checkpoints.approve_visual_plan(canonical(article))
     if checkpoints:
@@ -1673,7 +1689,9 @@ def evaluate_channel(channel, spend, save, report, index, path, catalogue, prior
     save(f"{channel}/article-meta.json", json_bytes({
         "title": title, "channel": channel, "text_sha256": digest(revised),
         "publication_authorized": False,
-        "image_rights": ("not_checked" if film else "verified" if checkpoints else "rights_review_pending"),
+        "image_rights": ("not_checked" if film else "rights_review_pending"
+                         if not checkpoints or any(row.get("rights_status") == "rights_review_pending"
+                                                   for row in rows) else "verified"),
     }))
     status.update(assembled=True, accepted_images=len(rows))
 

@@ -9,6 +9,18 @@ from src.editorial_length import length_policy
 
 
 class TwoArticleTest(unittest.TestCase):
+    def test_pending_photo_is_only_a_private_fallback_after_verified_search(self):
+        scene, cache = {"kind": "photo", "query": "synthetic photo"}, {}
+        pending = [(b"synthetic-photo", {"rights_status": "rights_review_pending"})]
+        with patch.object(two, "ranked_photo_pool", side_effect=[[], [], pending]) as lookup:
+            with self.assertRaisesRegex(two.UnsafeToTest, "image_plan_photo_unavailable"):
+                two.require_findable_photos([scene], cache)
+            two.require_findable_photos([scene], cache, private_review=True)
+            self.assertEqual(lookup.call_args.kwargs, {"pending": True})
+        with patch.object(two, "ranked_photo_pool", return_value=pending) as lookup:
+            two.require_findable_photos([scene], cache, private_review=True)
+            lookup.assert_called_once_with(scene, cache)
+
     def test_science_title_recovery_requires_independent_cover_and_body_verdict(self):
         article = {"intro": ["Synthetic scientific text."], "sections": []}
         audit = {"issues": ["Synthetic heading mismatch."], "claims": []}

@@ -173,6 +173,9 @@ class StorageTests(unittest.TestCase):
                 credits = json.loads(archive.read("Источники и права.json"))
                 self.assertEqual(len(credits), 7)
                 self.assertTrue(all(row["ai_generated"] for row in credits))
+                for slot, credit in enumerate(credits):
+                    self.assertEqual(json.loads(archive.read(f"images/{slot:02d}.license.json")), credit)
+                    self.assertEqual(credit["sha256"], rows[slot]["sha256"])
         doc = Document(BytesIO(data))
         self.assertEqual(len(doc.inline_shapes), 7)
         self.assertNotIn("ИИ-иллюстрация", [p.text for p in doc.paragraphs])

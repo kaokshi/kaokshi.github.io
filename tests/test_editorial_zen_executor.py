@@ -9,7 +9,7 @@ from urllib.error import HTTPError
 
 from src.editorial_zen_cloud import CloudCore, Conflict, GitHubStore, STATE, StorageUnavailable, blob_sha
 from src.editorial_zen_core import CoreBlocked
-from src.editorial_zen_executor import MODELS, classify, MeteredRouter, Pause, Session, seed_rights_verified, verify_seed_route
+from src.editorial_zen_executor import MODELS, classify, MeteredRouter, Pause, Session, private_photo_provenance, seed_rights_verified, verify_seed_route
 
 
 class Store:
@@ -46,6 +46,16 @@ class ExecutorTest(unittest.TestCase):
         self.cloud.access(lambda c: c.submit(self.intent), change=True)
         self.calls = []
         self.fail = False
+
+    def test_pending_photo_needs_original_provenance_for_private_package(self):
+        image = {"kind": "photo", "source": "Wikimedia Commons", "rights_status": "rights_review_pending",
+                 "ai_generated": False, "source_page": "https://commons.wikimedia.org/wiki/File:Fixture.jpg",
+                 "original_asset_url": "https://upload.wikimedia.org/fixture.jpg", "creator": "Synthetic author",
+                 "sha256": "a" * 64}
+        self.assertTrue(private_photo_provenance(image))
+        for field, value in (("original_asset_url", "https://example.com/fixture.jpg"),
+                             ("creator", ""), ("sha256", None), ("ai_generated", True)):
+            self.assertFalse(private_photo_provenance({**image, field: value}))
 
     def test_storage_retries_get_500_but_does_not_resend_put(self):
         store = GitHubStore("fixture")

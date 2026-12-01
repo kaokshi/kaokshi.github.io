@@ -8,6 +8,7 @@ import tempfile
 from time import monotonic
 from threading import Lock
 from types import SimpleNamespace
+from urllib.parse import urlsplit
 
 from .editorial_claudy import (CLAUDY_PATH, EDITORIAL_LANE, RATES as CLAUDY_RATES, ClaudyUnconfirmed,
                                configured_claudy, counter_eligible, counter_settlement, editorial_request,
@@ -29,6 +30,20 @@ from .editorial_zen_recovery import release_blocked_stage
 from .editorial_zen_control import configured_guard, configured_account
 
 SEED_ROUTE = "/models/" + MODELS["image"] + "/endpoints"
+
+
+def private_photo_provenance(row):
+    """A pending licence may enter a private package only with a pinned real source."""
+    try:
+        page = urlsplit(row.get("source_page") or "")
+        asset = urlsplit(row.get("original_asset_url") or row.get("asset_url") or "")
+    except ValueError:
+        return False
+    return (row.get("kind") == "photo" and row.get("source") == "Wikimedia Commons"
+            and row.get("rights_status") == "rights_review_pending" and row.get("ai_generated") is False
+            and page.scheme == asset.scheme == "https" and page.hostname == "commons.wikimedia.org"
+            and page.path.startswith("/wiki/File:") and asset.hostname == "upload.wikimedia.org"
+            and bool(row.get("creator")) and bool(re.fullmatch(r"[a-f0-9]{64}", str(row.get("sha256")))))
 
 
 class Pause(CoreBlocked):
@@ -388,6 +403,7 @@ class Session:
         self._assets = {}
         self.paid_call_cutoff = None
         self.seedream_private = False
+        self.private_photo_review = False
         # RouterAI account lane: None = the shared hold; a channel name = that
         # channel's own hold when channels run in parallel.
         self.account_lane = None
@@ -648,6 +664,16 @@ class Session:
         self.quality_report = report
         report["readability"] = readability({"channel": self.channel,
                                                "body_html": "<p>" + escape(canonical(report["article"])) + "</p>"})
+        pending_photos = [row for row in rows if row.get("kind") == "photo"
+                          and row.get("rights_status") == "rights_review_pending"]
+        private_review = self.private_photo_review and bool(pending_photos)
+        if private_review:
+            report["photo_rights_review"] = {
+                "status": "rights_review_pending",
+                "images": [{k: row.get(k) for k in ("file", "sha256", "source_page", "license", "license_url")}
+                           for row in pending_photos],
+                "publication_authorized": False,
+            }
         encoded = json_bytes(report)
         self.save("quality/" + digest(encoded) + ".json", encoded)
         # Owner decision 2026-11-29: the Model A >80 review flag stays in the report and
@@ -676,7 +702,16 @@ class Session:
             checks["generated_image_provenance"] = all(
                 row.get("source") == "RouterAI" and row.get("rights_status") == "rights_review_pending"
                 if row.get("model") == MODELS["image"] else
+                (row.get("rights_status") in {"license_metadata_verified", "original_programmatic_graphic"}
+                 or private_review and private_photo_provenance(row))
+                for row in rows)
+        if private_review:
+            checks.pop("rights", None)
+            checks["photo_provenance"] = all(private_photo_provenance(row) for row in pending_photos)
+            checks["other_image_rights"] = all(
                 row.get("rights_status") in {"license_metadata_verified", "original_programmatic_graphic"}
+                or row in pending_photos or (row.get("model") == MODELS["image"]
+                                             and (seed_verified or self.seedream_private))
                 for row in rows)
         statuses = {key: "passed" if ok else "blocked" for key, ok in checks.items()}
         if not all(checks.values()):
@@ -701,7 +736,10 @@ def execute(core, article, token, *, target=None, transport=call, balance=credit
         if lane != session.channel:
             raise CoreBlocked("account_lane_channel_mismatch")
         session.account_lane = lane
-    image_policy = json.loads(CONFIG.read_bytes()).get("image_sources", "licensed_photos")
+    image_config = json.loads(CONFIG.read_bytes())
+    image_policy = image_config.get("image_sources", "licensed_photos")
+    session.private_photo_review = (image_config.get("private_photo_rights_review") is True
+                                    and session.plan.get("lengthPolicy") in {"v2", "v3"})
     if image_policy not in {"licensed_photos", "seedream"}:
         raise CoreBlocked("invalid_image_sources")
     if image_policy == "seedream" and not seed_rights_verified(core.store):
@@ -710,7 +748,7 @@ def execute(core, article, token, *, target=None, transport=call, balance=credit
     # illustrations with Seedream for new orders (length policy v2). Like cinema stills,
     # unattested rights are recorded as not checked in the private package; publication
     # stays disabled. Older orders keep their original image path and checkpoints.
-    channels = json.loads(CONFIG.read_bytes()).get("seedream_channels", [])
+    channels = image_config.get("seedream_channels", [])
     if not isinstance(channels, list) or any(c not in ("legends", "science") for c in channels):
         raise CoreBlocked("invalid_seedream_channels")
     session.seedream_private = (image_policy != "seedream" and session.channel in channels
