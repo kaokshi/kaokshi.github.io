@@ -78,6 +78,18 @@ class TestCycle(unittest.TestCase):
                                        advance=lambda *_args, **_kwargs: self.fail("unselected article dispatched"))
         self.assertEqual(result, {"attempted": 0, "receipts": 0})
 
+    def test_pilot_scope_covers_a_nine_article_order(self):
+        """A confirmed order of nine articles must be dispatchable in full."""
+        job_id = "agent:00000000-0000-4000-8000-000000000009"
+        articles = [{"id": f"{job_id}/legends/{n}"} for n in range(1, 10)]
+        job = {"id": job_id, "articles": articles}
+        scope = runner.pilot_scope(job, ",".join(a["id"].split("/", 1)[1] for a in articles))
+        self.assertEqual(len(scope), 9)
+        # A tenth article is beyond the confirmed order ceiling.
+        with self.assertRaises(CoreBlocked):
+            runner.pilot_scope(job, ",".join(
+                [a["id"].split("/", 1)[1] for a in articles] + ["legends/10"]))
+
     def test_bounded_dispatch_reports_checkpointed_progress(self):
         dispatched, receipts = [], []
         def advance(cloud, article, token, **kwargs):

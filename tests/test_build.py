@@ -6,6 +6,12 @@ from xml.etree import ElementTree as ET
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/"src"))
 import build
 
+def body(chars):
+    """Synthetic article body of the requested length with its seven images."""
+    text = "<p>" + "а" * chars + "</p>"
+    return text + "".join(
+        f'<figure><img src="/assets/science/image-{n:02d}.jpg" alt=""></figure>' for n in range(7))
+
 class WebsiteTest(unittest.TestCase):
     def test_three_channels(self):
         self.assertEqual(set(build.CHANNELS),{"cinema","legends","science"})
@@ -43,12 +49,12 @@ class WebsiteTest(unittest.TestCase):
             article = {
                 "channel":"science", "slug":"check-example",
                 "title":"Тестовое название",
-                "body_html":"<p>" + "а" * 3100 + "</p>",
+                "body_html": body(3100),
                 "status":"approved",
                 "publication_authorized":True, "release_hold":False,
                 "editorial_reviewed":True, "rights_reviewed":True,
                 "publish_at":"2099-01-01T00:00:00+03:00",
-                "image_files":["asset"] * 7,
+                "image_files":[f"asset-{n}" for n in range(7)],
                 "ai_score":0, "ai_check_provider":"ZeroGPT",
                 "ai_reviewed":False, "ai_checks":[],
             }
@@ -71,16 +77,16 @@ class WebsiteTest(unittest.TestCase):
                 ]
                 (folder/"test.json").write_text(json.dumps(article,ensure_ascii=False),encoding="utf-8")
                 self.assertEqual(len(build.read_posts(now)), 1, "Approved item with confirmed reports may be eligible")
-                article["body_html"] = "<p>" + "а" * 6001 + "</p>"
+                article["body_html"] = body(6001)
                 (folder/"test.json").write_text(json.dumps(article,ensure_ascii=False),encoding="utf-8")
                 self.assertEqual(build.read_posts(now), [], "6001 without exception justification must block release")
                 article["length_exception_reason"] = "Подробность необходима для точного объяснения."
                 (folder/"test.json").write_text(json.dumps(article,ensure_ascii=False),encoding="utf-8")
                 self.assertEqual(len(build.read_posts(now)), 1, "6001 with reason is allowed")
-                article["body_html"] = "<p>" + "а" * 7001 + "</p>"
+                article["body_html"] = body(7001)
                 (folder/"test.json").write_text(json.dumps(article,ensure_ascii=False),encoding="utf-8")
                 self.assertEqual(build.read_posts(now), [], "7001 must block even when justified")
-                article["body_html"] = "<p>" + "а" * 6000 + "</p>"
+                article["body_html"] = body(6000)
                 (folder/"test.json").write_text(json.dumps(article,ensure_ascii=False),encoding="utf-8")
                 self.assertEqual(len(build.read_posts(now)), 1, "Exactly 6000 characters is allowed")
                 article["ai_checks"][0]["provider"] = "rubert_v4"
@@ -93,5 +99,43 @@ class WebsiteTest(unittest.TestCase):
 
     def test_draft_not_published(self):
         self.assertTrue(all(p["status"] == "approved" for p in build.read_posts(datetime(2026,11,19,tzinfo=timezone.utc))))
+
+    def test_feed_item_must_carry_every_image(self):
+        """A feed item without its illustrations is incomplete material."""
+        import json
+        import tempfile
+        import unittest.mock as mock
+        from pathlib import Path
+        now = datetime(2100,1,1,tzinfo=timezone.utc)
+        with tempfile.TemporaryDirectory() as directory:
+            folder = Path(directory)
+            article = {
+                "channel":"science", "slug":"check-images",
+                "title":"Тестовое название",
+                "body_html": body(3100),
+                "status":"approved",
+                "publication_authorized":True, "release_hold":False,
+                "editorial_reviewed":True, "rights_reviewed":True,
+                "publish_at":"2099-01-01T00:00:00+03:00",
+                "image_files":[f"asset-{n}" for n in range(7)],
+                "ai_score":0, "ai_reviewed":True,
+                "ai_checks":[
+                    {"provider": p, "status": "completed", "report_ref": "https://github.com/example"}
+                    for p in ("modernbert","lightgbm","transformer","ai_accent_detector")],
+            }
+            (folder/"test.json").write_text(json.dumps(article,ensure_ascii=False),encoding="utf-8")
+            with mock.patch.object(build,"ARTICLES",folder), mock.patch.object(build,"BASE",folder), \
+                 mock.patch.object(build,"config",return_value=({"publication_enabled":True},"https://kaokshi.github.io")), \
+                 mock.patch.object(Path,"is_file",return_value=True):
+                self.assertEqual(len(build.read_posts(now)), 1)
+                # Text without the illustrations is not publishable material.
+                article["body_html"] = "<p>" + "а" * 3100 + "</p>"
+                (folder/"test.json").write_text(json.dumps(article,ensure_ascii=False),encoding="utf-8")
+                self.assertEqual(build.read_posts(now), [])
+                # A repeated image does not count as the full set either.
+                article["body_html"] = "<p>" + "а" * 3100 + "</p>" + "".join(
+                    '<figure><img src="/assets/science/image-00.jpg" alt=""></figure>' for _ in range(7))
+                (folder/"test.json").write_text(json.dumps(article,ensure_ascii=False),encoding="utf-8")
+                self.assertEqual(build.read_posts(now), [])
 if __name__=="__main__":
     unittest.main()

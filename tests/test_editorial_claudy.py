@@ -36,6 +36,22 @@ class ClaudyExecutorTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             preview_editorial_routes({**models,"images":self.model})
 
+    def test_pinned_future_order_models_route(self):
+        """The owner-approved model set must route; a pinned model that the
+        transport cannot reach is a configuration defect, not a runtime surprise."""
+        import json
+        from pathlib import Path
+        from src.editorial_claudy import preview_editorial_routes
+        config = json.loads((Path(__file__).resolve().parents[1] / "config" / "zen_core.json")
+                            .read_text(encoding="utf-8"))
+        models = config["future_order_models"]
+        routes = preview_editorial_routes(models)
+        self.assertEqual(routes["draft"]["model"], models["draft"])
+        self.assertEqual(routes["images"]["target_provider"], "routerai")
+        for role, route in routes.items():
+            self.assertFalse(route["dispatch_authorized"])
+            self.assertIn(route["target_provider"], ("claudy", "routerai"), role)
+
     def test_pinned_settings_preview(self):
         import hashlib
         import json

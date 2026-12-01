@@ -608,6 +608,20 @@ class Session:
             except (OSError, ValueError) as exc:
                 raise CoreBlocked("dzen_upload_packaging_failed") from exc
             self.save("delivery/dzen-upload.zip", upload)
+        # The RSS feed must carry the whole article, images included, so the
+        # same verified package also yields the feed body and its asset list.
+        if self.read("delivery/rss-article.json") is None:
+            from .editorial_rss_body import rss_article
+            try:
+                feed = rss_article(existing, len(rows), self.channel, rows)
+            except (OSError, ValueError) as exc:
+                raise CoreBlocked("rss_body_packaging_failed") from exc
+            self.save("delivery/rss-article.json", json_bytes({
+                "article": self.article, "body_html": feed["body_html"],
+                "image_paths": feed["image_paths"], "image_files": feed["image_files"],
+                "source_docx_sha256": digest(existing), "images": len(rows),
+                "publication_authorized": False,
+            }))
         self.save("delivery/manifest.json", json_bytes({
             "article": self.article, "sha256": digest(existing), "images": len(rows),
             "text_sha256": checks["text_sha256"], "chars_without_spaces": checks["chars_without_spaces"],

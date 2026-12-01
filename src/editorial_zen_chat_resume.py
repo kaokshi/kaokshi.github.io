@@ -71,8 +71,10 @@ def validate(raw):
                 or not 1 <= row["expiresAt"] - row["issuedAt"] <= 1800000):
             raise ValueError
         articles = row["articles"]
-        if (not isinstance(articles, list) or not 1 <= len(articles) <= 3
-                or any(not isinstance(a, str) or not re.fullmatch(r"(cinema|science|legends)/[1-3]", a) for a in articles)
+        # A confirmed order holds up to nine articles; the resume request must
+        # be able to name every one of them.
+        if (not isinstance(articles, list) or not 1 <= len(articles) <= 9
+                or any(not isinstance(a, str) or not re.fullmatch(r"(cinema|science|legends)/[1-9]", a) for a in articles)
                 or len(set(articles)) != len(articles)
                 or len({a.split("/")[0] for a in articles}) != 1):
             raise ValueError

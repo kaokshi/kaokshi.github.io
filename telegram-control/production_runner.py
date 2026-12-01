@@ -156,8 +156,10 @@ def pilot_scope(job, raw):
     if not job:
         raise CoreBlocked("article_scope_requires_pilot_job")
     names = raw.split(",")
+    # A confirmed order holds up to nine articles, so the scope must accept
+    # every one of them; a narrower limit would strand confirmed work.
     if len(names) > 9 or len(set(names)) != len(names) or any(
-            not re.fullmatch(r"(cinema|legends|science)/[1-3]", item) for item in names):
+            not re.fullmatch(r"(cinema|legends|science)/[1-9]", item) for item in names):
         raise CoreBlocked("invalid_pilot_article_scope")
     ids = {f"{job['id']}/{name}" for name in names}
     if not ids <= {article["id"] for article in job["articles"]}:
@@ -315,7 +317,8 @@ def main():
         # The confirmed order can hold the three-channel pilot or the nine-article follow-up.
         counts = {row["channel"]: row["count"] for row in job["items"]} if job else {}
         if (job is None or not counts or set(counts) - {"cinema", "legends", "science"}
-                or any(type(n) is not int or not 1 <= n <= 3 for n in counts.values())):
+                or any(type(n) is not int or not 1 <= n <= 9 for n in counts.values())
+                or sum(counts.values()) > 9):
             raise CoreBlocked("confirmed_pilot_order_required")
     scope = pilot_scope(job, os.getenv("ZEN_CORE_PILOT_ARTICLES", ""))
     if scope is not None:
