@@ -9,6 +9,23 @@ from src.editorial_length import length_policy
 
 
 class TwoArticleTest(unittest.TestCase):
+    def test_science_title_recovery_requires_independent_cover_and_body_verdict(self):
+        article = {"intro": ["Synthetic scientific text."], "sections": []}
+        audit = {"issues": ["Synthetic heading mismatch."], "claims": []}
+        spend = Mock()
+        proposed = '{"title":"Synthetic replacement heading"}'
+        verdict = '{"issues":[],"cover_compatible":true,"evidence":"Synthetic paragraph and pixel evidence"}'
+        spend.chat.side_effect = [proposed, verdict, proposed, '{"issues":[],"cover_compatible":false}']
+        title, revised, evidence = two.recover_science_title(
+            spend, article, "Synthetic initial heading", audit, audit["issues"], [], "fixture-image", Decimal(0))
+        self.assertEqual(title, "Synthetic replacement heading")
+        self.assertEqual(revised, {"issues": [], "claims": []})
+        self.assertEqual(evidence["text_sha256"], two.digest(two.canonical(article)))
+        self.assertEqual(spend.chat.call_args.kwargs["pictures"], ("fixture-image",))
+        with self.assertRaisesRegex(two.UnsafeToTest, "science_title_recovery_rejected"):
+            two.recover_science_title(
+                spend, article, "Synthetic initial heading", audit, audit["issues"], [], "fixture-image", Decimal(0))
+
     def test_title_contract_is_pinned_before_first_paid_plan(self):
         saved = {}
         checkpoint = Mock()

@@ -270,7 +270,7 @@ class Spend:
         base_level = self.reasoning.get(role, "off")
         short_check = role in {"brain", "visual_plan"} and (
             stage.endswith(("-qas", "-scene-review", "-retry-check", "-revised-brief", "-revised-brief-check"))
-            or stage == "article_visual_review"
+            or stage in {"article_visual_review", "science-title-recovery-qa"}
             or re.fullmatch(r"image-\d{2}-attempt-[1-5]-correction", stage))
         level = self.chat_reasoning(stage, base_level, short_check)
         model = getattr(self, "models", MODELS).get(role)
@@ -1169,6 +1169,33 @@ def title_contract_instruction(title, enabled):
             "Не добавляй недоказанных фактов. Заголовок в тело статьи не вставляй.\n")
 
 
+def recover_science_title(spend, article, title, audit, findings, history_titles, cover, reserve):
+    """Recheck a title-only correction after the original body and images passed."""
+    body = canonical(article)
+    proposed = object_response(spend.chat("science", "science-title-recovery", "edit", (
+        "Исправь только заголовок проверенной научно-популярной статьи. "
+        "Он должен отражать центральную тему текста и не обещать разбор того, чего нет в статье. "
+        "Новых утверждений и изменений в тексте не требуется. Только JSON с ключом title. "
+        f"Текущий заголовок: {title}. Замечание аудитора: {findings[0]}. Текст:\n{body}"
+    ), 1000, reserve=reserve))
+    revised_title = field(proposed, "title", 180)
+    if revised_title.casefold() == title.casefold() or topic_duplicate_reason("science", revised_title, history_titles):
+        raise UnsafeToTest("science_title_recovery_invalid")
+    verdict = object_response(spend.chat("science", "science-title-recovery-qa", "brain", (
+        "Независимо проверь, что предложенный заголовок точно отражает основную тему текста, "
+        "каждое обещание заголовка раскрыто, а одобренная ранее обложка подходит к этому заголовку. "
+        "Укажи конкретный абзац текста и наблюдаемый предмет на обложке. "
+        'Ответ JSON {"issues":[],"cover_compatible":true,"evidence":"основание"}. '
+        f"Проверяемый заголовок: {revised_title}. Текст:\n{body}"
+    ), 900, pictures=(cover,), reserve=reserve))
+    if (verdict.get("issues") != [] or verdict.get("cover_compatible") is not True
+            or not isinstance(verdict.get("evidence"), str) or not verdict["evidence"].strip()):
+        raise UnsafeToTest("science_title_recovery_rejected")
+    evidence = {"old_title": title, "title": revised_title, "text_sha256": digest(body),
+                "original_findings": findings, "review": verdict}
+    return revised_title, {**audit, "issues": []}, evidence
+
+
 def visual_plan_correction_prompt(name, article, audit, failed_rule):
     return (f"Канал «{name}». Исправь только визуальный план. Статью не переписывай. "
             "Верни JSON с полями style и images. Для обложки скопируй anchor дословно из "
@@ -1577,6 +1604,16 @@ def evaluate_channel(channel, spend, save, report, index, path, catalogue, prior
                              "recommended_action": "review_contact_sheet_findings"}
         return
     if checkpoints:
+        title_issues = audit.get("issues", [])
+        if (channel == "science" and active_policy() == "v2"
+                and (checkpoints.next_stage == "qa" or checkpoints.read("quality/title-recovery.json") is not None)
+                and len(title_issues) == 1 and not fact_issues
+                and "заголов" in title_issues[0].casefold()
+                and any(term in title_issues[0].casefold() for term in ("текст", "содержан"))):
+            report["stage"] = "science/science-title-recovery"
+            title, audit, title_evidence = recover_science_title(
+                spend, article, title, audit, title_issues, history_titles, previews[0], reserve)
+            checkpoints.save("quality/title-recovery.json", json_bytes(title_evidence))
         checkpoints.quality(revised, audit, records, history_text, rows)
     # The complete-set visual review determines the intended cover. Feed that
     # verdict to the shared layout while retaining the original CLIP scores.
