@@ -9,6 +9,50 @@ from src.editorial_length import length_policy
 
 
 class TwoArticleTest(unittest.TestCase):
+    def test_title_contract_is_pinned_before_first_paid_plan(self):
+        saved = {}
+        checkpoint = Mock()
+        checkpoint.read.side_effect = saved.get
+        checkpoint.save.side_effect = saved.__setitem__
+        with length_policy("v3"):
+            self.assertTrue(two.pinned_title_contract(checkpoint))
+            saved["requests/plan.json"] = b"synthetic paid checkpoint"
+            self.assertTrue(two.pinned_title_contract(checkpoint))
+        checkpoint.save.assert_called_once()
+        self.assertIn("Fixture title", two.title_contract_instruction("Fixture title", True))
+        self.assertEqual(two.title_contract_instruction("Fixture title", False), "")
+
+    def test_existing_paid_contract_is_not_changed(self):
+        for evidence in ("requests/plan.json", "requests/plan.generation.json",
+                         "requests/edit.json", "requests/editorial_and_image_plan.json"):
+            with self.subTest(evidence=evidence), length_policy("v2"):
+                checkpoint = Mock()
+                checkpoint.read.side_effect = {evidence: b"synthetic paid evidence"}.get
+                self.assertFalse(two.pinned_title_contract(checkpoint))
+                checkpoint.save.assert_not_called()
+        with length_policy("v1"):
+            checkpoint = Mock()
+            self.assertFalse(two.pinned_title_contract(checkpoint))
+            checkpoint.read.assert_not_called()
+            checkpoint.save.assert_not_called()
+
+    def test_invalid_title_contract_fails_closed(self):
+        checkpoint = Mock()
+        checkpoint.read.return_value = b"invalid"
+        with length_policy("v3"):
+            with self.assertRaisesRegex(two.UnsafeToTest, "title_audit_contract_invalid"):
+                two.pinned_title_contract(checkpoint)
+        checkpoint.save.assert_not_called()
+
+    def test_new_unresolved_editorial_issues_never_deferred(self):
+        with length_policy("v3"):
+            self.assertFalse(two.may_defer_editorial_issues(True, [], ["title mismatch"], 5))
+            self.assertFalse(two.may_defer_editorial_issues(True, [], ["title mismatch"], 4))
+            self.assertTrue(two.may_defer_editorial_issues(False, [], ["title mismatch"], 5))
+            self.assertFalse(two.may_defer_editorial_issues(False, ["unsupported fact"], ["title mismatch"], 5))
+        with length_policy("v1"):
+            self.assertFalse(two.may_defer_editorial_issues(False, [], ["title mismatch"], 5))
+
     def test_selected_models_and_caps(self):
         self.assertEqual(two.MODELS, {
             "brain": "qwen/qwen3.6-plus",
@@ -76,6 +120,21 @@ class TwoArticleTest(unittest.TestCase):
         self.assertEqual(cover, first)
         self.assertEqual(spend.chat.call_args.args[1], "science-cover-repair")
         self.assertIn("Synthetic target object", spend.chat.call_args.args[3])
+
+    def test_science_repair_missing_preserved_slot_blocks_before_paid_calls(self):
+        from pathlib import Path
+        spend, save, checkpoint = Mock(), Mock(), Mock()
+        checkpoint.image.return_value = None
+        report = {}
+        scenes = [{"kind": "photo"}, {"kind": "photo"}]
+        with self.assertRaisesRegex(two.UnsafeToTest, "image_repair_accepted_checkpoint_missing"):
+            two.illustrate(spend, save, report, "science", {}, "Fixture", "", scenes,
+                           Mock(), Path("."), 0, [], checkpoints=checkpoint,
+                           repairs={0: scenes[0]})
+        self.assertEqual(report["image_attempt_failures"][1]["reason"],
+                         "image_repair_accepted_checkpoint_missing")
+        self.assertEqual(spend.mock_calls, [])
+        save.assert_not_called()
 
     def test_finish_filter_and_second_truncation_stop_with_distinct_reasons(self):
         for reason, expected, attempts in (("length", "routerai_length_retry_exhausted", 2),

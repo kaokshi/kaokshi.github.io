@@ -17,6 +17,11 @@ on:
         description: 'Optional subset of the approved order, e.g. cinema/1,legends/2,science/1.'
         type: string
         default: ''
+      pilot_channel:
+        description: Restrict the pilot to one channel; all retains the existing behavior.
+        type: choice
+        options: [all, cinema, legends, science]
+        default: all
       pilot_passes:
         description: 'Passes for this pilot: auto (run the whole order, up to 40 passes and 150 min of paid calls) or 1 to 40.'
         type: string
@@ -42,7 +47,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        channel: ${{ fromJSON(inputs.pilot_job != '' && '["cinema","legends","science"]' || '[""]') }}
+        channel: ${{ fromJSON(inputs.pilot_job != '' && (inputs.pilot_channel == 'science' && '["science"]' || inputs.pilot_channel == 'cinema' && '["cinema"]' || inputs.pilot_channel == 'legends' && '["legends"]' || '["cinema","legends","science"]') || '[""]') }}
     concurrency:
       group: zen-core-intake-runner-${{ matrix.channel || 'all' }}
       cancel-in-progress: false
@@ -53,6 +58,22 @@ jobs:
       - name: Reject conflicting settings and pilot inputs
         if: inputs.settings_only && (inputs.pilot_job != '' || inputs.pilot_articles != '' || (inputs.pilot_passes != '1' && inputs.pilot_passes != 'auto'))
         run: exit 1
+      - name: Validate single-channel scope before production setup
+        env:
+          CHANNEL: ${{ inputs.pilot_channel }}
+          ARTICLES: ${{ inputs.pilot_articles }}
+          PILOT: ${{ inputs.pilot_job }}
+        run: |
+          python - <<'PY'
+          import os, re
+          channel = os.environ.get('CHANNEL', '')
+          if channel not in ('', 'all', 'science', 'cinema', 'legends'):
+              raise SystemExit('invalid pilot channel')
+          if channel not in ('', 'all'):
+              articles = os.environ.get('ARTICLES', '').split(',')
+              if not os.environ.get('PILOT') or not 1 <= len(articles) <= 3 or len(set(articles)) != len(articles) or any(not re.fullmatch(channel + r'/[1-3]', a) for a in articles):
+                  raise SystemExit('invalid single-channel pilot scope')
+          PY
       - uses: actions/checkout@v4
         with:
           persist-credentials: false

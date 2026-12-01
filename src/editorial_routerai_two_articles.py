@@ -723,6 +723,17 @@ def illustrate(spend, save, report, channel, article, title, visual, scenes, ind
             accepted = checkpoints.image(slot, path / channel / "images")
             if accepted is not None:
                 accepted_images[slot] = accepted
+        # A partial repair must never silently regenerate an accepted slot.
+        # Validate all preserved checkpoints before making any paid request.
+        missing = [slot for slot in range(len(scenes))
+                   if slot not in accepted_images and slot not in repairs]
+        if missing:
+            report["stage"] = f"{channel}/image-repair-checkpoint"
+            for slot in missing:
+                image_failure(report, channel, "image-repair-checkpoint", slot, None,
+                              "image_repair_accepted_checkpoint_missing",
+                              "restore_verified_accepted_image_checkpoint")
+            raise UnsafeToTest("image_repair_accepted_checkpoint_missing")
     for slot, scene in enumerate(scenes):
         if slot == 0 and skip_cover:
             continue
@@ -1094,8 +1105,51 @@ def resolve_cinema_plan(plan, options):
     return plan
 
 
+def pinned_title_contract(checkpoints):
+    """Version new editorial instructions without invalidating paid checkpoint bodies."""
+    if checkpoints is None or active_policy() == "v1":
+        return False
+    name = "inputs/title-audit-contract.json"
+    expected = json_bytes({"schema": "zen-core/title-audit-contract-v1"})
+    prior = checkpoints.read(name)
+    if prior is not None:
+        if prior != expected:
+            raise UnsafeToTest("title_audit_contract_invalid")
+        return True
+    # Orders with existing paid plan evidence keep their exact previous prompts,
+    # including the editorial and correction requests derived from that plan.
+    if any(checkpoints.read(path) is not None for path in (
+            "requests/plan.json", "requests/plan.generation.json",
+            "requests/draft.json", "requests/draft.generation.json",
+            "requests/edit.json", "requests/edit.generation.json",
+            "requests/editorial_and_image_plan.json",
+            "requests/editorial_and_image_plan.generation.json")):
+        return False
+    checkpoints.save(name, expected)
+    return True
+
+
+def title_contract_instruction(title, enabled):
+    if not enabled:
+        return ""
+    return (f"\nЗафиксированный заголовок статьи: {title}. "
+            "Читатель должен получить обещанный заголовком ответ в самом тексте. "
+            "Сохрани тему, опирайся на предоставленные источники, "
+            "раскрой каждый существенный элемент обещания заголовка; "
+            "не подменяй его общей справкой или соседней темой. "
+            "Не добавляй недоказанных фактов. Заголовок в тело статьи не вставляй.\n")
+
+
+def may_defer_editorial_issues(strict_title_contract, fact_issues, issues, attempts):
+    # Preserve the old replay path for already-paid articles only. New articles
+    # must resolve every substantive blocking issue before spending on pictures.
+    return (not strict_title_contract and active_policy() != "v1"
+            and not fact_issues and bool(issues) and attempts >= 5)
+
+
 def evaluate_channel(channel, spend, save, report, index, path, catalogue, prior, resume, *, checkpoints=None):
     name = CHANNELS[channel]
+    strict_title_contract = pinned_title_contract(checkpoints)
     film = None
     film_registry = {}
     other_images = 7 if channel == "legends" and checkpoints is None else 0
@@ -1173,6 +1227,7 @@ def evaluate_channel(channel, spend, save, report, index, path, catalogue, prior
             plan = resolve_cinema_plan(object_response(replacement), replacements)
     title = field(plan, "title", 180)
     assignment = field(plan, "assignment", 2200)
+    title_requirement = title_contract_instruction(title, strict_title_contract)
     if topic_duplicate_reason(channel, title, history_titles):
         raise UnsafeToTest("duplicate_topic")
     records = []
@@ -1208,7 +1263,7 @@ def evaluate_channel(channel, spend, save, report, index, path, catalogue, prior
     report["stage"] = channel + "/draft"
     draft = resume["draft"] if resume else spend.chat(channel, "draft", "draft", (
         f"Напиши полную самостоятельную статью. {rules}\nТема: {title}\n"
-        f"Задание Qwen: {assignment}\n{facts}"
+        f"Задание Qwen: {assignment}\n{facts}" + title_requirement
     ), 3600, reserve=reserve)
     save(f"{channel}/claude-draft.md", draft.encode())
     _, draft_checks = check_text(draft, channel, history_text, strict=bool(checkpoints))
@@ -1220,6 +1275,7 @@ def evaluate_channel(channel, spend, save, report, index, path, catalogue, prior
     revised = resume["edited"] if resume and "edited" in resume else spend.chat(channel, "edit", "edit", (
         f"Независимо отредактируй черновик. Исправь логику, повторы, слабые места, "
         f"структуру и ошибки. Верни весь итоговый текст. {rules}\n{facts}\nЧерновик:\n{draft}"
+        + title_requirement
     ), 8000, reserve=reserve)
     save(f"{channel}/deepseek-edited.md", revised.encode())
     report["stage"] = channel + "/text_qa"
@@ -1235,7 +1291,7 @@ def evaluate_channel(channel, spend, save, report, index, path, catalogue, prior
             issues_to_fix = checks["issues"]
             candidate = spend.chat(channel, f"edit-correction-{attempt}", "edit", (
                 f"Исправь перечисленные проблемы. Верни статью целиком. {rules}\n{facts}\n"
-                f"Проблемы: {issues_to_fix}\nСтатья:\n{revised}"
+                f"Проблемы: {issues_to_fix}\nСтатья:\n{revised}" + title_requirement
             ), 8000, reserve=reserve)
             save(f"{channel}/deepseek-correction-{attempt}.md", candidate.encode())
             candidate_article, candidate_checks = check_text(candidate, channel, history_text, final=True, strict=True)
@@ -1323,7 +1379,7 @@ def evaluate_channel(channel, spend, save, report, index, path, catalogue, prior
             reviewed = spend.chat(channel, f"audit-correction-{edit_attempts}", "edit", (
                 f"Исправь только обнаруженные проблемы. Сохрани подтверждённые факты. "
                 f"Верни всю статью. {rules}\n{facts}\n"
-                f"Проблемы: {issues + fact_issues}\nВерсия:\n{revised}"
+                f"Проблемы: {issues + fact_issues}\nВерсия:\n{revised}" + title_requirement
             ), 8000, reserve=reserve)
             save(f"{channel}/deepseek-audit-correction-{edit_attempts}.md", reviewed.encode())
             candidate, candidate_checks = check_text(reviewed, channel, history_text, final=True, strict=True)
@@ -1353,9 +1409,9 @@ def evaluate_channel(channel, spend, save, report, index, path, catalogue, prior
     if acceptance:
         issues = []
     checks["editorial_attempts"] = edit_attempts
-    if active_policy() != "v1" and not fact_issues and issues and edit_attempts >= 5:
-        # Owner decision 2026-11-29: after all five revisions, remaining AI-editor
-        # remarks are recorded as notes; unsupported facts still block.
+    if may_defer_editorial_issues(strict_title_contract, fact_issues, issues, edit_attempts):
+        # Historical behavior for paid checkpoint replays only. The final QA
+        # still receives the original audit and rejects substantive findings.
         checks["editorial_notes_after_revisions"] = issues
         issues = []
     status["text_qa"] = "passed" if not issues and not fact_issues else "failed"
