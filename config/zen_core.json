@@ -13,7 +13,7 @@
   "future_order_models": {
     "plan": "anthropic/claude-sonnet-5.5",
     "draft": "google/gemini-3.5-flash",
-    "edit": "deepseek/deepseek-v4-pro-0813",
+    "edit": "anthropic/claude-sonnet-5.5",
     "visual_plan": "anthropic/claude-sonnet-5.5",
     "images": "bytedance-seed/seedream-5-0-flash"
   },

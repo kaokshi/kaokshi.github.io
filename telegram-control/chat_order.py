@@ -48,11 +48,11 @@ def validate(raw, now):
     return row
 
 
-def owner_request(token, owner):
+def owner_request(token, owner, *, model_write=False):
     if not re.fullmatch(r"[0-9]+:[A-Za-z0-9_-]+", token or "") or not re.fullmatch(r"[1-9][0-9]{0,15}", owner or ""):
         raise CoreBlocked("chat_order_owner_transport_unavailable")
     def call(path, body):
-        if path not in ROUTES:
+        if path not in ROUTES and not (model_write and path == "/api/core/models/settings"):
             raise CoreBlocked("chat_order_route_forbidden")
         params = {"auth_date": str(int(time())), "user": json.dumps({"id": int(owner), "is_bot": False},
                   separators=(",", ":")), "query_id": "approved-order"}
