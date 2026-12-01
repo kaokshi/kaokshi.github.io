@@ -70,168 +70,74 @@ python -m unittest discover -s tests
 cd telegram-control; node --test *.test.mjs
 ```
 
-Последние прогоны: `463 passed, 2 skipped` (unittest discover), `400 passed` (pytest до rebase),
-`2 passed` для `model-cutover.test.mjs`.
+Последние прогоны: `472 passed, 2 skipped` (pytest, PR #200), `267 passed`
+(`node --test ./*.test.mjs` в telegram-control), `463 passed, 2 skipped` (unittest
+discover) — после PR #199.
 
 ---
 
-## 2. Текущие незакоммиченные изменения
+## 2. Текущее состояние ветки
 
-**Рабочая копия чистая.** `git status --short` пуст. Все правки предыдущего этапа смержены в main.
+Ветка `feature/dzen-rss-body-and-nine-article-orders` от `origin/main` (`4fffbe0`),
+коммит `42f6df1`, PR #200 открыт, все CI-проверки зелёные. PR ждёт решения владельца
+о слиянии. Локальная ветка `fix/windows-portability-and-archive-index` — та самая,
+что смержена как PR #199.
 
 ---
 
-## 3. Результаты тестов по трём текущим направлениям
+## 3. Направления текущего этапа — выполнены (PR #200)
 
-Все проверки выполнены вручную, без изменения файлов. Дефекты **не исправлены** — только найдены
-и обоснованы (см. раздел 4).
+Ветка `feature/dzen-rss-body-and-nine-article-orders`, коммит `42f6df1`.
+PR: https://github.com/kaokshi/kaokshi.github.io/pull/200 (все CI-проверки зелёные).
 
 ### 3.1 Перенос изображений в Дзен
 
-Работают: `src/editorial_dzen_transfer.py` (`transfer_zip`, `single_article_html`),
-`telegram-control/dzen_transfer_delivery.py`, `telegram-control/document_delivery.py`.
+- **Было:** владелец получал только `article-v4.html` с картинками в base64. Пакет
+  `delivery/dzen-upload.zip` создавался, но не доставлялся, поэтому запасной путь
+  «загрузите JPEG кнопкой редактора» из `src/editorial_package.py` был недоступен.
+- **Стало:** `src/editorial_dzen_transfer.py` — тот же файл предлагает свои JPEG для
+  скачивания (`<section id="images">`, нумерация `00.jpg`…`07.jpg`, первый — обложка),
+  плюс кнопка «Скопировать только текст». Решение владельца «one self-contained file
+  per article» (PR #198) сохранено — отдельный второй файл не добавляется.
 
-- **Порядок вёрстки сохраняется корректно.** `transfer_zip` читает уже готовый DOCX, собранный
-  функцией `package()` в `src/editorial_package.py` (обложка → оглавление → вступление →
-  жирный заголовок → картинка → текст). Проверено на синтетическом DOCX: последовательность блоков
-  в `manifest.json` совпадает с DOCX.
-- **ZIP-структура корректна:** `images/00..06.jpg`, `manifest.json`, `Перенос в Дзен.html`,
-  `Статья для просмотра.docx`, `Текст.txt`. Все `src` в HTML присутствуют в архиве.
-- **Дефект (главный по этому направлению):** владелец получает **только** `article-v4.html`
-  (`telegram-control/dzen_transfer_delivery.py:60`, формат зафиксирован в
-  `telegram-control/production_runner.py:377` как `telegramDocumentFormat: article-v4-html`).
-  Это один самодостаточный файл, где картинки встроены как base64 data-URI (72 % объёма файла).
-  Отдельные JPEG-файлы для загрузки кнопкой редактора **не доставляются**: пакет
-  `delivery/dzen-upload.zip` создаётся в `src/editorial_zen_executor.py:605`, но
-  `deliver_transfer_documents` / `deliver_single_articles` его не читают — ищут только
-  `article.docx` + `manifest.json`.
-  При этом сам проект в `src/editorial_package.py:344` пишет владельцу:
-  «Если редактор не принимает встроенные картинки, вставьте текст из отдельного DOCX и загрузите
-  JPEG кнопкой редактора» — но этот запасной путь (DOCX + JPEG + лицензии) владельцу **не
-  передаётся**. Решение владельца «one self-contained file per Dzen article» (PR #198, `71f9fbd`)
-  заменило доставку DOCX+ZIP на один HTML и убрало fallback.
+### 3.2 Копирование и RSS
 
-### 3.2 Новая связка моделей
+- «Скопировать всю статью» захватывает весь `<main>` со всеми картинками одним
+  действием — проверено тестом `tests/test_editorial_dzen_transfer.py`.
+- **Новый модуль `src/editorial_rss_body.py`:** тело RSS-ленты строится из того же
+  проверенного Word-пакета, что получает владелец, поэтому фид и доставленный файл
+  не могут разойтись. Все иллюстрации inline на своих местах.
+- `src/editorial_zen_executor.py` (`document()`) сохраняет `delivery/rss-article.json`
+  с телом и списком файлов.
+- `src/build.py` (`read_posts`) — fail-closed: статья, в теле которой нет всех
+  `image_files`, не попадает в фид.
 
-Текущая политика в `config/zen_core.json` → `future_order_models`:
+### 3.3 Связка моделей
 
-```
-plan: anthropic/claude-sonnet-5.5
-draft: google/gemini-3.5-flash
-edit: anthropic/claude-sonnet-5.5
-visual_plan: anthropic/claude-sonnet-5.5
-images: bytedance-seed/seedream-5-0-flash
-```
+- **Дефект исправлен:** `src/editorial_claudy.py` — `ROUTER_TEXT` был устаревшим
+  захардкоженным списком; закреплённая в конфиге `google/gemini-3.5-flash` (роль draft)
+  не имела маршрута и падала с `provider_route_unconfigured`. Теперь список выводится
+  из `src/editorial_routerai.py::TEXT_CANDIDATES`.
+- `telegram-control/model_cutover.py` и `telegram-control/model-cutover.mjs` читают
+  набор моделей из `config/zen_core.json` (Python) и из того же файла (Worker) вместо
+  собственных копий — переключение не может разойтись с конфигурацией владельца.
 
-Проверено и **корректно**:
+### 3.4 Девять статей в сутки
 
-- Набор ролей совпадает с `MODEL_ROLES = ("plan","draft","edit","visual_plan","images")`.
-- `validate_editorial_settings()` принимает этот набор; запрет `draft == edit` не нарушен.
-- Все модели есть в `WRITE_MODELS["/chat/completions"]` (`src/editorial_routerai.py`).
-- `MeteredRouter` (`src/editorial_zen_executor.py:107`) корректно перекрывает `price`,
-  `text_bound`, `request` и использует `self.models`, а не константу `MODELS` — закреплённые
-  модели действительно применяются, а не только декларируются.
-- Базовый `Spend.chat` использует `getattr(self, "models", MODELS).get(role)` — безопасен.
-- Переключение роли `brain` → `visual_plan` в `MeteredRouter.chat` работает: `classify()` покрывает
-  все реально используемые стадии (`image-NN-attempt-M-revised-brief` и т. п.).
-
-### 3.3 Автономное производство 9 статей в сутки
-
-- **Заказ на 9 статей валиден и доходит до Core:** `validateJob` (`telegram-control/production.mjs:19`)
-  допускает суммарно ≤ 9 и ≤ 10 на канал; `validate_plan` (`src/editorial_zen_core.py:109`)
-  допускает `sum(counts) <= 9`. Это документированный предел
-  (`docs/ZEN_CORE_ROUTERAI.md`: «всего до девяти статей на задание»).
-- **Доставка выдерживает 9 статей:** регулярные выражения `([1-9])` в
-  `telegram-control/dzen_transfer_delivery.py:31` и `telegram-control/document_delivery.py:39`
-  пропускают номера 1–9 (проверено перебором).
-- **Пропускная способность:** статья проходит 7 стадий (`STAGES`), т.е. 9 статей = 63 стадии.
-  `dispatch_cycle` (`telegram-control/production_runner.py:98`) обрабатывает до 18 статей за проход,
-  `PILOT_PER_CYCLE = 6`, `PILOT_MINUTES = 150`, `PILOT_AUTO_PASSES = 40`.
-- **Планировщик создаёт по 1 статье на слот** (`telegram-control/core.mjs:103`:
-  `items:[{channel:slot.channel,count:1}]`), максимум 30 слотов в сутки
-  (`validateSchedule`, `core.mjs:34`).
-- **Решение владельца:** «по две статьи на канал» = 6 статей (AGENTS.md, `docs/ZEN_CONTROL_THREE_CHANNELS.md`,
-  `docs/EDITORIAL_AUTOMATION.md:49`). Коммит `d7f8118` — «any confirmed order of up to two
-  articles per channel may run as a pilot». То есть 9 — технический предел заказа,
-  а текущая рабочая нагрузка — 6.
-
----
-
-## 4. Оставшиеся задачи (следующий этап)
-
-### 4.1 Перенос изображений в Дзен — вернуть запасной путь
-
-**Суть:** при недоступности встроенных картинок в редакторе Дзена у владельца нет ни DOCX,
-ни отдельных JPEG, ни файлов с правами — только один HTML с base64.
-
-**Что делать (предлагаемый путь, требует решения владельца):**
-- Доставлять вместе с `article-v4.html` ещё и пакет с отдельными JPEG (или сам ZIP
-  `dzen-upload.zip`, уже собираемый в `src/editorial_zen_executor.py:605`), либо
-- Включить в `article-v4.html` ссылки на файлы рядом (относительные `images/NN.jpg`) рядом
-  с блоком «Сохранить JPEG» — как это уже делает `transfer_zip` в
-  `src/editorial_dzen_transfer.py` (строка с `Сохранить JPEG`), чтобы был явный путь загрузки.
-- **Внимание:** решение владельца «one self-contained file per article» (PR #198) надо не
-  отменять молча — вынести вопрос владельцу.
-
-**Ключевые файлы:**
-- `src/editorial_dzen_transfer.py` — `transfer_zip` (стр. 15), `single_article_html` (стр. 137)
-- `telegram-control/dzen_transfer_delivery.py` — `deliver_transfer_documents` (стр. 24),
-  `deliver_single_articles` (стр. 70), `main` (стр. 73)
-- `telegram-control/document_delivery.py` — `send_document` (стр. 13), `deliver_documents` (стр. 32)
-- `src/editorial_package.py` — `dzen_upload_zip` (стр. 304), `dzen_clipboard_html` (стр. 251)
-- `src/editorial_zen_executor.py` — `document` (стр. 580), создание `dzen-upload.zip` (стр. 605)
-- `telegram-control/layout_repair.py` — `repair_zip` (стр. 102-133), уже чинит `dzen-upload.zip`
-- Тесты: `tests/test_editorial_dzen_transfer.py`
-
-### 4.2 Связка моделей
-
-Отдельных дефектов в применении связки не найдено. Что требует внимания при следующем изменении
-моделей:
-
-- `telegram-control/model_cutover.py:37-47` — функция `prior_policy(target, req)` содержит
-  **захардкоженный** набор моделей. После коммита `68cc5b4` (#195) конфиг изменился
-  (`edit`: deepseek → sonnet), и ветка `zen-core/model-editor-cutover-v1` теперь ожидает
-  `edit: anthropic/claude-sonnet-5.5`, а возвращает `{**target, "edit": "deepseek/..."}`.
-  Ветка `zen-core/model-cutover-v1` (стр. 45) требует `target["edit"] == deepseek/...` и потому
-  **не применима** к текущему конфигу. Тесты `telegram-control/model-cutover.test.mjs`
-  используют старый набор и **не покрывают** текущий конфиг.
-  → При следующем переключении обновить `prior_policy` и добавить тест, сверяющий
-    `prior_policy` с `config/zen_core.json`.
-
-**Ключевые файлы:**
-- `config/zen_core.json` — `future_order_models`
-- `telegram-control/model_cutover.py` — `prior_policy` (стр. 37), `apply_editor` (стр. 50)
-- `src/editorial_zen_core.py` — `validate_editorial_settings` (стр. 53), `settings_canonical` (стр. 47)
-- `src/editorial_zen_executor.py` — `MeteredRouter.__init__` (стр. 109), `chat` (стр. 175)
-- `src/editorial_routerai.py` — `MODELS` (стр. 13), `TEXT_CANDIDATES` (стр. 21), `WRITE_MODELS` (стр. 30)
-- `telegram-control/model-settings.mjs` — `CANDIDATE_MODELS` (стр. 11), `ROLES` (стр. 21)
-- `telegram-control/production.mjs` — `STAGES` (стр. 3) с моделями по умолчанию
-
-### 4.3 Производство 9 статей в сутки
-
-**Наблюдения, требующие решения владельца (не дефекты кода):**
-
-- Область пилота ограничена регулярным выражением `[1-3]` в 5 местах:
-  `telegram-control/production_runner.py:160` (`pilot_scope`),
-  `telegram-control/layout_repair.py:97`,
-  `src/editorial_zen_chat_resume.py:75`,
-  `.github/workflows/zen-core-intake-runner.yml:78`,
-  плюс `pilot_scope` дополнительно ограничивает список 9 именами (`len(names) > 9`).
-  План допускает до 9 на канал — ограничение пилота уже штатное, но при заказе
-  «9 в сутки» его придётся расширять осознанно.
-- Режим `manual` / `semi_autonomous` требует явного intent владельца на стадии `images` и `package`
-  (`src/editorial_zen_dispatch.py:27-38`) — для 9 статей это 9 intent'ов на канал.
-- `execution_enabled` в `config/zen_core.json` остаётся `false`; включается только через
-  `ZEN_CORE_PRODUCTION_ENABLED=true` и `private_executor_available` (`src/editorial_zen_core.py:125`).
-
-**Ключевые файлы:**
-- `src/editorial_zen_core.py` — `validate_plan` (стр. 91), `articles` (стр. 219), `budget` (стр. 410)
-- `src/editorial_zen_dispatch.py` — `select_stage` (стр. 8), `dispatch_one` (стр. 39)
-- `telegram-control/production_runner.py` — `dispatch_cycle` (стр. 81), `dispatch_passes` (стр. 234),
-  `pilot_scope` (стр. 153), константы (стр. 76-78), `main` (стр. ~340)
-- `telegram-control/production.mjs` — `validateJob` (стр. 15), `STAGES` (стр. 3)
-- `telegram-control/core.mjs` — `slots` (стр. 37), `validateSchedule` (стр. 26), `alarm` (стр. 92)
-- `.github/workflows/zen-core-intake-runner.yml` — расписание `7,22,37,52 * * * *`
+- **Дефект исправлен:** заказ допускает 9 статей, но `pilot_scope`, проверка
+  подтверждённого заказа в `production_runner.py`, `layout_repair.py` и
+  `editorial_zen_chat_resume.py` отвергали всё свыше трёх на канал — подтверждённый
+  заказ на 9 статей нельзя было запустить. Все четыре места расширены до 9.
+- `production_runner.py` — проверка заказа теперь `1 <= n <= 9` и `sum <= 9`.
+- Проверено сквозным прогоном: заказ 9 → область 9 → 9 доставок, повторный запуск
+  не отправляет ничего.
+- Пропускная способность достаточна: 9 статей × 7 стадий = 63 стадии,
+  `dispatch_cycle` обрабатывает до 18 за проход (нужно 4 прохода),
+  `PILOT_AUTO_PASSES = 40`, `PILOT_MINUTES = 150`.
+- Бюджет: `main_daily_rub` 300, `reserve_daily_rub` 50, `rolling_30_day_cap_rub` 9000.
+  Фактическая стоимость 9 статей по расчётным сценариям проекта (72–176 ₽ за статью)
+  **превышает дневной лимит 300 ₽** — это вопрос владельца, а не дефект кода.
+  Порядок: 3 статьи на канал (текущая нагрузка) или поднятие лимита.
 
 ---
 
