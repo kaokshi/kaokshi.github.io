@@ -17,6 +17,7 @@ from docx.enum.text import WD_ALIGN_PARAGRAPH
 from docx.shared import Cm, Pt
 from editorial_ai_check import extract_text
 from editorial_length import check_length
+from editorial_text_hash import digest_text_bytes
 
 ROOT=Path(__file__).resolve().parents[1]
 OUTPUT=ROOT/"editorial-manual-launch-10"
@@ -85,7 +86,7 @@ def make_one(channel,slug,place):
             raise ValueError("Word conversion dropped text: "+slug)
     return {
       "slug":slug,"title":a["title"],"channel":channel,
-      "text_length_nonspace":n,"source_sha256":hashlib.sha256(raw).hexdigest(),
+      "text_length_nonspace":n,"source_sha256":digest_text_bytes(raw),
       "docx_sha256":hashlib.sha256(place.read_bytes()).hexdigest(),
       "editorial_reviewed":bool(a.get("editorial_reviewed")),
       "rights_reviewed":bool(a.get("rights_reviewed")),

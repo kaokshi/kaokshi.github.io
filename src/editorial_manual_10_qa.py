@@ -4,13 +4,13 @@
 No automatic article changes, no rights claims, no approval or release. Takes
 hashes from actual working tree and reports four tools + Russian LanguageTool.
 """
-import hashlib
 import json
 import subprocess
 import sys
 from pathlib import Path
 from editorial_ai_check import evaluate
 from editorial_export_manual_10 import BATCH, ROOT
+from editorial_text_hash import digest_text_bytes
 
 OUT=ROOT/"editorial-manual-10-qa"
 OUT.mkdir(exist_ok=True)
@@ -46,7 +46,7 @@ for channel,slugs in BATCH.items():
             grammar_report={"status":"incomplete","reason":(proc.stderr or proc.stdout)[-400:]}
         report["articles"].append({
            "slug":slug,"channel":channel,
-           "source_sha256":hashlib.sha256(raw).hexdigest(),
+           "source_sha256":digest_text_bytes(raw),
            "character_count":values["characters_without_spaces"],
            "four_checks_complete":values["all_checks_completed"],
            "checks":checks,

@@ -34,7 +34,32 @@ jobs:
         with:
           python-version: '3.12'
       - name: Unit-test fail-closed routing and release
-        run: python -m unittest tests.test_editorial_auto_route tests.test_editorial_auto_release -v
+        run: python -m unittest tests.test_editorial_auto_route tests.test_editorial_auto_release tests.test_editorial_release_settings -v
+      - name: Verify the release configuration stays inside the known channels
+        run: |
+          python - <<'PY'
+          import json, sys
+          from pathlib import Path
+          sys.path.insert(0, "src")
+          settings=json.loads(Path("config/site.json").read_text(encoding="utf-8"))
+          known={"legends","science","cinema"}
+          channels=settings.get("auto_release_active_channels")
+          if not isinstance(channels, list) or not channels or not set(channels) <= known:
+              raise SystemExit("auto_release_active_channels must be a non-empty list of known channels")
+          threshold=settings.get("auto_release_risk_threshold")
+          if type(threshold) is not int or not 0 <= threshold <= 100:
+              raise SystemExit("auto_release_risk_threshold must be an integer in 0..100")
+          # The routing code must resolve to exactly the configured channels,
+          # otherwise the workflow and the gate would disagree.
+          import editorial_auto_route as route
+          if set(route.ACTIVE_CHANNELS) != set(channels):
+              raise SystemExit("routing code and config/site.json disagree on active channels")
+          if route.RISK_THRESHOLD != threshold:
+              raise SystemExit("routing code and config/site.json disagree on the risk threshold")
+          # The release gate stays closed until an owner authorizes publication.
+          if settings.get("publication_enabled") is not True:
+              print("publication_enabled is false: no publication is authorized by this workflow")
+          PY
       - name: Decide every new active-channel candidate, applying only fully evidenced releases
         env:
           REQUESTED_SLUG: ${{ inputs.slug }}
@@ -45,12 +70,17 @@ jobs:
           requested=os.environ.get("REQUESTED_SLUG") or ""
           if requested and not re.fullmatch(r"[a-z0-9][a-z0-9-]{1,100}", requested):
               raise SystemExit("Unsafe article slug")
+          # The active release channels come from config/site.json, the same
+          # source of truth that src/editorial_auto_route.py reads. A hardcoded
+          # list here would silently disagree with the routing code.
+          settings=json.loads(Path("config/site.json").read_text(encoding="utf-8"))
+          active=set(settings.get("auto_release_active_channels") or ["legends","science"])
           paths=[Path("content/articles")/(requested+".json")] if requested else sorted(Path("content/articles").glob("*.json"))
           for path in paths:
               if not path.is_file():
                   raise SystemExit("Unknown slug: "+str(path))
               article=json.loads(path.read_text("utf-8"))
-              if article.get("channel") not in {"legends","science"}:
+              if article.get("channel") not in active:
                   continue
               if article.get("status")!="draft" or article.get("auto_release_candidate") is not True:
                   continue

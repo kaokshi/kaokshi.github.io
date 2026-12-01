@@ -10,6 +10,7 @@ def archive(root, exclude_day=None):
     titles = {c: [] for c in CHANNELS}
     prose = []
     paths = set()
+    content_root = (ROOT / "content").resolve()
     for path in sorted(CONTENT.glob("*.json")):
         row = read_json(path)
         title = row.get("title", "")
@@ -18,7 +19,7 @@ def archive(root, exclude_day=None):
         prose.append((title, words(extract_text(row.get("body_html", "")))))
         for name in row.get("image_files", []):
             asset = ROOT / name
-            if asset.is_file() and asset.resolve().is_relative_to(ROOT / "content"):
+            if asset.is_file() and asset.resolve().is_relative_to(content_root):
                 paths.add(asset)
     for path in sorted(root.glob("????-??-??/state.json")):
         if path.parent.name == exclude_day:

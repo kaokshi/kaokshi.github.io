@@ -82,9 +82,16 @@ def _catalog_match(channel, topic):
     terms=normalize(topic).split()
     for anchor in CATALOG.get(channel,()):
         if anchor==("свет","мор"):
-            if ("биолюминесцен" not in normalize(topic) and
-                not any(t.startswith("свет") for t in terms)):
-                continue
+            # The covered article is about the sea that glows. The subject is
+            # named either by the glow ("свет", "светится") or by its cause
+            # ("биолюминесценция"), together with the sea. A generic sea topic
+            # is a different subject and must stay allowed.
+            sea=any(t.startswith("мор") for t in terms)
+            glow=any(t.startswith("свет") for t in terms)
+            cause="биолюминесцен" in normalize(topic)
+            if sea and (glow or cause):
+                return True
+            continue
         if all(any(t.startswith(prefix) for t in terms) for prefix in anchor):
             return True
     return False

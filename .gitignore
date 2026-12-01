@@ -1,3 +1,6 @@
 site/
 .tmp-*.py
 *.tmp.py
+__pycache__/
+*.py[cod]
+.pytest_cache/

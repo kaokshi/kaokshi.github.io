@@ -68,7 +68,7 @@ class RoutingTests(unittest.TestCase):
     def test_above_score_routes_to_human(self):
         self.evidence["style_warning_count"] = 7
         result = route.decide(self.article, self.evidence)
-        self.assertIn("aggregate_risk_above_20", result["blockers"])
+        self.assertIn("aggregate_risk_above_threshold", result["blockers"])
         self.assertEqual(result["disposition"], "send_for_owner_review")
 
     def test_model_a_above_80_requires_editorial_review(self):

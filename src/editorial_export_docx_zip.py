@@ -18,6 +18,7 @@ from docx.enum.style import WD_STYLE_TYPE
 
 from editorial_ai_check import extract_text
 from editorial_length import check_length
+from editorial_text_hash import digest_text_file
 
 ROOT=Path(__file__).resolve().parents[1]
 OUT=ROOT / "editorial-word-export"
@@ -73,7 +74,7 @@ def export_article(channel, slug, target):
         if p not in checktext:
             raise ValueError("Word export lost source paragraph")
     return {"slug":slug,"title":a["title"],"channel":channel,
-            "source_sha256":hashlib.sha256(src.read_bytes()).hexdigest(),
+            "source_sha256":digest_text_file(src),
             "docx_sha256":hashlib.sha256(target.read_bytes()).hexdigest(),
             "character_count_without_spaces":length,
             "length_exception_reason":a.get("length_exception_reason"),
