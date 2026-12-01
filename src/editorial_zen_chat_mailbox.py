@@ -11,11 +11,12 @@ from urllib.request import Request
 
 from .editorial_zen_transport import bridge_opener
 from .editorial_zen_cloud import GitHubStore, STATE
-from .editorial_zen_core import Core, CoreBlocked
+from .editorial_zen_core import Core, CoreBlocked, validate_editorial_settings
+from .editorial_routerai import call as routerai_read
 
 REQUEST = "chat-control/request.json"
 RECEIPTS = "chat-control/receipts/"
-COMMANDS = frozenset(("get_status", "get_jobs", "get_budget"))
+COMMANDS = frozenset(("get_status", "get_jobs", "get_budget", "get_models"))
 UUID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}")
 ENDPOINT = "https://zen-editorial-control.kvasrapr.workers.dev/internal/zen-core/"
 BUDGET_FIELDS = ("day", "timezone", "mainDailyRub", "mainRemainingRub",
@@ -48,11 +49,13 @@ def validate(raw):
 
 
 def bridge_read(secret, route):
-    payloads = {"queue": {}, "account": {"action": "status"},
-                "executor-settings": {"action": "budget"}}
+    payloads = {"queue": ({}, "queue"), "account": ({"action": "status"}, "account"),
+                "executor-settings": ({"action": "budget"}, "executor-settings"),
+                "model-settings": ({"action": "read"}, "executor-settings")}
     if route not in payloads or not re.fullmatch(r"[a-fA-F0-9]{64}", secret or ""):
         raise CoreBlocked("chat_bridge_not_available")
-    req = Request(ENDPOINT + route, method="POST", data=encode(payloads[route]),
+    payload, target = payloads[route]
+    req = Request(ENDPOINT + target, method="POST", data=encode(payload),
                   headers={"Authorization": "Bearer " + secret, "Content-Type": "application/json"})
     try:
         with bridge_opener().open(req, timeout=15) as response:
@@ -95,6 +98,51 @@ def jobs_projection(snap):
     return {"jobs": rows, "totalJobs": len(snap["jobs"])}
 
 
+def model_readiness(store, secret, target, *, bridge=bridge_read, provider=routerai_read):
+    """Compare requested/effective models and current catalogue; never mutate settings."""
+    if not isinstance(target, dict) or set(target) != {"plan", "draft", "edit", "visual_plan", "images"}:
+        raise CoreBlocked("chat_model_policy_unavailable")
+    envelope = bridge(secret, "model-settings")
+    if (envelope.get("schema") != "zen-core/settings-v1" or any(
+            envelope.get(k) is not False for k in ("executionEnabled", "publicationAuthorized", "rssEnabled"))):
+        raise CoreBlocked("chat_bridge_contract_invalid")
+    requested = validate_editorial_settings(envelope.get("settings"))
+    raw, revision = store.read("editorial-model-settings.json")
+    effective = validate_editorial_settings(json.loads(raw)) if raw is not None else None
+    token = os.environ.get("ROUTERAI_API_KEY")
+    catalogue = None
+    if token:
+        try:
+            rows = provider("/models", token, limit=8_000_000, exact_numbers=True).get("data")
+            if isinstance(rows, list):
+                catalogue = {}
+                for model in sorted(set(target.values())):
+                    matches = [r for r in rows if isinstance(r, dict) and r.get("id") == model]
+                    if len(matches) != 1:
+                        catalogue[model] = {"available": False, "priceVerified": False}
+                        continue
+                    row = matches[0]
+                    fields = {"image_output": "image"} if model == target["images"] else {"prompt": "token", "completion": "token"}
+                    verified = True
+                    for k, unit in fields.items():
+                        try:
+                            value = Decimal(str(row["pricing"][k]))
+                            if not value.is_finite() or value < 0 or (unit == "image" and value <= 0) or row["pricing_units"][k] != unit:
+                                verified = False
+                        except (KeyError, TypeError, ArithmeticError, ValueError):
+                            verified = False
+                    catalogue[model] = {"available": True, "priceVerified": verified}
+        except Exception:
+            catalogue = None
+    return {"source": "live_requested_policy_and_private_executor_snapshot", "target": target,
+            "requested": requested, "executorSnapshot": effective, "snapshotRevision": revision,
+            "catalogue": catalogue, "catalogueVerified": bool(catalogue) and all(
+                m["available"] and m["priceVerified"] for m in catalogue.values()),
+            "policyMatches": bool(effective and requested == effective and requested["models"]["revision"] > 0
+                                  and requested["models"]["value"] == target and not requested.get("providers")),
+            "publicationAuthorized": False, "rssEnabled": False}
+
+
 def read_data(store, command, secret, *, bridge=bridge_read):
     if command not in COMMANDS:
         raise CoreBlocked("unsupported_chat_command")
@@ -120,6 +168,8 @@ def read_data(store, command, secret, *, bridge=bridge_read):
     # Construct the read view from an in-memory copy; never write the ledger.
     core = Core(":memory:", checkpoint=raw)
     with closing(core.db):
+        if command == "get_models":
+            return model_readiness(store, secret, core.policy.get("future_order_models"), bridge=bridge)
         if command == "get_budget":
             policy = bridge(secret, "executor-settings")
             main = policy.get("mainKop")
@@ -161,9 +211,10 @@ def process(store, secret, *, clock=lambda: int(time() * 1000), reader=read_data
             allowed = {"chat_bridge_not_available", "chat_bridge_network_unavailable",
                        "chat_bridge_response_too_large", "chat_bridge_invalid_json",
                        "chat_bridge_contract_invalid", "chat_ledger_unavailable",
-                       "chat_owner_budget_unavailable"}
+                       "chat_owner_budget_unavailable", "chat_model_policy_unavailable",
+                       "invalid_editorial_settings", "editorial_settings_hash_mismatch"}
             if reason not in allowed and not re.fullmatch(
-                    r"chat_bridge_(queue|account|executor_settings)_http_(400|401|403|404|405|409|429|500|502|503|504|other)",
+                    r"chat_bridge_(queue|account|executor_settings|model_settings)_http_(400|401|403|404|405|409|429|500|502|503|504|other)",
                     reason):
                 reason = "chat_read_unavailable"
             outcome = {"status": "unavailable", "reason": reason}
