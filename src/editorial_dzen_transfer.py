@@ -4,21 +4,20 @@ This is a lossless export of already approved Word content, not a Dzen import
 claim. No Word styles or embedded images are sent to the clipboard.
 """
 from html import escape
-from hashlib import sha256
 import io
 import json
 from urllib.parse import urlsplit
 from zipfile import ZIP_DEFLATED, ZipFile, ZipInfo
 
-from docx import Document
-from docx.oxml.ns import qn
-from docx.text.hyperlink import Hyperlink
-from PIL import Image
-
 from .editorial_memory import digest
 
 
 def transfer_zip(word, image_count):
+    from docx import Document
+    from docx.oxml.ns import qn
+    from docx.text.hyperlink import Hyperlink
+    from PIL import Image
+
     doc = Document(io.BytesIO(word))
     if type(image_count) is not int or image_count not in (7, 8):
         raise ValueError("dzen_transfer_image_count_invalid")
