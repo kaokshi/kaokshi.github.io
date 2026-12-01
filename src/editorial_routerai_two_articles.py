@@ -26,7 +26,7 @@ from .editorial_memory import digest
 from .editorial_no_repeat import normalize, topic_duplicate_reason, words
 from .editorial_http import Blocked, ProviderError, request
 from .editorial_length import active_policy
-from .editorial_plan_contract import LEGENDS_ASSIGNMENT_MAX
+from .editorial_plan_contract import ASSIGNMENT_MAX, STYLE_MAX, SUBJECT_MAX, BRIEF_MAX, FIX_MAX
 from .editorial_review import (
     RULES, STRICT_RULES, rules as policy_rules, strict_rules as policy_strict_rules, canonical, fact_evidence, grammar, parse_article, source_context, sources,
     structural_checks,
@@ -378,7 +378,7 @@ def cinema_title_card(subject):
 
 
 def plan_images(answer, sections, *, science=False, cinema=False, legacy=False, licensed_photos=False):
-    visual = field(answer, "style", 950)
+    visual = field(answer, "style", STYLE_MAX)
     scenes = answer.get("images")
     if not isinstance(scenes, list) or len(scenes) != len(sections) + 1:
         raise UnsafeToTest("image_plan_count")
@@ -389,8 +389,8 @@ def plan_images(answer, sections, *, science=False, cinema=False, legacy=False, 
         kind = "photo" if cinema else row.get("kind") if (science or licensed_photos) and not legacy else "illustration"
         if kind not in {"illustration", "photo", "diagram"}:
             raise UnsafeToTest("image_plan_kind_invalid")
-        scene = {"section": max(1, slot), "subject": field(row, "subject", 240),
-                 "brief": field(row, "brief", 900), "kind": kind}
+        scene = {"section": max(1, slot), "subject": field(row, "subject", SUBJECT_MAX),
+                 "brief": field(row, "brief", BRIEF_MAX), "kind": kind}
         if cinema and active_policy() == "v3" and cinema_title_card(scene["subject"]):
             raise UnsafeToTest("cinema_scene_still_required")
         if not legacy:
@@ -631,7 +631,7 @@ def revise_incompatible_brief(spend, channel, stage, section, scene, rejected, v
         f"Отклонённое задание: {rejected}\nЗамечания: {findings}\n"
         'Только JSON {"fix":"полное исправленное задание"}.'
     ), 500, reserve=reserve))
-    replacement = field(response, "fix", 1200)
+    replacement = field(response, "fix", FIX_MAX)
     if replacement.casefold() == rejected.casefold():
         return None
     checked = object_response(spend.chat(channel, stage + "-revised-brief-check", "brain", (
@@ -753,7 +753,7 @@ def cinema_image_repair(spend, checkpoints, article, title, film, scenes, failur
     for row in replacements:
         slot = row["slot"]
         subject, brief, anchor = (field(row, name, limit) for name, limit in
-                                  (("subject", 240), ("brief", 900), ("anchor", 350)))
+                                  (("subject", SUBJECT_MAX), ("brief", BRIEF_MAX), ("anchor", 350)))
         if cinema_title_card(subject) or not anchor_in_section(anchor, expected[slot]):
             raise UnsafeToTest("cinema_image_repair_plan_invalid")
         repaired[slot] = {**scenes[slot], "subject": subject, "brief": brief, "anchor": anchor}
@@ -779,7 +779,7 @@ def validate_cinema_gallery_selection(reply, context, candidates, scenes, regist
         if sha not in registry_rows:
             raise UnsafeToTest("film_still_unavailable")
         subject, brief, anchor = (field(row, name, limit) for name, limit in
-                                  (("subject", 240), ("brief", 900), ("anchor", 350)))
+                                  (("subject", SUBJECT_MAX), ("brief", BRIEF_MAX), ("anchor", 350)))
         if cinema_title_card(subject) or not anchor_in_section(anchor, expected[slot]):
             raise UnsafeToTest("image_semantic_review_rejected")
         repairs[slot] = {**scenes[slot], "subject": subject, "brief": brief, "anchor": anchor}
@@ -1168,7 +1168,7 @@ def illustrate(spend, save, report, channel, article, title, visual, scenes, ind
                     break
                 verdict["fix"] = correction["fix"]
                 save(f"{channel}/attempts/{stage}-correction.json", json_bytes(correction))
-            revised_brief = field(verdict, "fix", 1200)
+            revised_brief = field(verdict, "fix", FIX_MAX)
             policy = object_response(spend.chat(channel, stage + "-retry-check", "brain", (
                 f"Раздел: {section_text}\nИсходная сцена: {scene['brief']}\n"
                 f"Предлагаемая замена: {revised_brief}\n"
@@ -1436,9 +1436,9 @@ def evaluate_channel(channel, spend, save, report, index, path, catalogue, prior
                                                                      "sha256": digest(replacement)}))
             plan = resolve_cinema_plan(object_response(replacement), replacements)
     title = field(plan, "title", 180)
-    # A complete six-section legends brief can exceed 2200 characters. Keep
-    # the original prompt and immutable answer unchanged for paid replays.
-    assignment = field(plan, "assignment", LEGENDS_ASSIGNMENT_MAX if channel == "legends" else 2200)
+    # Free-form planning instructions have bounded headroom across genres.
+    # Keep the original prompts unchanged for exact paid checkpoint replay.
+    assignment = field(plan, "assignment", ASSIGNMENT_MAX)
     title_requirement = title_contract_instruction(title, strict_title_contract)
     if topic_duplicate_reason(channel, title, history_titles):
         raise UnsafeToTest("duplicate_topic")
@@ -1660,7 +1660,10 @@ def evaluate_channel(channel, spend, save, report, index, path, catalogue, prior
             if not checkpoints or str(exc) not in {"image_plan_anchor_outside_section", "image_plan_count",
                                                    "image_plan_duplicate_brief", "science_visual_mix_required",
                                                    "image_plan_template_invalid", "licensed_photos_required",
-                                                   "image_plan_photo_unavailable", "cinema_scene_still_required"}:
+                                                   "image_plan_photo_unavailable", "cinema_scene_still_required",
+                                                   "editorial_field_invalid_style", "editorial_field_invalid_subject",
+                                                   "editorial_field_invalid_brief", "editorial_field_invalid_anchor",
+                                                   "editorial_field_invalid_query", "editorial_field_invalid_template"}:
                 raise
             failed_rule = str(exc)
             if failed_rule == "image_plan_photo_unavailable":

@@ -51,6 +51,32 @@ class TestCycle(unittest.TestCase):
         with self.assertRaises(CoreBlocked):
             run()
 
+    def test_paid_visual_release_preserves_previous_stages_and_costs(self):
+        from tests.test_editorial_zen_chat_resume import paid_visual_fixture, JOB
+        from src.editorial_plan_contract import LEGENDS_VISUAL_REASON
+        ledger, artifacts = paid_visual_fixture()
+        self.store = Store()
+        self.store.immutable(STATE, ledger)
+        for key, raw in artifacts.items():
+            self.store.immutable(key, raw)
+        self.cloud = CloudCore(self.store)
+        scope = {JOB+"/legends/1", JOB+"/legends/2"}
+        raw = ",".join("legends/"+str(i)+":visual_plan:"+LEGENDS_VISUAL_REASON for i in (1, 2))
+        revision = self.store.read(STATE)[1]
+        def run():
+            return runner.chat_cinema_releases(self.cloud, raw, revision, JOB, "legends", scope,
+                guard=lambda *_: 0, account=lambda *_: {"executionEnabled": True, "productionLanes": {}})
+        self.assertEqual(len(run()), 2)
+        def verify(c):
+            for article in scope:
+                self.assertEqual(c.article_work(article)[1], "visual_plan")
+                self.assertEqual(c.db.execute("SELECT actual FROM spend WHERE id=?",
+                                 (article+"/editorial_and_image_plan",)).fetchone()[0], "1.50")
+                self.assertEqual(c.check_stage(article, "visual_plan").get("visual_plan"), None)
+        self.cloud.access(verify)
+        with self.assertRaises(CoreBlocked):
+            run()
+
     def test_settings_only_synchronizes_without_touching_orders(self):
         env = {"ZEN_CORE_INTAKE_ENDPOINT": runner.ENDPOINT, "ZEN_CORE_INTAKE_SECRET": "a" * 64,
                "EDITORIAL_PRIVATE_TOKEN": "fixture", "ROUTERAI_API_KEY": "fixture",

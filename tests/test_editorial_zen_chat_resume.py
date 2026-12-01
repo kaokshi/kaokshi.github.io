@@ -2,8 +2,8 @@ import json
 import unittest
 from contextlib import closing
 
-from src.editorial_zen_chat_resume import REQUEST, RECEIPTS, CLAIMS, RETRY_SCHEMA, LEGENDS_RETRY_SCHEMA, validate, preflight, process
-from src.editorial_plan_contract import LEGENDS_ASSIGNMENT_MAX, LEGENDS_PLAN_REASON, verify_paid_legends_plan
+from src.editorial_zen_chat_resume import REQUEST, RECEIPTS, CLAIMS, RETRY_SCHEMA, LEGENDS_RETRY_SCHEMA, VISUAL_RETRY_SCHEMA, validate, preflight, process
+from src.editorial_plan_contract import LEGENDS_ASSIGNMENT_MAX, LEGENDS_PLAN_REASON, LEGENDS_VISUAL_REASON, STYLE_MAX, verify_paid_legends_plan
 from src.editorial_zen_cloud import CloudCore
 from src.editorial_zen_chat_mailbox import encode
 from src.editorial_zen_cloud import STATE
@@ -83,6 +83,32 @@ def paid_legends_fixture():
             core.reserve_call(article+"/plan", article, "plan", "new_article", 2)
             core.settle(article+"/plan", "1.25")
             core.stage_result(article, "plan", {"status": "blocked", "reason": LEGENDS_PLAN_REASON})
+        return core.db.serialize(), artifacts
+
+
+def paid_visual_fixture():
+    ledger, artifacts = paid_legends_fixture()
+    core = Core(":memory:", checkpoint=ledger)
+    with closing(core.db):
+        for n in (1, 2):
+            article = f"{JOB}/legends/{n}"
+            core.clear_blocked_stage(article, "plan", LEGENDS_PLAN_REASON)
+            for stage in ("plan", "draft", "edit"):
+                core.stage_result(article, stage, {"status": "passed"})
+            audit = {"issues": [], "claims": [], "style": "x" * (1103 if n == 1 else 1316),
+                     "images": [{"subject": "Synthetic subject", "brief": f"Synthetic brief {slot}"}
+                                for slot in range(7)]}
+            prefix = "articles/" + sha256(article.encode()).hexdigest() + "/"
+            operation = "editorial_and_image_plan"
+            artifacts[prefix + "requests/" + operation + ".json"] = encode({
+                "fingerprint": "a"*64, "answer": {
+                "model": "anthropic/claude-sonnet-5.5",
+                "choices": [{"finish_reason": "stop", "message": {"content": json.dumps(audit)}}],
+                "usage": {"cost": "1.50"}}})
+            artifacts[prefix + "legends/qwen-visual-plan.json"] = encode(audit)
+            core.reserve_call(article+"/"+operation, article, "visual_plan", "required_check", 2)
+            core.settle(article+"/"+operation, "1.50")
+            core.stage_result(article, "visual_plan", {"status": "blocked", "reason": LEGENDS_VISUAL_REASON})
         return core.db.serialize(), artifacts
 
 
@@ -179,6 +205,29 @@ class ChatResumeTest(unittest.TestCase):
         for bad in (["cinema/1"], ["legends/1", "legends/2", "legends/3"]):
             with self.assertRaises(CoreBlocked):
                 validate(encode({**row, "articles": bad}))
+
+    def test_scoped_paid_visual_replay(self):
+        row = request(schema=VISUAL_RETRY_SCHEMA, command="replay_legends_visual",
+                      articles=["legends/1", "legends/2"])
+        self.assertEqual(validate(encode(row)), row)
+        ledger, artifacts = paid_visual_fixture()
+        store = Store(row, ledger)
+        store.data.update(artifacts)
+        guard = lambda *a: lambda *b: 0
+        payload = preflight(store, row, "", bridge=bridge, guard_factory=guard)
+        self.assertEqual(payload["inputs"]["resume_ledger_revision"], REV)
+        self.assertEqual(payload["inputs"]["release_stages"],
+                         "legends/1:visual_plan:"+LEGENDS_VISUAL_REASON+
+                         ",legends/2:visual_plan:"+LEGENDS_VISUAL_REASON)
+        self.assertEqual(store.data[STATE], ledger)
+        for key in artifacts:
+            if "visual" not in key and "editorial_and_image_plan" not in key:
+                continue
+            broken = Store(row, ledger)
+            broken.data.update(artifacts)
+            del broken.data[key]
+            with self.assertRaisesRegex(CoreBlocked, "saved_legends_visual_not_verified"):
+                preflight(broken, row, "", bridge=bridge, guard_factory=guard)
 
     def test_dry_run_and_replay(self):
         store = Store(request())
