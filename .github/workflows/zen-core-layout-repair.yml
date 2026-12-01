@@ -3,7 +3,7 @@ on:
   workflow_dispatch:
   push:
     branches: [main]
-    paths: ['.github/workflows/zen-core-layout-repair.yml']
+    paths: ['.github/workflows/zen-core-layout-repair.yml', 'telegram-control/layout_repair.py']
 permissions:
   contents: read
 concurrency:
