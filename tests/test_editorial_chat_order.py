@@ -33,7 +33,7 @@ class OrderTests(unittest.TestCase):
                         "publicationAuthorized": False, "rssEnabled": False}
             if path == "/api/core/agent":
                 return {"enabled": True, "model": "anthropic/claude-sonnet-5.5",
-                        "perCall": 5, "messages": []}
+                        "perCall": 15, "messages": []}
             if path == "/api/core/agent/chat":
                 return {"message": {"id": ROW["id"], "status": "complete", "costVerified": True,
                                      "cost": 0.1, "proposal": None, "job": PLAN}}
@@ -52,3 +52,18 @@ class OrderTests(unittest.TestCase):
         with self.assertRaisesRegex(CoreBlocked, "proposal_not_confirmed"):
             propose(bad, ROW)
         self.assertNotIn("/api/core/agent/apply", calls)
+
+    def test_limit_above_owner_ceiling_never_submits(self):
+        def api(path, body):
+            if path == "/api/core/jobs":
+                return {"requestedMode": "autonomous", "stopped": False, "jobs": []}
+            if path == "/api/core/models":
+                m = {"revision": 5, "hash": ROW["modelHash"]}
+                return {"requested": m, "effective": m, "pendingSync": False,
+                        "publicationAuthorized": False, "rssEnabled": False}
+            if path == "/api/core/agent":
+                return {"enabled": True, "model": "anthropic/claude-sonnet-5.5",
+                        "perCall": 16, "messages": []}
+            raise AssertionError("Unexpected paid request")
+        with self.assertRaisesRegex(CoreBlocked, "agent_limit_mismatch"):
+            propose(api, ROW)
