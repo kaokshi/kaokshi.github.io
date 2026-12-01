@@ -6,6 +6,7 @@ import {buildSnapshot,snapshotBindings} from "./snapshot.mjs";
 import {activeDeployment,latestVersion,readBridgeProbe,verifyDeployedAssets,rollbackBody} from "./deploy-guard.mjs";
 import {HTML,CSS,JS} from "./ui.mjs";
 import {compareChatBalances} from "./account.mjs";
+import {applyApprovedModels} from "./model-cutover.mjs";
 const SCRIPT="zen-editorial-control";
 const account=process.env.CLOUDFLARE_ACCOUNT_ID||"";
 const cfToken=process.env.CLOUDFLARE_API_TOKEN||"";
@@ -354,6 +355,12 @@ async function main(){
  console.log("BALANCE_CONFIGURED="+Boolean(router));
  console.log("PRIVATE_ARTICLE_SNAPSHOT_CONNECTED");
  console.log("OWNER_START_REQUIRED");
+ if(process.env.ZEN_MODEL_CUTOVER_REQUEST){
+  stage="apply_approved_model_cutover";
+  requireOk(production&&!inspectOnly&&!testChat,"model_cutover_deployment_mode_invalid");
+  const rev=await applyApprovedModels(JSON.parse(process.env.ZEN_MODEL_CUTOVER_REQUEST),journalRequest,params.toString());
+  console.log("MODEL_CUTOVER_REQUESTED_REVISION="+rev);
+ }
  if(testChat){
   stage="verify_isolated_chat_paid_once";
   requireOk(av.independentBalance===true&&av.enabled===true&&av.limit===50&&av.perCall===5&&av.model==="anthropic/claude-sonnet-5.5","isolated_chat_test_precondition_failed");
