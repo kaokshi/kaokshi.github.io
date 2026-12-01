@@ -12,7 +12,7 @@ from PIL import Image
 from src.editorial_images import validate_plan
 from src.editorial_layout import arrange, layout_issues
 from src.editorial_memory import digest
-from src.editorial_package import package
+from src.editorial_package import package, dzen_clipboard_html, assert_compact_word_layout
 from src.editorial_http import Blocked
 from src.editorial_review import canonical, parse_article, structural_checks
 
@@ -137,6 +137,24 @@ class LayoutTests(unittest.TestCase):
             self.assertEqual(digest(text), report["text_sha256"])
             doc = Document(dest / "Статья.docx")
             self.assertEqual(len(doc.inline_shapes), 7)
+            assert_compact_word_layout(doc)
+            for p in doc.paragraphs:
+                self.assertEqual(p.paragraph_format.space_before, 0)
+                self.assertEqual(p.paragraph_format.space_after, 0)
+                self.assertEqual(p.paragraph_format.first_line_indent, 0)
+                self.assertIs(p.paragraph_format.keep_with_next, False)
+                self.assertTrue(p.text.strip() or p._p.xpath(".//w:drawing"))
+            ordered = [images[1], images[0], *images[2:]]
+            clipboard = dzen_clipboard_html(doc, ordered).decode()
+            self.assertEqual(clipboard.count('<p style="margin:0;padding:0;text-indent:0;'), len(doc.paragraphs) - 8)
+            self.assertEqual(clipboard.count('<img src="data:image/jpeg;base64,'), 7)
+            self.assertNotIn("<p></p>", clipboard)
+            doc.add_paragraph()
+            with self.assertRaisesRegex(ValueError, "docx_layout_spacing_invalid"):
+                assert_compact_word_layout(doc)
+            with self.assertRaisesRegex(ValueError, "dzen_clipboard_empty_spacer_paragraph"):
+                dzen_clipboard_html(doc, ordered)
+            doc.paragraphs[-1]._p.getparent().remove(doc.paragraphs[-1]._p)
             self.assertEqual(doc.paragraphs[1].text, "Оглавление")
             self.assertNotIn("", [p.text for p in doc.paragraphs
                                    if p.style.name != "Normal" and not p._p.xpath(".//w:drawing")])

@@ -67,6 +67,44 @@ def add_word_hyperlink(paragraph, label, url):
     paragraph._p.append(hyperlink)
 
 
+# Inline CSS is intentional: copying a fragment does not carry the page stylesheet.
+DZEN_BLOCK_STYLE = "margin:0;padding:0;text-indent:0;line-height:1.15;text-align:left"
+DZEN_IMAGE_STYLE = "display:block;max-width:100%;height:auto;margin:0;padding:0"
+
+
+def compact_word_layout(document):
+    """Remove inherited paragraph gaps and keep-with-next chains, not article content."""
+    from docx.shared import Pt
+    from docx.enum.text import WD_ALIGN_PARAGRAPH
+
+    for paragraph in document.paragraphs:
+        if not paragraph.text.strip() and not paragraph._p.xpath(".//w:drawing"):
+            raise ValueError("docx_empty_spacer_paragraph")
+        fmt = paragraph.paragraph_format
+        fmt.space_before = Pt(0)
+        fmt.space_after = Pt(0)
+        fmt.line_spacing = 1.15
+        fmt.first_line_indent = Pt(0)
+        fmt.left_indent = Pt(0)
+        fmt.right_indent = Pt(0)
+        fmt.keep_with_next = False
+        fmt.keep_together = False
+        fmt.page_break_before = False
+        paragraph.alignment = WD_ALIGN_PARAGRAPH.LEFT
+    return document
+
+
+def assert_compact_word_layout(document):
+    for paragraph in document.paragraphs:
+        fmt = paragraph.paragraph_format
+        if (not paragraph.text.strip() and not paragraph._p.xpath(".//w:drawing")
+                or any(getattr(fmt, key) != 0 for key in ("space_before", "space_after",
+                    "first_line_indent", "left_indent", "right_indent"))
+                or fmt.keep_with_next is not False or fmt.keep_together is not False
+                or fmt.page_break_before is not False or fmt.line_spacing != 1.15):
+            raise ValueError("docx_layout_spacing_invalid")
+
+
 def package(folder, title, version, report, images, image_folder, summary):
     from docx import Document
     from docx.shared import Inches
@@ -159,6 +197,7 @@ def package(folder, title, version, report, images, image_folder, summary):
     out.append("</html>")
     html = "\n".join(out)
     doc_file = io.BytesIO()
+    compact_word_layout(document)
     document.save(doc_file)
     word = doc_file.getvalue()
 
@@ -170,6 +209,7 @@ def package(folder, title, version, report, images, image_folder, summary):
     checker = ArticleHTML()
     checker.feed(html)
     reopened = Document(io.BytesIO(word))
+    assert_compact_word_layout(reopened)
     doc_text = "\n".join(p.text for p in reopened.paragraphs[1:]
                          if p.text and p.style.name in {"Heading 2", "Normal"})
     image_refs = [f'images/{row["file"]}' for row in ordered]
@@ -227,10 +267,10 @@ def dzen_clipboard_html(document, ordered):
             if part is None or part.content_type != "image/jpeg" or digest(part.blob) != row["sha256"]:
                 raise ValueError("dzen_clipboard_image_integrity_failed")
             encoded = b64encode(part.blob).decode("ascii")
-            fragments.append(f'<p><img src="data:image/jpeg;base64,{encoded}" alt=""></p>')
+            fragments.append(f'<p style="{DZEN_BLOCK_STYLE}"><img src="data:image/jpeg;base64,{encoded}" alt="" style="{DZEN_IMAGE_STYLE}"></p>')
             continue
         if not paragraph.text.strip():
-            continue
+            raise ValueError("dzen_clipboard_empty_spacer_paragraph")
         tag = {"Title": "h1", "Heading 1": "h2", "Heading 2": "h2"}.get(paragraph.style.name, "p")
         blocks = []
         for item in paragraph.iter_inner_content():
@@ -240,12 +280,12 @@ def dzen_clipboard_html(document, ordered):
             elif getattr(item, "bold", False):
                 content = f"<strong>{content}</strong>"
             blocks.append(content)
-        fragments.append(f"<{tag}>{''.join(blocks)}</{tag}>")
+        fragments.append(f'<{tag} style="{DZEN_BLOCK_STYLE}">{"".join(blocks)}</{tag}>')
     if next(images, None) is not None:
         raise ValueError("dzen_clipboard_image_layout_invalid")
     return ('<!doctype html><html lang="ru"><meta charset="utf-8"><title>Вставить с иллюстрациями</title>'
             '<style>body{max-width:740px;margin:2rem auto;padding:0 1rem;font:18px/1.5 system-ui}'
-            'img{max-width:100%;height:auto}button{font:inherit}</style>'
+            'img{max-width:100%;height:auto}main p,main h1,main h2{margin:0;padding:0}button{font:inherit}</style>'
             '<button type="button" id="copy">Скопировать текст и иллюстрации</button>'
             '<p id="result" role="status"></p><main id="article">' + "".join(fragments) + '</main>'
             '<script>const article=document.getElementById("article");'
