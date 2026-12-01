@@ -401,6 +401,7 @@ class Session:
     def __init__(self, core, article, *, target=None, guard=None, account=None):
         self.core, self.article, self.target = core, article, target
         self._assets = {}
+        self._checkpoint_reads = {}
         self.paid_call_cutoff = None
         self.seedream_private = False
         self.private_photo_review = False
@@ -419,10 +420,17 @@ class Session:
             raise CoreBlocked("manual_next_stage_required")
 
     def read(self, name):
-        return self.core.store.read(self.prefix + name)[0]
+        if name in self._checkpoint_reads:
+            return self._checkpoint_reads[name]
+        raw = self.core.store.read(self.prefix + name)[0]
+        if raw is not None and name.endswith((".json", ".md")) and len(raw) <= 128_000:
+            self._checkpoint_reads[name] = raw
+        return raw
 
     def save(self, name, data):
         self.core.store.immutable(self.prefix + name, data)
+        if name.endswith((".json", ".md")) and len(data) <= 128_000:
+            self._checkpoint_reads[name] = data
 
     def evidence(self, filename, data):
         # Stage artifacts are immutable. Diagnostic records can contain nondeterministic metadata.

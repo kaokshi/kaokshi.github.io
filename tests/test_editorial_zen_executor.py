@@ -77,6 +77,26 @@ class ExecutorTest(unittest.TestCase):
             write.assert_called_once()
             read.assert_called_once_with("fixture")
 
+    def test_storage_distinguishes_rate_limits_from_access_denials(self):
+        store = GitHubStore("fixture")
+        for headers, code in (({"X-RateLimit-Remaining": "0"}, "cloud_storage_rate_limited"),
+                              ({"Retry-After": "30"}, "cloud_storage_rate_limited"),
+                              ({}, "cloud_http_403")):
+            error = HTTPError("https://api.github.com", 403, "synthetic denial", headers, None)
+            with patch.object(store.opener, "open", side_effect=error) as transport:
+                with self.assertRaisesRegex(CoreBlocked, code):
+                    store.api("/fixture")
+                transport.assert_called_once()
+
+    def test_session_reuses_archived_checkpoints_without_caching_misses(self):
+        session = Session(self.cloud, self.article)
+        with patch.object(self.store, "read", wraps=self.store.read) as read:
+            self.assertIsNone(session.read("fixture.json"))
+            self.store.immutable(session.prefix + "fixture.json", b"fixture")
+            self.assertEqual(session.read("fixture.json"), b"fixture")
+            self.assertEqual(session.read("fixture.json"), b"fixture")
+            self.assertEqual(read.call_count, 3)  # two requests plus the fake store CAS
+
     def test_paid_visual_plan_is_matched_against_exact_historical_request(self):
         from src.editorial_memory import digest
         from src.editorial_routerai_two_articles import chat_payload, json_bytes

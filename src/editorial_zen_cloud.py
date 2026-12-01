@@ -57,6 +57,10 @@ class GitHubStore:
                     return None
                 if payload is not None and exc.code in (409, 422):
                     raise Conflict("cloud_compare_and_swap_conflict") from None
+                headers = exc.headers or {}
+                if exc.code == 429 or (exc.code == 403 and (
+                        headers.get("Retry-After") or headers.get("X-RateLimit-Remaining") == "0")):
+                    raise StorageUnavailable("cloud_storage_rate_limited") from None
                 if not 500 <= exc.code < 600:
                     raise CoreBlocked(f"cloud_http_{exc.code}") from None
             except (URLError, OSError, ValueError):
