@@ -811,7 +811,10 @@ def illustrate(spend, save, report, channel, article, title, visual, scenes, ind
         film_candidates = None
         diagram_alternative = (scene_diagram_replacement(scene, records)
                                if scene["kind"] == "diagram" else None)
-        last = 1 if repairs is not None else (5 if active_policy() != "v1" else 3)
+        if repairs is None:
+            last = 5 if active_policy() != "v1" else 3
+        else:
+            last = 2 if film and repair_round == 2 else 1
         repaired_brief = False
         for attempt in range(first_attempt, last + 1):
             if diagram_alternative and attempt == 2:

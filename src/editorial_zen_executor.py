@@ -71,7 +71,7 @@ def classify(step, role):
         return "qa", "required_check", None
     if role == "brain" and (step in {"science-image-repair", "science-cover-repair",
                                     "cinema-image-repair", "cinema-image-repair-final"} or
-                             re.fullmatch(r"image-\d{2}-repair(?:-2)?-attempt-1-(qas|scene-review)", step)):
+                             re.fullmatch(r"image-\d{2}-repair(?:-attempt-1|-2-attempt-[12])-(qas|scene-review)", step)):
         return "images", "required_check", None
     image = re.fullmatch(r"image-(\d{2})-attempt-([1-5])(?:-(qas|scene-review|correction|retry-check|revised-brief|revised-brief-check))?", step)
     if image and role == "image" and not image[3]:
