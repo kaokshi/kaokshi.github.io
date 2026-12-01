@@ -10,7 +10,9 @@ from tests.test_editorial_zen_executor import Store
 root = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(root / "telegram-control"))
 import intake_runner as runner
-from intake_client import build_receipt
+from intake_client import build_receipt, accept
+from src.editorial_zen_core import settings_canonical
+import hashlib
 
 
 class RunnerTest(unittest.TestCase):
@@ -47,6 +49,38 @@ class RunnerTest(unittest.TestCase):
             self.assertEqual(stage, {"id": "images", "status": "not_started"})
 
         CloudCore(self.store).access(exercise)
+
+    def test_future_models_guard_leaves_existing_order_immutable(self):
+        cloud = CloudCore(self.store)
+        def envelope(job, settings=None):
+            data = {"schema": "zen-core/intake-v1", "mode": "intents_only",
+                    "executionEnabled": False, "publicationAuthorized": False, "rssEnabled": False,
+                    "intent": {"id": job, "mode": "autonomous", "releaseAt": None, "plan": {
+                        "items": [{"channel": "cinema", "count": 1}], "day": None, "instructions": "Synthetic fixture"}}}
+            if settings is not None:
+                data["editorialSettings"] = settings
+            return data
+        def settings(models, revision):
+            reasoning = {r: "off" for r in models}
+            return {"models": {"revision": revision, "value": models,
+                               "hash": hashlib.sha256(settings_canonical(models, reasoning).encode()).hexdigest()},
+                    "reasoning": reasoning}
+        target = cloud.access(lambda c: c.policy["future_order_models"])
+        legacy = {**target, "plan": "qwen/qwen3.6-plus", "draft": "anthropic/claude-sonnet-5.5",
+                  "visual_plan": "qwen/qwen3.6-plus"}
+        old = envelope("fixture-old", settings(legacy, 0))
+        cloud.access(lambda c: accept(c, old, "fixture-old"), change=True)
+        before = self.store.read(STATE)
+        cloud.access(lambda c: accept(c, old, "fixture-old", enforce_future_models=True), change=True)
+        self.assertEqual(self.store.read(STATE), before)
+        for pin in (None, settings(legacy, 1), settings(target, 0)):
+            with self.assertRaisesRegex(CoreBlocked, "new_order_model_policy_pending"):
+                cloud.access(lambda c: accept(c, envelope("fixture-new", pin), "fixture-new",
+                                              enforce_future_models=True), change=True)
+            self.assertEqual(self.store.read(STATE), before)
+        fresh = envelope("fixture-new", settings(target, 1))
+        cloud.access(lambda c: accept(c, fresh, "fixture-new", enforce_future_models=True), change=True)
+        self.assertEqual(len(cloud.access(lambda c: c.snapshot())["jobs"]), 2)
 
     def test_no_checkpoint_write_on_empty_queue(self):
         raw = self.store.read(STATE)

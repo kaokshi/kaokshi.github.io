@@ -10,6 +10,13 @@
   "private_photo_rights_review": true,
   "seedream_channels": ["legends"],
   "private_executor_available": true,
+  "future_order_models": {
+    "plan": "anthropic/claude-sonnet-5.5",
+    "draft": "google/gemini-3.5-flash",
+    "edit": "deepseek/deepseek-v4-pro-0813",
+    "visual_plan": "anthropic/claude-sonnet-5.5",
+    "images": "bytedance-seed/seedream-5-0-flash"
+  },
   "execution_enabled": false,
   "publication_enabled": false,
   "rss_enabled": false

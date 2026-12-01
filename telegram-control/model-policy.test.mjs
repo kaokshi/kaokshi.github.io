@@ -33,6 +33,21 @@ test("the catalogue offers the Claude family and the existing models", () => {
  assert.equal(opus.priceVerified, false, "a price is only known after the live snapshot");
 });
 
+test("Gemini can be selected in a new verified revision without changing revision zero", async () => {
+ const {storage}=fixture();
+ const target={...DEFAULT_MODELS,plan:"anthropic/claude-sonnet-5.5",draft:"google/gemini-3.5-flash",visual_plan:"anthropic/claude-sonnet-5.5"};
+ const catalogue=verified([...new Set(Object.values(target))]);
+ assert.equal(validateModels(target,defaultCatalogue()).ok,false);
+ const old=await pinFor(storage);
+ const written=await writeModels(storage,{confirm:true,revision:0,action:"set",models:target},now,catalogue);
+ assert.equal(written.status,200);
+ assert.equal((await pinFor(storage)).models.hash,old.models.hash);
+ const hash=await policyHash(target,DEFAULT_REASONING_POLICY);
+ assert.equal((await acknowledgeExecutor(storage,{revision:1,hash},now)).ok,true);
+ assert.equal((await pinFor(storage)).models.hash,hash);
+ assert.equal(old.models.revision,0);
+});
+
 test("every role lists the text candidates and the image role only the image model", () => {
  const plan = ROLES.find(r => r.id === "plan");
  assert.ok(plan.candidates.includes("anthropic/claude-opus-5.5"));

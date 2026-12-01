@@ -19,6 +19,7 @@ MODELS = {
 # Candidates the owner may choose between. Only a model whose price the live
 # /models snapshot verified may be used, and the snapshot itself is the gate.
 TEXT_CANDIDATES = {
+    "google/gemini-3.5-flash",
     "qwen/qwen3.6-plus",
     "anthropic/claude-haiku-5.5",
     "anthropic/claude-sonnet-5.5",
