@@ -154,6 +154,28 @@ class ChatResumeTest(unittest.TestCase):
         self.assertEqual(process(store, "", "", **args), "claim_requires_reconciliation")
         self.assertEqual(len(calls), 1)
 
+    def test_safe_preflight_diagnostics_and_no_claim(self):
+        for enabled in (False, True):
+            for error, expected in (
+                (CoreBlocked("resume_ledger_changed"), "resume_ledger_changed"),
+                (CoreBlocked("resume_budget_blocked"), "resume_budget_blocked"),
+                (CoreBlocked("chat_bridge_account_http_403"), "chat_bridge_account_http_403"),
+                (CoreBlocked("recovery_state_changed"), "recovery_state_changed"),
+                (CoreBlocked("PRIVATE_FIXTURE_SECRET"), "resume_preflight_unavailable"),
+                (RuntimeError("resume_budget_blocked"), "resume_preflight_unavailable"),
+            ):
+                with self.subTest(enabled=enabled, expected=expected):
+                    store = Store(request())
+                    def blocked(*args):
+                        raise error
+                    self.assertEqual(process(store, "", "", enabled=enabled,
+                                             clock=lambda: NOW, planner=blocked,
+                                             submit=lambda *a: self.fail("blocked preflight dispatched")), "blocked")
+                    receipt = json.loads(store.data[RECEIPTS + ID + ".json"])
+                    self.assertEqual(receipt["reason"], expected)
+                    self.assertNotIn("PRIVATE_FIXTURE_SECRET", json.dumps(receipt))
+                    self.assertNotIn(CLAIMS + ID + ".json", store.data)
+
     def test_expired_never_calls_planner(self):
         store = Store(request())
         def forbidden(*a):
