@@ -759,7 +759,106 @@ def cinema_image_repair(spend, checkpoints, article, title, film, scenes, failur
     return repaired
 
 
-def illustrate(spend, save, report, channel, article, title, visual, scenes, index, path, reserve_next, records, *, skip_cover=False, prior_section_attempt=False, checkpoints=None, film=None, film_registry=None, photo_cache=None, repairs=None, repair_round=1):
+def validate_cinema_gallery_selection(reply, context, candidates, scenes, registry_rows):
+    """Require one distinct, provenance-bound candidate and literal text anchor per slot."""
+    expected = {entry["slot"]: entry["text"] for entry in context}
+    selections = reply.get("images")
+    if (not isinstance(selections, list) or len(selections) != len(expected)
+            or any(not isinstance(row, dict) or type(row.get("slot")) is not int
+                   or type(row.get("candidate")) is not int for row in selections)
+            or {row["slot"] for row in selections} != expected.keys()
+            or len({row["candidate"] for row in selections}) != len(selections)):
+        raise UnsafeToTest("image_semantic_review_rejected")
+    repairs, selected = {}, {}
+    for row in selections:
+        slot, choice = row["slot"], row["candidate"]
+        if not 0 <= choice < len(candidates):
+            raise UnsafeToTest("image_semantic_review_rejected")
+        sha = candidates[choice]
+        if sha not in registry_rows:
+            raise UnsafeToTest("film_still_unavailable")
+        subject, brief, anchor = (field(row, name, limit) for name, limit in
+                                  (("subject", 240), ("brief", 900), ("anchor", 350)))
+        if cinema_title_card(subject) or not anchor_in_section(anchor, expected[slot]):
+            raise UnsafeToTest("image_semantic_review_rejected")
+        repairs[slot] = {**scenes[slot], "subject": subject, "brief": brief, "anchor": anchor}
+        selected[slot] = registry_rows[sha]
+    return repairs, selected
+
+
+def cinema_gallery_recovery(spend, checkpoints, article, title, film, registry, scenes, failures, rows, reserve):
+    """One bounded, immutable, pixel-grounded recovery after the existing brief-based attempts."""
+    operation = "cinema-gallery-recovery"
+    key = f"inputs/{operation}.json"
+    registry_rows = {row["sha256"]: row for row in registered_stills(film, registry)}
+    raw = checkpoints.read(key)
+    if raw is None:
+        accepted = {row["original_sha256"] for row in rows}
+        cache, rankings = {}, []
+        context = []
+        for slot in sorted(failures):
+            section = article["sections"][slot - 1] if slot else {"paragraphs": article["intro"]}
+            context.append({"slot": slot, "text": " ".join(section["paragraphs"]),
+                            "heading": section.get("heading", title)})
+            pool = [row for row in still_candidates(scenes[slot], film, registry)
+                    if row["sha256"] not in accepted]
+            rankings.append(ranked_film_stills(cache, film, unique_stills(pool)[:24],
+                                              scenes[slot]["subject"], checkpoints.shared_asset))
+        # Interleave rankings so one section cannot consume the entire gallery.
+        picked = {}
+        for rank in range(24):
+            for ranked in rankings:
+                if rank < len(ranked):
+                    image, _ = ranked[rank]
+                    picked.setdefault(digest(image), image)
+                    if len(picked) >= 16:
+                        break
+            if len(picked) >= 16:
+                break
+        if len(picked) < len(context):
+            raise UnsafeToTest("image_semantic_review_rejected")
+        previews = [thumbnail(decode_candidate(image)[0]) for image in picked.values()]
+        raw = json_bytes({"film": film["qid"], "context": context, "candidates": list(picked),
+                          "pictures": [contact_sheet(previews[i:i + 8])
+                                       for i in range(0, len(previews), 8)]})
+        checkpoints.save(key, raw)
+    frozen = json.loads(raw)
+    if (frozen["film"] != film["qid"] or not set(failures).issubset(
+            {entry["slot"] for entry in frozen["context"]})
+            or len(frozen["candidates"]) != len(set(frozen["candidates"]))
+            or not 1 <= len(frozen["candidates"]) <= 16
+            or any(sha not in registry_rows for sha in frozen["candidates"])):
+        raise UnsafeToTest("image_semantic_review_rejected")
+    reply = object_response(spend.chat("cinema", operation, "brain", (
+        "Выбери только реальные кадры из приложенной проверенной галереи этого фильма. "
+        "Каждый контактный лист содержит до восьми кадров в порядке слева направо, сверху вниз, "
+        "четыре в строке. Нумерация с 0, второй лист начинается с 8. "
+        "Для каждого недостающего слота выбери свой уникальный номер. "
+        "Найди один действительно видимый элемент, который содержательно связан с текстом раздела; "
+        "не требуй заданной палитры, освещения, позы, композиции или всех упомянутых персонажей сразу. "
+        "Не утверждай, что кадр доказывает детали, которые текст называет непроверенными. "
+        "Не используй постеры, логотипы, титры, дубликаты или кадр без смысловой связи. "
+        "Опиши только наблюдаемое на выбранном кадре в subject и brief. "
+        "В anchor приведи дословную цитату из соответствующего текста. "
+        "Если подходящего кадра нет, укажи candidate:null, не выдумывай совпадение. "
+        f"Фильм: {film['original_title']} ({film['year']}). "
+        f"Количество кадров: {len(frozen['candidates'])}. "
+        f"Разделы: {json.dumps(frozen['context'], ensure_ascii=False)}. "
+        'Ответ JSON {"images":[{"slot":1,"candidate":0,"subject":"видимый объект",'
+        '"brief":"что видно на кадре","anchor":"цитата"}]}.'
+    ), 2500, pictures=tuple(frozen["pictures"]), reserve=reserve))
+    return validate_cinema_gallery_selection(reply, frozen["context"], frozen["candidates"], scenes, registry_rows)
+
+
+CINEMA_GALLERY_REVIEW = (
+    "Для кино: происхождение кадра уже проверено по официальному источнику и контрольной сумме. "
+    "Отсутствие логотипа или водяного знака не является дефектом. "
+    "Не переноси на кино требования научной фотографии; не считай спецэффекты доказательством "
+    "генерации ИИ. Сохраняй строгую проверку наблюдаемой смысловой связи, видимых дефектов и дублей. "
+)
+
+
+def illustrate(spend, save, report, channel, article, title, visual, scenes, index, path, reserve_next, records, *, skip_cover=False, prior_section_attempt=False, checkpoints=None, film=None, film_registry=None, photo_cache=None, repairs=None, repair_round=1, gallery_stills=None):
     rows, previews = [], []
     report["image_attempt_failures"] = {}
     failed = [0] if skip_cover else []
@@ -770,6 +869,9 @@ def illustrate(spend, save, report, channel, article, title, visual, scenes, ind
     photo_cache = {} if photo_cache is None else photo_cache
     private_review = getattr(checkpoints, "private_photo_review", False) is True
     accepted_images = {}
+    if gallery_stills is not None and (not film or repair_round != 3 or repairs is None
+                                       or set(gallery_stills) != set(repairs)):
+        raise UnsafeToTest("cinema_gallery_recovery_invalid")
     if repairs is not None:
         for slot in range(len(scenes)):
             accepted = checkpoints.image(slot, path / channel / "images")
@@ -808,6 +910,10 @@ def illustrate(spend, save, report, channel, article, title, visual, scenes, ind
                           if row["sha256"] not in {image["original_sha256"] for image in previous_images}]
                          if film else [])
         unused_stills = unique_stills(unused_stills) if film else []
+        if gallery_stills is not None:
+            chosen = gallery_stills[slot]
+            unused_stills = [chosen] if chosen["sha256"] not in {
+                image["original_sha256"] for image in previous_images} else []
         film_candidates = None
         diagram_alternative = (scene_diagram_replacement(scene, records)
                                if scene["kind"] == "diagram" else None)
@@ -823,8 +929,8 @@ def illustrate(spend, save, report, channel, article, title, visual, scenes, ind
                 if substitute and substitute.brief:
                     scene["brief"] = substitute.brief
             prefix = f"image-{slot:02d}" + ("-repair" if repairs is not None else "")
-            if repair_round == 2:
-                prefix += "-2"
+            if repair_round in (2, 3):
+                prefix += f"-{repair_round}"
             stage = f"{prefix}-attempt-{attempt}"
             report["stage"] = f"{channel}/{stage}"
             issues, pixels, captions, preview, row = [], {}, "", None, None
@@ -903,6 +1009,8 @@ def illustrate(spend, save, report, channel, article, title, visual, scenes, ind
                             failed.append(slot)
                             break
                         continue
+                if gallery_stills is not None and digest(raw) != gallery_stills[slot]["sha256"]:
+                    raise UnsafeToTest("image_attempt_artifact_integrity_failed")
                 save(filename, raw)
             record = {"slot": slot, "attempt": attempt, "prompt": prompt, "asset": metadata,
                       "original_sha256": digest(raw), "status": "pending"}
@@ -987,6 +1095,7 @@ def illustrate(spend, save, report, channel, article, title, visual, scenes, ind
                     "Маркировка ИИ добавляется программно. Отсутствие водяного знака не дефект. "
                     + (IMAGE_REVIEW_V2 if active_policy() != "v1" else
                        "При неясном соответствии или сомнительной физике отклони. ") +
+                    + (CINEMA_GALLERY_REVIEW if gallery_stills is not None else "") +
                     f"Проверенные материалы: {source_context(records)}. "
                     f"Источник схемы, если есть: {metadata.get('source') if scene['kind'] == 'diagram' else None}. "
                     'Верни JSON {"passed":boolean,"issues":[строки],"evidence":"видимое основание вердикта",'
@@ -1011,6 +1120,7 @@ def illustrate(spend, save, report, channel, article, title, visual, scenes, ind
                     f"Роль: {scene['kind']}. Цель: {scene['subject']}. "
                     "Назови наблюдаемый элемент и точный фрагмент текста, которому он соответствует. "
                     "Проверь видимые дефекты и, для научпопа, предметную точность. Отклони при сомнении. "
+                    + (CINEMA_GALLERY_REVIEW if gallery_stills is not None else "") +
                     f"Источники: {source_context(records)}. "
                     'Только JSON {"passed":boolean,"issues":[строки],"evidence":"основание"}.'
                 ), 700, pictures=(preview,), reserve=reserve))
@@ -1630,6 +1740,18 @@ def evaluate_channel(channel, spend, save, report, index, path, catalogue, prior
                                                 index, path, other_images, records, checkpoints=checkpoints,
                                                 film=film, film_registry=film_registry, repairs=final_repair,
                                                 repair_round=2)
+    if failed and checkpoints and film and active_policy() != "v1" and all(
+            report["image_attempt_failures"][slot]["reason"] in {
+                "image_semantic_review_rejected", "film_stills_exhausted", "image_local_check_failed"
+            } for slot in failed):
+        failures = {slot: report["image_attempt_failures"][slot] for slot in failed}
+        report["stage"] = "cinema/cinema-gallery-recovery"
+        gallery_repairs, chosen_stills = cinema_gallery_recovery(
+            spend, checkpoints, article, title, film, film_registry, scenes, failures, rows, reserve)
+        rows, previews, failed = illustrate(
+            spend, save, report, channel, article, title, visual, scenes, index, path, other_images, records,
+            checkpoints=checkpoints, film=film, film_registry=film_registry, repairs=gallery_repairs,
+            repair_round=3, gallery_stills=chosen_stills)
     status["accepted_images"] = len(rows)
     if failed:
         causes = [report["image_attempt_failures"][slot] for slot in failed]
