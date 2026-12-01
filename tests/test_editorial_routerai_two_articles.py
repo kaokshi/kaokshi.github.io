@@ -300,6 +300,34 @@ if __name__ == "__main__":
 
 
 class CinemaPlanFixtureTest(unittest.TestCase):
+    def test_cinema_recovery_keeps_the_movie_and_requires_anchors_for_missing_slots(self):
+        film = {"original_title": "Synthetic Film", "year": 2001}
+        scene = {"kind": "photo", "subject": "Film logo", "section": 1}
+        scenes = [scene, {"kind": "photo", "subject": "Keep this slot", "section": 1}, scene]
+        spend = Mock()
+        result = {"subject": "A character opens a door", "brief": "A verified scene",
+                  "anchor": "a character opens a door"}
+        second = {"subject": "A coat on a chair", "brief": "Another verified scene", "anchor": "a coat on a chair"}
+        spend.chat.return_value = two.json_bytes({"images": [{**result, "slot": 0}, {**second, "slot": 2}]}).decode()
+        article = {"intro": ["In the opening, a character opens a door."],
+                   "sections": [{"paragraphs": ["Keep this section"]}, {"paragraphs": ["There is a coat on a chair."]}]}
+        failures = {slot: {"reason": "image_semantic_review_rejected",
+                           "stage": f"cinema/image-{slot:02d}-attempt-5"} for slot in (0, 2)}
+        saved = {}
+        checkpoint = Mock()
+        checkpoint.read.side_effect = saved.get
+        checkpoint.save.side_effect = saved.__setitem__
+        fixed = two.cinema_image_repair(spend, checkpoint, article, "Synthetic title", film,
+                                       scenes, failures, Decimal(0))
+        self.assertEqual(fixed, {0: {**scene, **result}, 2: {**scene, **second}})
+        self.assertIn("Synthetic Film (2001)", spend.chat.call_args.args[3])
+        self.assertNotIn("Keep this slot", spend.chat.call_args.args[3])
+        second["anchor"] = "An unrelated invented scene"
+        spend.chat.return_value = two.json_bytes({"images": [{**result, "slot": 0}, {**second, "slot": 2}]}).decode()
+        with self.assertRaisesRegex(two.UnsafeToTest, "cinema_image_repair_plan_invalid"):
+            two.cinema_image_repair(spend, checkpoint, article, "Synthetic title", film, scenes, failures, Decimal(0))
+        checkpoint.save.assert_called_once()
+
     def test_cinema_plan_cannot_request_a_logo_as_a_film_still(self):
         image = {"subject": "Official film title logo on dark cinematic background",
                  "brief": "Synthetic image brief", "anchor": "Synthetic intro"}

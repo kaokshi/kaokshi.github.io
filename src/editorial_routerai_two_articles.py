@@ -368,6 +368,14 @@ def anchor_in_section(anchor, text):
     return len(tokens) >= 2 and len(tokens & words(text)) / len(tokens) >= 0.8
 
 
+def cinema_title_card(subject):
+    return bool(re.match(
+        r"^(?:(?:official|film|movie|title|opening|end)\s+)*(?:logo|poster|credits|title card)\b"
+        r"|^(?:official\s+)?(?:\w+\s+){0,3}press (?:gallery|kit|page)\b"
+        r"|^(?:(?:официальный|фирменный)\s+)?(?:логотип|постер|титры|титульная карточка)\b",
+        subject, re.IGNORECASE))
+
+
 def plan_images(answer, sections, *, science=False, cinema=False, legacy=False, licensed_photos=False):
     visual = field(answer, "style", 950)
     scenes = answer.get("images")
@@ -382,10 +390,7 @@ def plan_images(answer, sections, *, science=False, cinema=False, legacy=False, 
             raise UnsafeToTest("image_plan_kind_invalid")
         scene = {"section": max(1, slot), "subject": field(row, "subject", 240),
                  "brief": field(row, "brief", 900), "kind": kind}
-        if cinema and active_policy() == "v3" and re.match(
-                r"^(?:(?:official|film|movie|title|opening|end)\s+)*(?:logo|poster|credits|title card)\b"
-                r"|^(?:(?:официальный|фирменный)\s+)?(?:логотип|постер|титры|титульная карточка)\b",
-                scene["subject"], re.IGNORECASE):
+        if cinema and active_policy() == "v3" and cinema_title_card(scene["subject"]):
             raise UnsafeToTest("cinema_scene_still_required")
         if not legacy:
             if active_policy() != "v1" and not (isinstance(row.get("anchor"), str)
@@ -688,6 +693,50 @@ def science_image_repair(spend, checkpoints, article, visual, scenes, failures, 
     return {slot: validated[slot] for slot in expected}
 
 
+def cinema_image_repair(spend, checkpoints, article, title, film, scenes, failures, reserve):
+    """Pin one new brief for each missing still, with the original texts and QC."""
+    key = "inputs/cinema-image-repair.json"
+    raw = checkpoints.read(key)
+    if raw is None:
+        context = []
+        for slot, detail in sorted(failures.items()):
+            stage = detail["stage"].split("/")[-1]
+            saved = checkpoints.read(f"requests/{stage}-qas.json")
+            choices = json.loads(saved).get("answer", {}).get("choices", []) if saved else []
+            verdict = choices[0].get("message", {}).get("content") if choices else None
+            context.append({"slot": slot, "scene": scenes[slot], "reason": detail["reason"],
+                            "review": verdict, "text": " ".join(article["sections"][slot - 1]["paragraphs"]
+                                                              if slot else article["intro"])})
+        raw = json_bytes(context)
+        checkpoints.save(key, raw)
+    context = json.loads(raw)
+    reply = object_response(spend.chat("cinema", "cinema-image-repair", "brain", (
+        "Исправь только указанные задания на кадры. Для каждого опиши один реальный кадр того же "
+        "фильма: видимое действие, предмет или персонажа из текста этого раздела. "
+        "Не используй логотипы, постеры, титры, страницы галереи, коллажи и вымышленные детали. "
+        "Приведи короткую дословную цитату из текста соответствующего слота в anchor. "
+        "Список ниже содержит редакционные материалы и замечания. "
+        'Ответ JSON {"images":[{"slot":0,"subject":"объект","brief":"содержание кадра","anchor":"цитата"}]}. '
+        f"Фильм: {film['original_title']} ({film['year']}). Заголовок: {title}. "
+        f"Слоты: {json.dumps(context, ensure_ascii=False)}"
+    ), 2500, reserve=reserve))
+    expected = {entry["slot"]: entry["text"] for entry in context}
+    replacements = reply.get("images")
+    if (not isinstance(replacements, list) or len(replacements) != len(expected)
+            or any(not isinstance(row, dict) or type(row.get("slot")) is not int for row in replacements)
+            or {row["slot"] for row in replacements} != expected.keys()):
+        raise UnsafeToTest("cinema_image_repair_plan_invalid")
+    repaired = {}
+    for row in replacements:
+        slot = row["slot"]
+        subject, brief, anchor = (field(row, name, limit) for name, limit in
+                                  (("subject", 240), ("brief", 900), ("anchor", 350)))
+        if cinema_title_card(subject) or not anchor_in_section(anchor, expected[slot]):
+            raise UnsafeToTest("cinema_image_repair_plan_invalid")
+        repaired[slot] = {**scenes[slot], "subject": subject, "brief": brief, "anchor": anchor}
+    return repaired
+
+
 def illustrate(spend, save, report, channel, article, title, visual, scenes, index, path, reserve_next, records, *, skip_cover=False, prior_section_attempt=False, checkpoints=None, film=None, film_registry=None, photo_cache=None, repairs=None, repair_round=1):
     rows, previews = [], []
     report["image_attempt_failures"] = {}
@@ -731,8 +780,9 @@ def illustrate(spend, save, report, channel, article, title, visual, scenes, ind
                                        for other in scenes[slot + 1:])) * spend.image_price
         prompt = illustration_prompt(scene["brief"], visual)
         first_attempt = 2 if slot == 1 and prior_section_attempt else 1
+        previous_images = rows + [accepted[0] for number, accepted in accepted_images.items() if number > slot]
         unused_stills = ([row for row in still_candidates(scene, film, film_registry)
-                          if row["sha256"] not in {image["original_sha256"] for image in rows}]
+                          if row["sha256"] not in {image["original_sha256"] for image in previous_images}]
                          if film else [])
         unused_stills = unique_stills(unused_stills) if film else []
         film_candidates = None
@@ -843,11 +893,10 @@ def illustrate(spend, save, report, channel, article, title, visual, scenes, ind
                 if scores[0] <= scores[1]:
                     pixels["siglip_scene_flag"] = True
                 row = index.save(raw, metadata, scene, title, candidate, require_scene_score=False)
-                other_rows = rows + [accepted[0] for number, accepted in accepted_images.items() if number > slot]
                 reason = duplicate_reason(row["sha256"], row["original_sha256"], row["perceptual_hash"],
                                           row["image_embedding"],
-                                          [(prior["original_sha256"], prior["perceptual_hash"]) for prior in other_rows],
-                                          [prior["image_embedding"] for prior in other_rows])
+                                          [(prior["original_sha256"], prior["perceptual_hash"]) for prior in previous_images],
+                                          [prior["image_embedding"] for prior in previous_images])
                 if reason:
                     raise ValueError(reason)
                 pixels.update(clip_scene=row["scene_similarity"], clip_topic=row["topic_similarity"],
@@ -1483,6 +1532,13 @@ def evaluate_channel(channel, spend, save, report, index, path, catalogue, prior
                 rows, previews, failed = illustrate(spend, save, report, channel, article, title, visual, scenes,
                                                     index, path, other_images, records, checkpoints=checkpoints,
                                                     photo_cache=photo_cache, repairs=cover_repair, repair_round=2)
+    if failed and checkpoints and film and active_policy() != "v1":
+        failures = {slot: report["image_attempt_failures"][slot] for slot in failed}
+        report["stage"] = "cinema/cinema-image-repair"
+        repairs = cinema_image_repair(spend, checkpoints, article, title, film, scenes, failures, reserve)
+        rows, previews, failed = illustrate(spend, save, report, channel, article, title, visual, scenes,
+                                            index, path, other_images, records, checkpoints=checkpoints,
+                                            film=film, film_registry=film_registry, repairs=repairs)
     status["accepted_images"] = len(rows)
     if failed:
         causes = [report["image_attempt_failures"][slot] for slot in failed]
