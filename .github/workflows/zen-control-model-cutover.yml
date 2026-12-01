@@ -3,7 +3,7 @@ on:
   workflow_dispatch:
   push:
     branches: [main]
-    paths: ['.github/workflows/zen-control-model-cutover.yml']
+    paths: ['.github/workflows/zen-control-model-cutover.yml', 'telegram-control/model_cutover.py']
 permissions:
   contents: read
 concurrency:
@@ -58,6 +58,15 @@ jobs:
           ROUTERAI_API_KEY: ${{ secrets.ROUTERAI_API_KEY }}
           CLAUDY_SONNET_API_KEY: ${{ secrets.CLAUDY_SONNET_API_KEY }}
         run: node deploy.mjs
+      - name: Apply the approved editor change through the existing Worker
+        if: env.ZEN_MODEL_EDITOR_APPLY == 'true'
+        env:
+          EDITORIAL_PRIVATE_TOKEN: ${{ secrets.EDITORIAL_PRIVATE_TOKEN }}
+          ZEN_CORE_INTAKE_SECRET: ${{ secrets.ZEN_CORE_INTAKE_SECRET }}
+          ROUTERAI_API_KEY: ${{ secrets.ROUTERAI_API_KEY }}
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_OWNER_ID: ${{ secrets.TELEGRAM_OWNER_ID }}
+        run: python telegram-control/model_cutover.py apply_editor
       - name: Synchronize and verify the actual executor acknowledgement
         env:
           EDITORIAL_PRIVATE_TOKEN: ${{ secrets.EDITORIAL_PRIVATE_TOKEN }}

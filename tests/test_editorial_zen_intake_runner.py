@@ -67,6 +67,7 @@ class RunnerTest(unittest.TestCase):
                     "reasoning": reasoning}
         target = cloud.access(lambda c: c.policy["future_order_models"])
         legacy = {**target, "plan": "qwen/qwen3.6-plus", "draft": "anthropic/claude-sonnet-5.5",
+                  "edit": "deepseek/deepseek-v4-pro-0813",
                   "visual_plan": "qwen/qwen3.6-plus"}
         old = envelope("fixture-old", settings(legacy, 0))
         cloud.access(lambda c: accept(c, old, "fixture-old"), change=True)
