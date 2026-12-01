@@ -5,7 +5,8 @@ from decimal import Decimal
 from zoneinfo import ZoneInfo
 from .editorial_zen_core import CoreBlocked
 
-AUTO_RETRY = {"cloud_ledger_busy", "cloud_storage_unavailable", "control_unavailable", "cloud_storage_busy"}
+AUTO_RETRY = {"cloud_ledger_busy", "cloud_storage_unavailable", "control_unavailable", "cloud_storage_busy",
+              "cloud_storage_rate_limited"}
 MAX_RETRIES = 2
 COOLDOWN_MS = 15 * 60 * 1000
 
@@ -13,7 +14,8 @@ COOLDOWN_MS = 15 * 60 * 1000
 # quality gates, and ambiguous billing never become automatic retries.
 TRANSIENT = {"cloud_ledger_busy", "cloud_storage_unavailable", "control_unavailable",
              "daily_budget_exhausted", "rolling_budget_exhausted", "routerai_balance_insufficient",
-             "human_stage_approval_required", "control_blocked", "control_mode_revision_changed"}
+             "human_stage_approval_required", "control_blocked", "control_mode_revision_changed",
+             "cloud_storage_rate_limited"}
 
 def recovery_status(core, article):
     plan, stage = core.article_work(article)
@@ -75,7 +77,7 @@ OWNER_ONLY = {"paid_checkpoint_input_changed", "routerai_connection_failed", "qw
               "cloud_immutable_artifact_conflict", "editorial_field_invalid_anchor",
               "article_quality_or_layout_blocked", "editorial_json_invalid", "routerai_incomplete_chat_response",
               "image_correction_incompatible", "image_semantic_review_rejected", "cloud_http_500",
-              "image_plan_photo_unavailable"}
+              "image_plan_photo_unavailable", "cloud_http_403"}
 
 # Quality-gate failures never become automatic retries (recovery_status keeps them
 # blocked), but the owner may release them explicitly after fixing the cause,
