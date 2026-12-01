@@ -12,9 +12,10 @@ from src.editorial_zen_transport import bridge_opener
 
 def send_document(token, owner, filename, data):
     boundary = uuid4().hex
+    mime = "application/zip" if filename.endswith(".zip") else "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
     body = (f'--{boundary}\r\nContent-Disposition: form-data; name="chat_id"\r\n\r\n{owner}\r\n'
             f'--{boundary}\r\nContent-Disposition: form-data; name="document"; filename="{filename}"\r\n'
-            'Content-Type: application/vnd.openxmlformats-officedocument.wordprocessingml.document\r\n\r\n').encode()
+            f'Content-Type: {mime}\r\n\r\n').encode()
     body += data + f"\r\n--{boundary}--\r\n".encode()
     request = Request(f"https://api.telegram.org/bot{token}/sendDocument", data=body, method="POST",
                       headers={"Content-Type": f"multipart/form-data; boundary={boundary}"})
