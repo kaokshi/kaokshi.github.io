@@ -1,0 +1,100 @@
+"""One explicitly approved model cutover, no production requests or releases."""
+import json
+import os
+from pathlib import Path
+import re
+import sys
+from time import time
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from settings_client import publish_catalogue, synchronize
+from src.editorial_zen_chat_mailbox import read_data, model_readiness
+from src.editorial_zen_cloud import CloudCore, GitHubStore
+from src.editorial_zen_core import CoreBlocked, settings_canonical
+from src.editorial_memory import digest, json_bytes
+
+REQUEST = "model-cutover/request.json"
+ENDPOINT = "https://zen-editorial-control.kvasrapr.workers.dev/internal/zen-core/intake"
+
+
+def validate(raw, now):
+    row = json.loads(raw or b"null")
+    if (not isinstance(row, dict) or set(row) != {"schema", "id", "confirm", "issuedAt", "expiresAt",
+                                                 "expectedRevision", "expectedHash"}
+            or row["schema"] != "zen-core/model-cutover-v1" or row["confirm"] is not True
+            or not isinstance(row["id"], str) or not re.fullmatch(r"[a-f0-9-]{36}", row["id"])
+            or type(row["expectedRevision"]) is not int or not 1 <= row["expectedRevision"] < 2**53-1
+            or not isinstance(row["expectedHash"], str) or not re.fullmatch(r"[a-f0-9]{64}", row["expectedHash"])
+            or type(row["issuedAt"]) is not int or type(row["expiresAt"]) is not int
+            or not 0 < row["expiresAt"] - row["issuedAt"] <= 3600000
+            or not row["issuedAt"] - 30000 <= now <= row["expiresAt"]):
+        raise CoreBlocked("model_cutover_request_invalid")
+    return row
+
+
+def check_state(store, secret, req):
+    control = read_data(store, "get_status", secret)
+    if (control["privateExecutionConfigured"] is not True or control["stopped"]
+            or control["productionHold"] or control["claudyHold"] or control["chatHold"]
+            or any(control["laneHolds"].values())):
+        raise CoreBlocked("model_cutover_account_not_idle")
+    core = CloudCore(store)
+    if core.access(lambda c: c.snapshot()["budget"]["unsettledRequest"]):
+        raise CoreBlocked("model_cutover_ledger_unsettled")
+    target = core.access(lambda c: c.policy["future_order_models"])
+    view = model_readiness(store, secret, target)
+    if not view["catalogueVerified"]:
+        raise CoreBlocked("model_cutover_catalogue_unverified")
+    requested = view["requested"]
+    models, reasoning = requested["models"], requested["reasoning"]
+    prior = {**target, "draft": "anthropic/claude-sonnet-5.5"}
+    expected_hash = digest(settings_canonical(prior, reasoning))
+    if requested.get("providers") or expected_hash != req["expectedHash"]:
+        raise CoreBlocked("model_cutover_policy_changed")
+    old = models["revision"] == req["expectedRevision"] and models["hash"] == expected_hash and models["value"] == prior
+    new = (models["revision"] == req["expectedRevision"] + 1 and models["value"] == target
+           and models["hash"] == digest(settings_canonical(target, reasoning)))
+    if not (old or new):
+        raise CoreBlocked("model_cutover_policy_changed")
+    return view, new
+
+
+def main():
+    try:
+        if len(sys.argv) != 2 or sys.argv[1] not in ("prepare", "sync"):
+            raise CoreBlocked("model_cutover_command_invalid")
+        store = GitHubStore(os.environ.get("EDITORIAL_PRIVATE_TOKEN"))
+        raw, _ = store.read(REQUEST)
+        req = validate(raw, int(time() * 1000))
+        secret = os.environ.get("ZEN_CORE_INTAKE_SECRET")
+        view, new = check_state(store, secret, req)
+        if sys.argv[1] == "prepare":
+            with open(os.environ["GITHUB_ENV"], "a", encoding="utf-8") as out:
+                out.write("ZEN_MODEL_CUTOVER_REQUEST=" + json.dumps({**req, "target": view["target"]}, separators=(",", ":")) + "\n")
+                out.write("ZEN_MODEL_CUTOVER_DEPLOY=" + ("false" if new else "true") + "\n")
+            print("MODEL_CUTOVER_PREFLIGHT_PASSED")
+            return 0
+        if not new:
+            raise CoreBlocked("model_cutover_policy_not_requested")
+        publish_catalogue(ENDPOINT, secret, os.environ["ROUTERAI_API_KEY"])
+        ack = synchronize(CloudCore(store), ENDPOINT, secret)
+        confirmed, new = check_state(store, secret, req)
+        if not new or not confirmed["policyMatches"] or ack["models"] != {
+                k: confirmed["requested"]["models"][k] for k in ("revision", "hash")}:
+            raise CoreBlocked("model_cutover_ack_unverified")
+        receipt = {"schema": "zen-core/model-cutover-receipt-v1", "id": req["id"],
+                   "status": "synchronized", "settings": confirmed["requested"],
+                   "ack": ack, "catalogueVerified": True, "paidRequests": 0,
+                   "publicationAuthorized": False, "rssEnabled": False}
+        store.immutable("model-cutover/receipts/" + req["id"] + ".json", json_bytes(receipt))
+        print(json.dumps({"status": "synchronized", "revision": ack["models"]["revision"],
+                          "paidRequests": 0, "publicationAuthorized": False, "rssEnabled": False}))
+        return 0
+    except Exception as exc:
+        reason = str(exc)
+        print("MODEL_CUTOVER_BLOCKED_" + (reason if isinstance(exc, CoreBlocked) and re.fullmatch(r"[a-z0-9_]{1,100}", reason) else "unavailable"))
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

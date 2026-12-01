@@ -23,7 +23,7 @@ test("no paid or publishing command",async()=>{
  assert.match(await command("/generate",env),/не поддерживается/);
  assert.match(await command("/balance",env),/не настроен/);
 });
-test("models are explicitly planned",async()=>assert.match(await command("/models",env),/не подтверждение/));
+test("model menu points to actual synchronized settings instead of stale defaults",async()=>{const result=await command("/models",env);assert.match(result,/ZEN CONTROL → Модели/);assert.match(result,/статус синхронизации/);assert.doesNotMatch(result,/Qwen/);});
 
 test("owner start sends menu with Cloudflare-supported manual redirects",async()=>{
  const original=globalThis.fetch;

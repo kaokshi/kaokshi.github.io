@@ -11,7 +11,7 @@ const COMMANDS = new Map([
 ]);
 const REPO = "kaokshi/kaokshi.github.io";
 const PRIVATE = "kaokshi/zen-editorial-review";
-const MODELS = "Планируемая связка (не подтверждение доступности):\nQwen 3.6 Plus — управление\nClaude Sonnet 5.5 — автор\nDeepSeek V4 Pro — редактор\nSeedream 5.0 Flash — иллюстрации.";
+const MODELS = "Актуальные модели, провайдеры и статус синхронизации: откройте ZEN CONTROL → Модели. Старые заказы сохраняют свою закреплённую ревизию.";
 function configured(env) {
  return Boolean(env.TELEGRAM_BOT_TOKEN && /^[0-9]+$/.test(env.TELEGRAM_OWNER_ID || "") && /^[A-Za-z0-9_-]{32,256}$/.test(env.TELEGRAM_WEBHOOK_SECRET || ""));
 }
