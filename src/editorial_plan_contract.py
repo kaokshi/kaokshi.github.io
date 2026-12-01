@@ -8,7 +8,14 @@ import re
 from decimal import Decimal
 from .editorial_zen_core import CoreBlocked
 
-LEGENDS_ASSIGNMENT_MAX = 3000
+# Free-form instructions are not article length or identity fields.
+ASSIGNMENT_MAX = 6000
+LEGENDS_ASSIGNMENT_MAX = ASSIGNMENT_MAX
+STYLE_MAX = 3000
+SUBJECT_MAX = 600
+BRIEF_MAX = 2400
+FIX_MAX = 3000
+LEGENDS_VISUAL_REASON = "editorial_field_invalid_style"
 LEGENDS_PLAN_REASON = "editorial_field_invalid_assignment"
 
 
@@ -58,3 +65,44 @@ def release_paid_legends_plan(store, core, article):
     # No pass, no charge, no new operation ID. The normal pipeline must still
     # validate the original plan, all editorial rules and every later stage.
     return core.clear_blocked_stage(article, "plan", LEGENDS_PLAN_REASON)
+
+
+def release_paid_legends_visual(store, core, article):
+    """Reopen only a settled original visual audit rejected for the old style cap.
+
+    Preserve the saved audit, exact provider response, costs and all completed
+    stages. The executor checks the original request fingerprint and runs every
+    normal semantic, anchor, image-count and quality check on replay.
+    """
+    prefix = "articles/" + hashlib.sha256(article.encode()).hexdigest() + "/"
+    operation = "editorial_and_image_plan"
+    try:
+        job, stage = core.article_work(article)
+        settings = job["editorialSettings"]
+        model = settings["models"]["value"]["visual_plan"]
+        if (article.split("/")[1] != "legends" or stage != "visual_plan"
+                or model != "anthropic/claude-sonnet-5.5"
+                or settings.get("providers", {}).get("visual_plan", "routerai") != "routerai"):
+            raise ValueError()
+        paid = json.loads(store.read(prefix + "requests/" + operation + ".json")[0])
+        saved = json.loads(store.read(prefix + "legends/qwen-visual-plan.json")[0])
+        answer = paid["answer"]
+        choice = answer["choices"][0]
+        raw = choice["message"]["content"].strip()
+        audit = json.loads(raw.removeprefix("```json").removesuffix("```").strip())
+        style = audit["style"]
+        if (not re.fullmatch(r"[a-f0-9]{64}", paid["fingerprint"])
+                or answer["model"] != model or choice["finish_reason"] != "stop"
+                or audit != saved or audit["issues"] != [] or audit["claims"] != []
+                or not isinstance(style, str) or not 950 < len(style.strip()) <= STYLE_MAX
+                or not isinstance(audit["images"], list) or len(audit["images"]) != 7
+                or any(not isinstance(row, dict) for row in audit["images"])):
+            raise ValueError()
+        charge = core.db.execute("SELECT actual FROM spend WHERE id=? AND article=? AND stage='visual_plan'",
+                                 (article + "/" + operation, article)).fetchone()
+        if (charge is None or charge[0] is None
+                or Decimal(charge[0]) != Decimal(str(answer["usage"]["cost"]))):
+            raise ValueError()
+    except (ValueError, KeyError, TypeError, IndexError, AttributeError, ArithmeticError):
+        raise CoreBlocked("saved_legends_visual_not_verified") from None
+    return core.clear_blocked_stage(article, "visual_plan", LEGENDS_VISUAL_REASON)

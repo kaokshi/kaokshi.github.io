@@ -21,7 +21,8 @@ from src.editorial_zen_core import CoreBlocked, amount
 from src.editorial_zen_dispatch import dispatch_one
 from src.editorial_zen_executor import execute
 from src.editorial_zen_recovery import AUTO_RETRY, release_blocked_stage
-from src.editorial_plan_contract import LEGENDS_PLAN_REASON, release_paid_legends_plan
+from src.editorial_plan_contract import (LEGENDS_PLAN_REASON, LEGENDS_VISUAL_REASON,
+                                         release_paid_legends_plan, release_paid_legends_visual)
 from src.editorial_routerai import UnsafeToTest
 from src.editorial_http import Blocked
 
@@ -203,8 +204,11 @@ def chat_cinema_releases(core, raw, revision, job_scope, channel, article_scope,
     if (not re.fullmatch(r"[a-f0-9]{40}", revision) or channel not in ("cinema", "legends")
             or not job_scope or not article_scope or not 1 <= len(article_scope) <= (2 if channel == "legends" else 3)):
         raise CoreBlocked("invalid_chat_cinema_release")
+    visual_replay = False
     if channel == "legends":
-        expected = {a.split("/", 1)[1] + ":plan:" + LEGENDS_PLAN_REASON for a in article_scope}
+        visual_expected = {a.split("/", 1)[1] + ":visual_plan:" + LEGENDS_VISUAL_REASON for a in article_scope}
+        visual_replay = bool(raw) and set(raw.split(",")) == visual_expected
+        expected = visual_expected if visual_replay else {a.split("/", 1)[1] + ":plan:" + LEGENDS_PLAN_REASON for a in article_scope}
     else:
         expected = {a.split("/", 1)[1] + ":images:image_semantic_review_rejected" for a in article_scope}
     if not raw or len(raw.split(",")) != len(expected) or set(raw.split(",")) != expected:
@@ -229,7 +233,8 @@ def chat_cinema_releases(core, raw, revision, job_scope, channel, article_scope,
         for article in sorted(article_scope):
             if not article.startswith(job_scope + "/" + channel + "/"):
                 raise CoreBlocked("invalid_chat_cinema_release")
-            result = (release_paid_legends_plan(core.store, c, article) if channel == "legends" else
+            result = (release_paid_legends_visual(core.store, c, article) if visual_replay else
+                      release_paid_legends_plan(core.store, c, article) if channel == "legends" else
                       release_blocked_stage(c, article, "images", "image_semantic_review_rejected", confirm=True))
             done.append({"article": article.split("/", 1)[1], "stage": result["stage"],
                          "releasedReason": result["releasedReason"]})
