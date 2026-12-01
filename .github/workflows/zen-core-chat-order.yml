@@ -1,0 +1,35 @@
+name: ZEN CORE scoped private chat order
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/zen-core-chat-order.yml', 'telegram-control/chat_order.py']
+permissions:
+  contents: read
+  actions: write
+concurrency:
+  group: zen-core-scoped-chat-order
+  cancel-in-progress: false
+jobs:
+  order:
+    if: github.repository == 'kaokshi/kaokshi.github.io' && github.ref == 'refs/heads/main' && vars.ZEN_CHAT_RESUME_ENABLED == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Verify the scoped order contract
+        run: python -m unittest tests.test_editorial_chat_order -q
+      - name: Submit the exact approved order through the existing owner API
+        env:
+          EDITORIAL_PRIVATE_TOKEN: ${{ secrets.EDITORIAL_PRIVATE_TOKEN }}
+          ZEN_CORE_INTAKE_SECRET: ${{ secrets.ZEN_CORE_INTAKE_SECRET }}
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_OWNER_ID: ${{ secrets.TELEGRAM_OWNER_ID }}
+          ROUTERAI_API_KEY: ${{ secrets.ROUTERAI_API_KEY }}
+          ZEN_CHAT_DISPATCH_TOKEN: ${{ github.token }}
+        run: python -u telegram-control/chat_order.py
