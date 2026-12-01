@@ -3,6 +3,7 @@ from decimal import Decimal, InvalidOperation
 import json
 import re
 from http.client import IncompleteRead
+from time import sleep
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, build_opener
 
@@ -60,23 +61,38 @@ def call(path, token, payload=None, *, limit=350000, timeout=None, exact_numbers
                                "Accept": "application/json",
                                "Content-Type": "application/json"},
                       )
-    try:
-        with build_opener(NoRedirect()).open(request, timeout=timeout or (75 if payload else 20)) as response:
+    # Catalogue and balance reads can be repeated. Any inference request may
+    # have been billed before an error, even when the response has no ID.
+    opener = build_opener(NoRedirect())
+    attempts = 3 if payload is None else 1
+    for attempt in range(attempts):
+        delay = attempt + 1
+        try:
+            with opener.open(request, timeout=timeout or (75 if payload else 20)) as response:
+                if payload is not None and on_generation_id is not None:
+                    identifier = generation_id(getattr(response, "headers", None))
+                    if identifier is not None:
+                        on_generation_id(identifier)
+                raw = response.read(limit + 1)
+                if len(raw) > limit:
+                    raise UnsafeToTest("routerai_response_too_large")
+            break
+        except HTTPError as exc:
             if payload is not None and on_generation_id is not None:
-                identifier = generation_id(getattr(response, "headers", None))
+                identifier = generation_id(exc.headers)
                 if identifier is not None:
                     on_generation_id(identifier)
-            raw = response.read(limit + 1)
-            if len(raw) > limit:
-                raise UnsafeToTest("routerai_response_too_large")
-    except HTTPError as exc:
-        if payload is not None and on_generation_id is not None:
-            identifier = generation_id(exc.headers)
-            if identifier is not None:
-                on_generation_id(identifier)
-        raise UnsafeToTest("routerai_http_" + str(exc.code)) from None
-    except (URLError, TimeoutError, OSError, IncompleteRead):
-        raise UnsafeToTest("routerai_connection_failed") from None
+            retry_after = exc.headers.get("Retry-After") if exc.headers else None
+            if retry_after is not None:
+                # Date-based or long backoffs should leave the next run to
+                # recover instead of occupying the current live worker.
+                delay = int(retry_after) if re.fullmatch(r"[0-9]{1,3}", retry_after) else 3
+            if attempt + 1 == attempts or exc.code not in {429, 500, 502, 503, 504} or delay > 2:
+                raise UnsafeToTest("routerai_http_" + str(exc.code)) from None
+        except (URLError, TimeoutError, OSError, IncompleteRead):
+            if attempt + 1 == attempts:
+                raise UnsafeToTest("routerai_connection_failed") from None
+        sleep(delay)
     try:
         answer = json.loads(raw, parse_float=Decimal if exact_numbers else float)
     except (UnicodeError, ValueError):

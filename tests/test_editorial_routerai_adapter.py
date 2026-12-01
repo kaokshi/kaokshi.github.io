@@ -4,11 +4,34 @@ import io
 import json
 import unittest
 from unittest.mock import Mock, patch
+from urllib.error import HTTPError
 
 from src import editorial_routerai as router
 
 
 class RouterAIAdapterTests(unittest.TestCase):
+    def test_reads_recover_from_short_throttles_and_server_errors(self):
+        failures = [
+            HTTPError(router.BASE + "/models", 429, "fixture", {"Retry-After": "2"}, None),
+            HTTPError(router.BASE + "/models", 503, "fixture", {}, None),
+        ]
+        with patch.object(router, "build_opener") as factory, patch.object(router, "sleep") as pause:
+            factory.return_value.open.side_effect = [*failures, io.BytesIO(b'{"data":[]}')]
+            self.assertEqual(router.call("/models", "synthetic"), {"data": []})
+            self.assertEqual(factory.return_value.open.call_count, 3)
+            self.assertEqual([entry.args for entry in pause.call_args_list], [(2,), (2,)])
+
+    def test_long_read_backoff_and_failed_paid_requests_do_not_retry(self):
+        for path, body, code in (("/credits", None, 429),
+                                 ("/chat/completions", {"model": router.MODELS["brain"]}, 429),
+                                 ("/chat/completions", {"model": router.MODELS["brain"]}, 503)):
+            with self.subTest(path=path, code=code), patch.object(router, "build_opener") as factory:
+                factory.return_value.open.side_effect = HTTPError(
+                    router.BASE + path, code, "fixture", {"Retry-After": "30"}, None)
+                with self.assertRaisesRegex(router.UnsafeToTest, f"routerai_http_{code}"):
+                    router.call(path, "synthetic", body)
+                factory.return_value.open.assert_called_once()
+
     def test_retired_models_and_unknown_paths_never_reach_network(self):
         with patch.object(router, "build_opener") as opener:
             for path, payload in (("/chat/completions", {"model": "openai/gpt-oss-120b"}),
