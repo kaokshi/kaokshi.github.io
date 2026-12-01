@@ -90,6 +90,8 @@ def process(store, token, owner, *, clock=lambda: int(time()*1000), send=send_do
             for a in articles):
         raise CoreBlocked("layout_repair_job_not_ready")
     ready = []
+    archives_repaired = 0
+    legacy_word_only = 0
     for article in articles:
         aid = article["id"]
         match = re.fullmatch(re.escape(job) + r"/(cinema|legends|science)/([1-3])", aid)
@@ -102,11 +104,15 @@ def process(store, token, owner, *, clock=lambda: int(time()*1000), send=send_do
         receipt_raw, _ = store.read(prefix + "telegram.json")
         manifest = json.loads(manifest_raw or b"{}")
         receipt = json.loads(receipt_raw or b"{}")
-        if (not old or not archive or manifest.get("article") != aid
+        if (not old or manifest.get("article") != aid
                 or manifest.get("sha256") != digest(old) or manifest.get("publication_authorized") is not False
                 or manifest.get("images") not in (7, 8) or receipt.get("status") != "sent"
                 or receipt.get("sha256") != digest(old)):
             raise CoreBlocked("layout_repair_source_not_verified")
+        source_signature = visible_signature(Document(io.BytesIO(old)))
+        picture_hashes = [image for block in source_signature for image in block[3]]
+        if len(picture_hashes) != manifest["images"] or len(set(picture_hashes)) != len(picture_hashes):
+            raise CoreBlocked("layout_repair_source_image_count_invalid")
         destination = prefix + VERSION + "/"
         fixed, _ = store.read(destination + "article.docx")
         if fixed is None:
@@ -114,18 +120,30 @@ def process(store, token, owner, *, clock=lambda: int(time()*1000), send=send_do
             store.immutable(destination + "article.docx", fixed)
         doc = Document(io.BytesIO(fixed))
         assert_compact_word_layout(doc)
-        if visible_signature(doc) != visible_signature(Document(io.BytesIO(old))):
+        if visible_signature(doc) != source_signature:
             raise CoreBlocked("layout_repair_changed_content")
+        # Early verified deliveries contained only the Word document. Missing
+        # optional upload ZIP must not prevent a format-only repair. Do not
+        # manufacture provenance or label a nonexistent archive as verified.
         fixed_zip, _ = store.read(destination + "dzen-upload.zip")
-        if fixed_zip is None:
-            fixed_zip = repair_zip(archive, old, fixed)
-            store.immutable(destination + "dzen-upload.zip", fixed_zip)
-        with ZipFile(io.BytesIO(fixed_zip)) as z:
-            if z.testzip() is not None or z.read("Статья.docx") != fixed:
-                raise CoreBlocked("layout_repair_archive_invalid")
+        archive_fields = {}
+        if archive is not None:
+            if fixed_zip is None:
+                fixed_zip = repair_zip(archive, old, fixed)
+                store.immutable(destination + "dzen-upload.zip", fixed_zip)
+            with ZipFile(io.BytesIO(fixed_zip)) as z:
+                if z.testzip() is not None or z.read("Статья.docx") != fixed:
+                    raise CoreBlocked("layout_repair_archive_invalid")
+            archive_fields = {"dzen_zip_sha256": digest(fixed_zip)}
+            archives_repaired += 1
+        else:
+            if fixed_zip is not None:
+                raise CoreBlocked("layout_repair_unexpected_archive")
+            archive_fields = {"dzen_zip_status": "legacy_source_not_present"}
+            legacy_word_only += 1
         store.immutable(destination + "manifest.json", json_bytes({
             **manifest, "sha256": digest(fixed), "previous_docx_sha256": digest(old),
-            "dzen_zip_sha256": digest(fixed_zip), "layout_version": VERSION,
+            **archive_fields, "layout_version": VERSION,
             "publication_authorized": False}))
         ready.append((destination, f"{match[1]}-{match[2]}-layout-v2.docx", fixed))
     sent = already = unconfirmed = 0
@@ -155,6 +173,7 @@ def process(store, token, owner, *, clock=lambda: int(time()*1000), send=send_do
         sent += 1
     return {"status": "completed" if unconfirmed == 0 else "unconfirmed",
             "repaired": len(ready), "sent": sent, "alreadySent": already,
+            "archivesRepaired": archives_repaired, "legacyWordOnly": legacy_word_only,
             "unconfirmed": unconfirmed, "publicationAuthorized": False}
 
 
