@@ -10,6 +10,20 @@ from src.editorial_delivery import publish_verified_directory, unpack
 from src.editorial_http import Blocked
 
 
+def make_symlink(link, target, target_is_directory=False):
+    """Create a symlink, or skip the test when the OS forbids it.
+
+    Windows only grants symlink creation to administrators or developers
+    mode (WinError 1314). The protection under test is real on every
+    platform; an unprivileged Windows run cannot exercise it, so it is
+    reported as skipped rather than silently passing.
+    """
+    try:
+        link.symlink_to(target, target_is_directory=target_is_directory)
+    except (OSError, NotImplementedError) as exc:
+        raise unittest.SkipTest(f"symlinks are not available here: {exc}") from exc
+
+
 class AtomicOwnerDeliveryTests(unittest.TestCase):
     def test_complete_verified_directory_appears_with_all_files(self):
         with TemporaryDirectory() as temp:
@@ -97,7 +111,7 @@ class AtomicOwnerDeliveryTests(unittest.TestCase):
             outside = root / "outside"
             destination.mkdir()
             outside.mkdir()
-            (destination / "2026-11-23").symlink_to(outside, target_is_directory=True)
+            make_symlink(destination / "2026-11-23", outside, target_is_directory=True)
             buffer = BytesIO()
             with ZipFile(buffer, "w") as archive:
                 archive.writestr("2026-11-23/state.json", '{"day":"2026-11-23"}')
@@ -112,7 +126,7 @@ class AtomicOwnerDeliveryTests(unittest.TestCase):
             destination.mkdir()
             outside = root / "secret"
             outside.write_text("keep", encoding="utf-8")
-            (destination / "state.json").symlink_to(outside)
+            make_symlink(destination / "state.json", outside)
             buffer = BytesIO()
             with ZipFile(buffer, "w") as archive:
                 archive.writestr("state.json", "overwrite")

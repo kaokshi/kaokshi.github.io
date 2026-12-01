@@ -4,13 +4,18 @@ from collections import Counter
 import faulthandler
 from io import BytesIO
 from pathlib import Path
-import resource
 import statistics
+import sys
 from time import perf_counter, sleep
 
 from PIL import Image, ImageDraw, ImageOps
 
-from .editorial_memory import digest, read_json, write, write_json
+try:  # Unix-only module; Windows falls back to the Win32 counters below.
+    import resource
+except ImportError:  # pragma: no cover - platform dependent
+    resource = None
+
+from .editorial_memory import digest, digest_text_file, read_json, write, write_json
 from .editorial_images import COMMONS
 from .editorial_http import ProviderError, request
 from .editorial_visual_matching import (Scene, baseline_order, compare_pixels, describe_pixels, load_model,
@@ -20,6 +25,37 @@ ROOT = Path(__file__).resolve().parents[1]
 MANIFEST = ROOT / "benchmarks" / "editorial_image_matching.json"
 TOPIC = "an unrelated image with no connection with this topic"
 MAX_PIXELS = 22_000_000
+
+
+def peak_rss_mib():
+    """Peak resident memory of this process, in MiB; None when the platform cannot report it."""
+    if resource is not None:
+        peak = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+        # Linux and the BSDs report ru_maxrss in kilobytes, macOS in bytes.
+        return peak / (1024 * 1024) if sys.platform == "darwin" else peak / 1024
+    try:
+        import ctypes
+        from ctypes import wintypes
+    except ImportError:  # pragma: no cover - platform dependent
+        return None
+    class _Counters(ctypes.Structure):
+        _fields_ = [("cb", wintypes.DWORD), ("PageFaultCount", wintypes.DWORD),
+                    ("PeakWorkingSetSize", ctypes.c_size_t), ("WorkingSetSize", ctypes.c_size_t),
+                    ("QuotaPeakPagedPoolUsage", ctypes.c_size_t), ("QuotaPagedPoolUsage", ctypes.c_size_t),
+                    ("QuotaPeakNonPagedPoolUsage", ctypes.c_size_t), ("QuotaNonPagedPoolUsage", ctypes.c_size_t),
+                    ("PagefileUsage", ctypes.c_size_t), ("PeakPagefileUsage", ctypes.c_size_t)]
+    counters = _Counters()
+    counters.cb = ctypes.sizeof(_Counters)
+    kernel32 = ctypes.windll.kernel32
+    psapi = ctypes.windll.psapi
+    # Without explicit argtypes the handle is truncated to 32 bits on 64-bit
+    # Windows, so the call silently fails and reports no memory at all.
+    kernel32.GetCurrentProcess.restype = wintypes.HANDLE
+    psapi.GetProcessMemoryInfo.argtypes = [wintypes.HANDLE, ctypes.POINTER(_Counters), wintypes.DWORD]
+    psapi.GetProcessMemoryInfo.restype = wintypes.BOOL
+    if not psapi.GetProcessMemoryInfo(kernel32.GetCurrentProcess(), ctypes.byref(counters), counters.cb):
+        return None
+    return counters.PeakWorkingSetSize / (1024 * 1024)
 
 
 def read_manifest(path):
@@ -32,7 +68,7 @@ def read_manifest(path):
         raise ValueError("benchmark_image_bytes_must_be_unique")
     if replay := data.get("article_replay"):
         original = (ROOT / replay["article"]).resolve()
-        if not original.is_relative_to(ROOT / "content" / "articles") or digest(original.read_bytes()) != replay["source_sha256"]:
+        if not original.is_relative_to(ROOT / "content" / "articles") or digest_text_file(original) != replay["source_sha256"]:
             raise ValueError("article_replay_source_changed")
     for case in cases_for_inference(data):
         Scene.read(case)
@@ -118,7 +154,7 @@ def run_model(kind, data, workspace):
             output[case["id"]] = rows
     return {"model": kind, "initialization_seconds": initialization, "inference_seconds": perf_counter() - start,
             "seconds_per_candidate": statistics.mean(durations), "candidate_evaluations": len(durations),
-            "peak_rss_mib": resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024,
+            "peak_rss_mib": peak_rss_mib(),
             ("captions" if kind == "florence" else "cases"): output, "caption_seconds": times}
 
 

@@ -15,9 +15,39 @@ import re
 from editorial_ai_check import ROOT, CONTENT
 from editorial_length import check_html_length
 
-ACTIVE_CHANNELS = frozenset({"legends", "science"})
-PAUSED_CHANNELS = frozenset({"cinema"})
-RISK_THRESHOLD = 20  # 0-100 editorial triage points; >20 -> human review.
+DEFAULT_ACTIVE_CHANNELS = frozenset({"legends", "science"})
+DEFAULT_PAUSED_CHANNELS = frozenset({"cinema"})
+DEFAULT_RISK_THRESHOLD = 20  # 0-100 editorial triage points; >20 -> human review.
+SITE_CONFIG = ROOT / "config" / "site.json"
+
+
+def release_settings():
+    """Owner-facing release settings from config/site.json.
+
+    config/site.json is the single source of truth for which channels may be
+    auto-released and for the triage threshold; the constants below are only
+    the fallback for a missing or malformed file. A malformed value must not
+    silently widen the release scope, so the fallback is used instead.
+    """
+    active, paused, threshold = DEFAULT_ACTIVE_CHANNELS, DEFAULT_PAUSED_CHANNELS, DEFAULT_RISK_THRESHOLD
+    try:
+        settings = json.loads(SITE_CONFIG.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return active, paused, threshold
+    if not isinstance(settings, dict):
+        return active, paused, threshold
+    configured = settings.get("auto_release_active_channels")
+    if isinstance(configured, list) and configured and all(
+            isinstance(name, str) and name in {"legends", "science", "cinema"} for name in configured):
+        active = frozenset(configured)
+        paused = frozenset({"legends", "science", "cinema"} - active)
+    value = settings.get("auto_release_risk_threshold")
+    if type(value) is int and 0 <= value <= 100:
+        threshold = value
+    return active, paused, threshold
+
+
+ACTIVE_CHANNELS, PAUSED_CHANNELS, RISK_THRESHOLD = release_settings()
 PRIMARY_AI_LIMIT = None  # No unvalidated AI-authorhip threshold; keep diagnostics only.
 REQUIRED_AI = frozenset({"modernbert", "lightgbm", "transformer", "ai_accent_detector"})
 REQUIRED_QUALITY = frozenset({"language_tool", "vale", "links", "image_similarity", "rss_preview"})
@@ -179,7 +209,9 @@ def decide(article, evidence):
     risk = (round(sum(components.values()), 2)
             if all(isinstance(v, (int, float)) for v in components.values()) else None)
     if risk is not None and risk > RISK_THRESHOLD:
-        blockers.append("aggregate_risk_above_20")
+        # The name carries no threshold value: config/site.json may lower or
+        # raise it, and a hardcoded number in the blocker code would mislead.
+        blockers.append("aggregate_risk_above_threshold")
     disposition = "automatic_release_candidate" if not blockers else "send_for_owner_review"
     return {
         "schema": "editorial-auto-route-v1", "slug": slug,

@@ -12,6 +12,7 @@ from time import monotonic
 from uuid import uuid4
 
 from .editorial_http import Blocked, ProviderError
+from .editorial_text_hash import digest_text_bytes, digest_text_file
 
 
 def now():
@@ -20,6 +21,11 @@ def now():
 
 def digest(value):
     return sha256(value.encode("utf-8") if isinstance(value, str) else value).hexdigest()
+
+
+def digest_text_file(path):
+    """SHA-256 of a text file's content, independent of the checkout's line endings."""
+    return digest_text_bytes(Path(path).read_bytes())
 
 
 def read_json(path, default=None):

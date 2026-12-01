@@ -1,0 +1,23 @@
+# Normalize text files in the repository so that a tracked file has one
+# canonical byte form on every platform. With core.autocrlf=true a Windows
+# checkout stores CRLF while Linux CI and other clones store LF, which makes a
+# raw SHA-256 of the same tracked file differ per machine. Stored text hashes
+# are part of saved request fingerprints and benchmark fixtures, so the
+# canonical LF form is what every recorded hash refers to.
+* text=auto eol=lf
+
+# Binary assets must never be line-ending converted.
+*.jpg binary
+*.jpeg binary
+*.png binary
+*.gif binary
+*.webp binary
+*.mp4 binary
+*.mov binary
+*.pdf binary
+*.zip binary
+*.docx binary
+*.enc binary
+*.xlsx binary
+*.safetensors binary
+*.bin binary
