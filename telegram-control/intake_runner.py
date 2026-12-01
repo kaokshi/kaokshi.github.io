@@ -4,6 +4,7 @@ A private CAS checkpoint lets successive short-lived runners scan large queues.
 The caller must serialize cycles; CAS detects accidental concurrent writers.
 """
 import json
+from functools import partial
 import os
 import re
 import sys
@@ -33,7 +34,7 @@ def validate_checkpoint(raw):
     return row["cursor"]
 
 
-def cycle(store, endpoint, secret, *, consume=drain, max_pages=10):
+def cycle(store, endpoint, secret, *, consume=partial(drain, enforce_future_models=True), max_pages=10):
     # Refuse a missing ledger, and refuse execution-enabled config even if queue is empty.
     if not isinstance(max_pages, int) or not 1 <= max_pages <= 10:
         raise CoreBlocked("invalid_intake_page_limit")

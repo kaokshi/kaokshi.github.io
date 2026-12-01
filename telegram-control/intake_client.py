@@ -11,9 +11,10 @@ import urllib.request
 from urllib.error import HTTPError
 from urllib.parse import urlsplit
 from src.editorial_zen_transport import bridge_opener
+from src.editorial_zen_core import CoreBlocked
 
 
-def accept(core, envelope, expected_id, *, production=False):
+def accept(core, envelope, expected_id, *, production=False, enforce_future_models=False):
     if (not isinstance(envelope, dict)
             or envelope.get("schema") != "zen-core/intake-v1"
             or envelope.get("mode") != "intents_only"
@@ -36,6 +37,14 @@ def accept(core, envelope, expected_id, *, production=False):
     if "editorialSettings" in envelope:
         from src.editorial_zen_core import validate_editorial_settings
         intent = {**intent, "editorialSettings": validate_editorial_settings(envelope["editorialSettings"])}
+    # Only new cloud orders require the newly approved model policy. Existing
+    # orders retain their exact pinned model revision and replay fingerprints.
+    if enforce_future_models and not core.db.execute("SELECT 1 FROM jobs WHERE id=?", (expected_id,)).fetchone():
+        target = core.policy.get("future_order_models")
+        spec = intent.get("editorialSettings", {}).get("models", {})
+        if (not isinstance(target, dict) or not target or spec.get("revision", 0) <= 0
+                or spec.get("value") != target or intent.get("editorialSettings", {}).get("providers")):
+            raise CoreBlocked("new_order_model_policy_pending")
     job_id = core.submit(intent)
     if transition is not None:
         core.apply_mode(job_id, transition["mode"], transition["revision"])
@@ -152,7 +161,7 @@ def discover(endpoint, secret, cursor=None):
 
 
 def drain(core, endpoint, secret, *, max_pages=10, cursor=None, fetch_page=discover,
-          fetch_intent=pull, send_receipt=push_receipt, production=False):
+          fetch_intent=pull, send_receipt=push_receipt, production=False, enforce_future_models=False):
     # One bounded polling cycle. Only durable intent submission and receipt delivery.
     delivered, skipped = 0, 0
     seen = set()
@@ -169,7 +178,17 @@ def drain(core, endpoint, secret, *, max_pages=10, cursor=None, fetch_page=disco
                     skipped += 1
                     continue
                 raise
-            core.access(lambda c: accept(c, envelope, job_id, production=production), change=True)
+            try:
+                core.access(lambda c: accept(c, envelope, job_id, production=production,
+                                             enforce_future_models=enforce_future_models), change=True)
+            except CoreBlocked as exc:
+                if str(exc) != "new_order_model_policy_pending":
+                    raise
+                # This order is not accepted or acknowledged. Continue existing
+                # work; the queue can be rescanned after the owner fixes its pin.
+                print("ZEN_NEW_ORDER_MODEL_POLICY_PENDING", flush=True)
+                skipped += 1
+                continue
             receipt = core.access(lambda c: build_receipt(c, job_id, command_id=(envelope.get("stageIntent") or {}).get("id"), production=production))
             try:
                 send_receipt(endpoint, secret, receipt)
@@ -199,11 +218,11 @@ def main():
     args = parser.parse_args()
     core = CloudCore(GitHubStore(os.environ.get("EDITORIAL_PRIVATE_TOKEN")))
     if args.queue:
-        result = drain(core, args.endpoint, os.environ.get("ZEN_CORE_INTAKE_SECRET"), cursor=args.cursor)
+        result = drain(core, args.endpoint, os.environ.get("ZEN_CORE_INTAKE_SECRET"), cursor=args.cursor, enforce_future_models=True)
         print(json.dumps({**result, "mode": "intents_only", "executed": False, "publicationAuthorized": False}))
         return
     envelope = pull(args.endpoint, os.environ.get("ZEN_CORE_INTAKE_SECRET"), args.job)
-    job_id = core.access(lambda c: accept(c, envelope, args.job), change=True)
+    job_id = core.access(lambda c: accept(c, envelope, args.job, enforce_future_models=True), change=True)
     if args.report:
         push_receipt(args.endpoint, os.environ.get("ZEN_CORE_INTAKE_SECRET"), core.access(lambda c: build_receipt(c, job_id, command_id=(envelope.get("stageIntent") or {}).get("id"))))
     print(json.dumps({"id": job_id, "mode": "intents_only", "receiptConfirmed": args.report,

@@ -76,7 +76,7 @@ def publish_catalogue(endpoint, secret, token, *, transport=exchange, provider=c
     rows = response.get("data")
     if not isinstance(rows, list):
         raise CoreBlocked("routerai_catalogue_invalid")
-    allowed = set(MODELS.values())
+    allowed = WRITE_MODELS["/chat/completions"] | WRITE_MODELS["/images"]
     clean = []
     fields = ("prompt", "completion", "image_output", "input_cache_write", "input_cache_write_1h")
     for row in rows:

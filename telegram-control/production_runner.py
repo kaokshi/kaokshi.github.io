@@ -27,7 +27,7 @@ DISPATCH_CURSOR = "dispatch-cursor.json"
 ENDPOINT = "https://zen-editorial-control.kvasrapr.workers.dev/internal/zen-core/intake"
 
 
-def accept_cycle(core, endpoint, secret, production, *, consume=drain):
+def accept_cycle(core, endpoint, secret, production, *, consume=partial(drain, enforce_future_models=True)):
     raw, previous = core.store.read(CHECKPOINT)
     cursor = validate_checkpoint(raw)
     result = consume(core, endpoint, secret, max_pages=10, cursor=cursor, production=production)

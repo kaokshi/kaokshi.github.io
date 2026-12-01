@@ -10,6 +10,7 @@ export const REASONING_LEVELS=Object.freeze(["off","low","medium","high"]);
 // Candidate models the owner may choose between. Availability and price come from the snapshot.
 export const CANDIDATE_MODELS=Object.freeze([
  {id:"qwen/qwen3.6-plus",capability:"text",label:"Qwen 3.6 Plus"},
+ {id:"google/gemini-3.5-flash",capability:"text",label:"Gemini 3.5 Flash"},
  {id:"anthropic/claude-haiku-5.5",capability:"text",label:"Claude Haiku 5.5"},
  {id:"anthropic/claude-sonnet-5.5",capability:"text",label:"Claude Sonnet 5.5"},
  {id:"anthropic/claude-opus-5.5",capability:"text",label:"Claude Opus 5.5"},
