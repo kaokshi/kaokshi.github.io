@@ -8,7 +8,7 @@ import unittest
 from unittest.mock import patch
 
 from src.editorial_memory import digest
-from src.editorial_zen_cloud import CloudCore
+from src.editorial_zen_cloud import CloudCore, STATE
 from src.editorial_zen_core import Core, CoreBlocked
 from tests.test_editorial_zen_executor import Store
 
@@ -119,6 +119,57 @@ class TestCycle(unittest.TestCase):
         cycle.assert_called_once()
         self.assertEqual(result, {"attempted": 1, "receipts": 1})
         self.assertTrue(seen[0]["unsettledRequest"])
+
+    def test_scoped_chat_cinema_release_is_atomic_and_preserves_images(self):
+        job = "agent:fixture-cinema"
+        scope = {job + "/cinema/1", job + "/cinema/2"}
+        raw = "cinema/1:images:image_semantic_review_rejected,cinema/2:images:image_semantic_review_rejected"
+        def seed(core):
+            core.submit({"id": job, "mode": "autonomous", "plan": {
+                "items": [{"channel": "cinema", "count": 2}], "day": None, "instructions": "Synthetic fixture"}})
+            for article in sorted(scope):
+                for stage in ("plan", "draft", "edit", "visual_plan"):
+                    core.stage_result(article, stage, {"status": "passed"})
+                core.stage_result(article, "images", {"status": "blocked",
+                                  "reason": "image_semantic_review_rejected", "checks": {"slot_0": "passed"}})
+                with core.db:
+                    core.db.execute("INSERT INTO images VALUES (?,?,?)", (article, 0, "{}"))
+        self.cloud.access(seed, change=True)
+        guard = lambda *_: 0
+        account = lambda *_: {"executionEnabled": True, "productionLanes": {}}
+        before = self.store.read(STATE)
+        def run(revision, releases=raw, **options):
+            return runner.chat_cinema_releases(self.cloud, releases, revision, job, "cinema", scope,
+                                              guard=options.get("guard", guard),
+                                              account=options.get("account", account))
+        for args in (("b" * 40, raw), (before[1], raw + ",science/1:images:image_semantic_review_rejected")):
+            with self.assertRaises(CoreBlocked):
+                run(*args)
+        with self.assertRaises(CoreBlocked):
+            run(before[1], account=lambda *_: {"executionEnabled": True, "productionLanes": {"cinema": {"hold": True}}})
+        with self.assertRaises(CoreBlocked):
+            run(before[1], guard=lambda *_: 1)
+        self.assertEqual(self.store.read(STATE), before)
+        # Simulate the second article changing before a new, otherwise valid request.
+        self.cloud.access(lambda c: c.stage_result(job + "/cinema/2", "images", {
+            "status": "blocked", "reason": "quality_gate_incomplete", "checks": {"slot_0": "passed"}}), change=True)
+        changed = self.store.read(STATE)
+        with self.assertRaises(CoreBlocked):
+            run(changed[1])
+        self.assertEqual(self.store.read(STATE), changed)
+        self.cloud.access(lambda c: c.stage_result(job + "/cinema/2", "images", {
+            "status": "blocked", "reason": "image_semantic_review_rejected", "checks": {"slot_0": "passed"}}), change=True)
+        rev = self.store.read(STATE)[1]
+        self.assertEqual(len(run(rev)), 2)
+        def verify(core):
+            for article in scope:
+                self.assertEqual(core.article_work(article)[1], "images")
+                self.assertEqual([r[0] for r in core.db.execute(
+                    "SELECT slot FROM images WHERE article=?", (article,))], [0])
+            self.assertEqual(core.budget(core.day())["meteredRub"], "0")
+        self.cloud.access(verify)
+        with self.assertRaises(CoreBlocked):
+            run(rev)
 
     def test_midnight_preparation_is_only_for_scheduled_jobs(self):
         core = Core(":memory:", clock=lambda: datetime(2026, 11, 24, 20, tzinfo=timezone.utc))

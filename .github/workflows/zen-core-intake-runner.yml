@@ -30,6 +30,10 @@ on:
         description: 'Owner release of blocked pilot stages before the run, e.g. cinema/1:visual_plan:qwen_text_or_source_qa_failed (comma separated). No charge, nothing marked passed.'
         type: string
         default: ''
+      resume_ledger_revision:
+        description: Expected private ledger blob for a scoped chat cinema retry; empty for normal manual runs.
+        type: string
+        default: ''
       waive_lanes:
         description: 'Owner write-off of a lost-reply unsettled charge per channel (e.g. legends,science). The reservation stays as a risk buffer; nothing is resent.'
         type: string
@@ -116,6 +120,7 @@ jobs:
           ZEN_CORE_CHANNEL: ${{ matrix.channel }}
           ZEN_CORE_WAIVE_LANE: ${{ github.ref == 'refs/heads/main' && inputs.pilot_job != '' && contains(format(',{0},', inputs.waive_lanes), format(',{0},', matrix.channel)) && matrix.channel || '' }}
           ZEN_CORE_RELEASE: ${{ github.ref == 'refs/heads/main' && inputs.pilot_job != '' && inputs.release_stages || '' }}
+          ZEN_CORE_RESUME_LEDGER_REVISION: ${{ github.ref == 'refs/heads/main' && inputs.resume_ledger_revision || '' }}
           OMP_NUM_THREADS: '2'
           ZEN_CORE_TELEGRAM_DOCX_JOB: ${{ github.ref == 'refs/heads/main' && vars.ZEN_CORE_TELEGRAM_DOCX_JOB || '' }}
           TELEGRAM_BOT_TOKEN: ${{ github.ref == 'refs/heads/main' && secrets.TELEGRAM_BOT_TOKEN || '' }}

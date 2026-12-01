@@ -190,6 +190,46 @@ def owner_releases(core, raw, job_scope, channel=None, article_scope=None):
     return done
 
 
+def chat_cinema_releases(core, raw, revision, job_scope, channel, article_scope, *, guard, account):
+    """Atomically reopen only the explicitly requested cinema image checks.
+
+    A changed ledger, mode, account hold or different reason aborts the whole
+    request. No paid calls, finance changes or passed QA are created here.
+    """
+    if (not re.fullmatch(r"[a-f0-9]{40}", revision) or channel != "cinema"
+            or not job_scope or not article_scope or not 1 <= len(article_scope) <= 3):
+        raise CoreBlocked("invalid_chat_cinema_release")
+    expected = {a.split("/", 1)[1] + ":images:image_semantic_review_rejected" for a in article_scope}
+    if not raw or len(raw.split(",")) != len(expected) or set(raw.split(",")) != expected:
+        raise CoreBlocked("invalid_chat_cinema_release")
+    state = account("status")
+    if (state.get("executionEnabled") is not True or state.get("production")
+            or state.get("claudyEditorial") or state.get("chat")
+            or (state.get("productionLanes") or {}).get("cinema")):
+        raise CoreBlocked("resume_control_or_hold")
+
+    def release(c):
+        snap = c.snapshot()
+        budget = snap["budget"]
+        if (budget["unsettledRequest"] or budget["overrun"] or budget["rollingOverrun"]
+                or amount(budget["mainRemainingRub"]) <= 0 or amount(budget["rollingRemainingRub"]) <= 0):
+            raise CoreBlocked("resume_budget_blocked")
+        job = next((j for j in snap["jobs"] if j["id"] == job_scope), None)
+        if (job is None or job["mode"] != "autonomous"
+                or guard(job_scope, job["mode"]) != job["modeRevision"]):
+            raise CoreBlocked("resume_mode_changed")
+        done = []
+        for article in sorted(article_scope):
+            if not article.startswith(job_scope + "/cinema/"):
+                raise CoreBlocked("invalid_chat_cinema_release")
+            result = release_blocked_stage(c, article, "images", "image_semantic_review_rejected", confirm=True)
+            done.append({"article": article.split("/", 1)[1], "stage": result["stage"],
+                         "releasedReason": result["releasedReason"]})
+        return done
+
+    return core.access(release, change=True, expected_revision=revision)
+
+
 def dispatch_passes(core, endpoint, secret, token, *, guard, account, job_scope, count, deliver,
                     per_cycle=2, minutes=25, channel=None, article_scope=None):
     """Run bounded passes for one explicit pilot, with the same per-stage controls."""
@@ -296,7 +336,14 @@ def main():
                 core, configured_account(), confirm=True, expected_reserve=report.get("reservedRub"), lane=channel,
                 allow_execution=True)}),
                 flush=True)
-    releases = owner_releases(core, os.getenv("ZEN_CORE_RELEASE", ""), pilot, channel, scope) if production else []
+    resume_revision = os.getenv("ZEN_CORE_RESUME_LEDGER_REVISION", "")
+    if resume_revision:
+        if not production or waive:
+            raise CoreBlocked("invalid_chat_cinema_release")
+        releases = chat_cinema_releases(core, os.getenv("ZEN_CORE_RELEASE", ""), resume_revision,
+                                        pilot, channel, scope, guard=configured_guard(), account=configured_account())
+    else:
+        releases = owner_releases(core, os.getenv("ZEN_CORE_RELEASE", ""), pilot, channel, scope) if production else []
     if releases:
         print(json.dumps({"ownerReleases": releases}, ensure_ascii=False), flush=True)
     count = os.getenv("ZEN_CORE_PILOT_PASSES", "1")

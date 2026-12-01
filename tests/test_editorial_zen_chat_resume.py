@@ -2,7 +2,8 @@ import json
 import unittest
 from contextlib import closing
 
-from src.editorial_zen_chat_resume import REQUEST, RECEIPTS, CLAIMS, validate, preflight, process
+from src.editorial_zen_chat_resume import REQUEST, RECEIPTS, CLAIMS, RETRY_SCHEMA, validate, preflight, process
+from src.editorial_zen_cloud import CloudCore
 from src.editorial_zen_chat_mailbox import encode
 from src.editorial_zen_cloud import STATE
 from src.editorial_zen_core import Core, CoreBlocked
@@ -38,12 +39,21 @@ class Store:
         self.write(name, data, None)
 
 
-def fixture_ledger(mode="autonomous"):
+def fixture_ledger(mode="autonomous", cinema_block=None):
     core = Core(":memory:")
     with closing(core.db):
         core.submit({"id": JOB, "mode": mode, "plan": {
-            "items": [{"channel": "science", "count": 1}, {"channel": "legends", "count": 1}],
+            "items": [{"channel": "science", "count": 1}, {"channel": "legends", "count": 1},
+                      {"channel": "cinema", "count": 2}],
             "day": None, "instructions": "Synthetic fixture"}})
+        if cinema_block:
+            for i in (1, 2):
+                article = f"{JOB}/cinema/{i}"
+                for stage in ("plan", "draft", "edit", "visual_plan"):
+                    core.stage_result(article, stage, {"status": "passed"})
+                core.stage_result(article, "images", {"status": "blocked", "reason": cinema_block})
+                with core.db:
+                    core.db.execute("INSERT INTO images VALUES (?,?,?)", (article, 0, "{}"))
         return core.db.serialize()
 
 
@@ -92,6 +102,30 @@ class ChatResumeTest(unittest.TestCase):
             return result
         with self.assertRaisesRegex(CoreBlocked, "resume_control_or_hold"):
             preflight(store, request(), "", bridge=stopped, guard_factory=guard)
+
+    def test_scoped_cinema_retry_preflight(self):
+        row = request(schema=RETRY_SCHEMA, command="retry_cinema_images", articles=["cinema/1", "cinema/2"])
+        self.assertEqual(validate(encode(row)), row)
+        ledger = fixture_ledger(cinema_block="image_semantic_review_rejected")
+        store = Store(row, ledger)
+        guard = lambda *a: lambda *b: 0
+        payload = preflight(store, row, "", bridge=bridge, guard_factory=guard)
+        self.assertEqual(payload["inputs"]["resume_ledger_revision"], REV)
+        self.assertEqual(payload["inputs"]["pilot_passes"], "auto")
+        self.assertEqual(payload["inputs"]["release_stages"],
+                         "cinema/1:images:image_semantic_review_rejected,cinema/2:images:image_semantic_review_rejected")
+        self.assertEqual(store.data[STATE], ledger)
+        for changes in ({"articles": ["science/1"]}, {"articles": ["cinema/1", "science/1"]},
+                        {"confirm": False}, {"command": "resume_pilot"}):
+            with self.assertRaises(CoreBlocked):
+                validate(encode({**row, **changes}))
+        for invalid in (fixture_ledger(), fixture_ledger(cinema_block="quality_gate_incomplete"),
+                        fixture_ledger("manual", cinema_block="image_semantic_review_rejected")):
+            with self.assertRaises(CoreBlocked):
+                preflight(Store(row, invalid), row, "", bridge=bridge, guard_factory=guard)
+        with self.assertRaisesRegex(CoreBlocked, "resume_ledger_changed"):
+            CloudCore(store).access(lambda c: self.fail("stale revision must not execute"),
+                                    change=True, expected_revision="b" * 40)
 
     def test_dry_run_and_replay(self):
         store = Store(request())

@@ -1,4 +1,4 @@
-"""Typed resumption of an already approved private pilot; no new order or stage release."""
+"""Typed resumption of an approved private pilot, with a narrowly scoped owner cinema retry."""
 import hashlib
 import json
 import os
@@ -14,12 +14,15 @@ from .editorial_zen_cloud import GitHubStore, STATE
 from .editorial_zen_control import control_guard
 from .editorial_zen_core import Core, CoreBlocked
 from .editorial_zen_dispatch import select_stage
+from .editorial_zen_recovery import release_blocked_stage
 
 REQUEST = "chat-resume/request.json"
 RECEIPTS = "chat-resume/receipts/"
 CLAIMS = "chat-resume/claims/"
 CONTROL = "https://zen-editorial-control.kvasrapr.workers.dev/internal/zen-core/control"
 DISPATCH = "https://api.github.com/repos/kaokshi/kaokshi.github.io/actions/workflows/zen-core-intake-runner.yml/dispatches"
+RETRY_SCHEMA = "zen-core/chat-cinema-retry-v1"
+RETRY_REASON = "image_semantic_review_rejected"
 
 
 def validate(raw):
@@ -30,8 +33,9 @@ def validate(raw):
         if (not isinstance(row, dict) or set(row) != {
                 "schema", "id", "command", "confirm", "issuedAt", "expiresAt",
                 "jobId", "articles", "ledgerRevision"}
-                or row["schema"] != "zen-core/chat-resume-v1"
-                or row["command"] != "resume_pilot" or row["confirm"] is not True
+                or (row["schema"], row["command"]) not in (("zen-core/chat-resume-v1", "resume_pilot"),
+                                                             (RETRY_SCHEMA, "retry_cinema_images"))
+                or row["confirm"] is not True
                 or not isinstance(row["id"], str) or not UUID.fullmatch(row["id"])
                 or not isinstance(row["jobId"], str) or not re.fullmatch(r"agent:[a-f0-9-]{36}", row["jobId"])
                 or not isinstance(row["ledgerRevision"], str)
@@ -44,6 +48,8 @@ def validate(raw):
                 or any(not isinstance(a, str) or not re.fullmatch(r"(cinema|science|legends)/[1-3]", a) for a in articles)
                 or len(set(articles)) != len(articles)
                 or len({a.split("/")[0] for a in articles}) != 1):
+            raise ValueError
+        if row["schema"] == RETRY_SCHEMA and any(not a.startswith("cinema/") for a in articles):
             raise ValueError
         return row
     except (ValueError, KeyError, TypeError):
@@ -85,19 +91,31 @@ def preflight(store, row, secret, *, bridge=bridge_read, guard_factory=control_g
         guard = guard_factory(CONTROL, secret)
         if guard(job["id"], job["mode"]) != job["modeRevision"]:
             raise CoreBlocked("resume_mode_changed")
+        retry = row["schema"] == RETRY_SCHEMA
+        if retry and job["mode"] != "autonomous":
+            raise CoreBlocked("resume_mode_not_autonomous")
+        releases = []
         for name in row["articles"]:
             article = row["jobId"] + "/" + name
             if article not in articles:
                 raise CoreBlocked("resume_article_not_confirmed")
+            if retry:
+                # Simulate the exact owner release on this disposable ledger copy.
+                # The actual runner must verify the same blob and re-run all QA.
+                release_blocked_stage(core, article, "images", RETRY_REASON, confirm=True)
+                releases.append(f"{name}:images:{RETRY_REASON}")
             if select_stage(core, article)["status"] != "ready":
                 raise CoreBlocked("resume_article_not_ready")
     # Do not let a stale preflight authorize a later ledger version.
     if store.read(STATE)[1] != revision:
         raise CoreBlocked("resume_ledger_changed")
-    return {"ref": "main", "inputs": {
+    inputs = {
         "pilot_job": row["jobId"], "pilot_articles": ",".join(row["articles"]),
-        "pilot_channel": channel, "pilot_passes": "1", "release_stages": "",
-        "waive_lanes": "", "settings_only": "false"}}
+        "pilot_channel": channel, "pilot_passes": "auto" if retry else "1",
+        "release_stages": ",".join(releases), "waive_lanes": "", "settings_only": "false"}
+    if retry:
+        inputs["resume_ledger_revision"] = revision
+    return {"ref": "main", "inputs": inputs}
 
 
 def dispatch(payload, token):

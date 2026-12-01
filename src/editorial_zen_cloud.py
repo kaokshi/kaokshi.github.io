@@ -130,9 +130,11 @@ class CloudCore:
         self.store = store
         self.clock = clock
 
-    def access(self, operation, *, change=False):
+    def access(self, operation, *, change=False, expected_revision=None):
         for _ in range(5):
             raw, previous = self.store.read(STATE)
+            if expected_revision is not None and previous != expected_revision:
+                raise CoreBlocked("resume_ledger_changed")
             core = Core(":memory:", clock=self.clock, checkpoint=raw)
             with closing(core.db):
                 result = operation(core)
