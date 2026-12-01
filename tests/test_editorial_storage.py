@@ -171,7 +171,7 @@ class StorageTests(unittest.TestCase):
                                  [row["sha256"] for row in rows])
                 self.assertIn('href="https://dzen.ru/darklegends"', visible)
                 self.assertLess(visible.index("Оглавление"), visible.index("<img"))
-                self.assertIn("<h2>Synthetic heading 1</h2><p><img", visible)
+                self.assertRegex(visible, r'<h2 style="margin:0;[^"]+">Synthetic heading 1</h2><p style="margin:0;[^"]+"><img')
                 paste = Document(BytesIO(archive.read("Текст для вставки.docx")))
                 self.assertEqual(len(paste.inline_shapes), 0)
                 self.assertEqual([p.text for p in paste.paragraphs if p.text],
