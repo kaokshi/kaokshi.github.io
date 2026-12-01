@@ -93,15 +93,20 @@ def propose(call, row):
             raise CoreBlocked("chat_order_existing_job_mismatch")
         return job_id, None
     agent = call("/api/core/agent", {})
-    if (agent.get("enabled") is not True or agent.get("chargeHold") or agent.get("productionHold")
-            or agent.get("model") != "anthropic/claude-sonnet-5.5"
-            or not isinstance(agent.get("perCall"), (int, float)) or not 0 < agent["perCall"] <= 5):
+    if agent.get("enabled") is not True or agent.get("chargeHold") or agent.get("productionHold"):
         raise CoreBlocked("chat_order_agent_not_ready")
+    if agent.get("model") != "anthropic/claude-sonnet-5.5":
+        raise CoreBlocked("chat_order_agent_model_mismatch")
+    # Owner's existing verified per-call ceiling is 15 RUB, not the original
+    # default of 5. Never raise settings or allow a larger reservation here.
+    if type(agent.get("perCall")) not in (int, float) or not 0 < agent["perCall"] <= 15:
+        raise CoreBlocked("chat_order_agent_limit_mismatch")
     message = next((m for m in agent.get("messages", []) if m.get("id") == row["id"]), None)
     if message is None:
         message = call("/api/core/agent/chat", {"id": row["id"], "text": QUESTION, "consent": True}).get("message")
     if (not isinstance(message, dict) or message.get("id") != row["id"] or message.get("status") != "complete"
-            or message.get("costVerified") is not True or message.get("proposal") is not None
+            or message.get("costVerified") is not True or type(message.get("cost")) not in (int, float)
+            or not 0 <= message["cost"] <= agent["perCall"] or message.get("proposal") is not None
             or not exact_plan(message.get("job"))):
         raise CoreBlocked("chat_order_proposal_not_confirmed")
     job = call("/api/core/agent/apply", {"id": row["id"], "confirm": True}).get("job")
