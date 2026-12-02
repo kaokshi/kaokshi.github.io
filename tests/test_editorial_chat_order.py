@@ -19,7 +19,9 @@ class OrderTests(unittest.TestCase):
         self.assertEqual(validate(json.dumps(ROW).encode(), NOW), ROW)
         cinema = {**ROW, "channel": "cinema"}
         self.assertEqual(validate(json.dumps(cinema).encode(), NOW), cinema)
-        for override in ({"count": 3}, {"channel": "science"}, {"confirm": False}, {"expiresAt": NOW-1}):
+        cinema_single = {**cinema, "count": 1}
+        self.assertEqual(validate(json.dumps(cinema_single).encode(), NOW), cinema_single)
+        for override in ({"count": 1}, {"count": 3}, {"channel": "science"}, {"confirm": False}, {"expiresAt": NOW-1}):
             with self.assertRaises(CoreBlocked):
                 validate(json.dumps({**ROW, **override}).encode(), NOW)
 

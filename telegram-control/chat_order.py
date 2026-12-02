@@ -31,8 +31,8 @@ QUESTIONS = {"legends": ("Подготовь предложение отдель
             "для канала «Легенды тёмных улиц» (legends), без повторов прошлых тем. "
             "Только job с items [{channel: legends, count: 2}], day: null. "
             "Не меняй расписание, лимиты и модели. Публикация запрещена."),
-    "cinema": ("Предложи отдельный приватный заказ на два новых обзора для «Кадр за Кадром». "
-               "Только job с items [{channel: cinema, count: 2}], day: null. "
+    "cinema": ("Предложи отдельный приватный заказ для «Кадр за Кадром». "
+               "Только job с items [{{channel: cinema, count: {count}}}], day: null. "
                "В instructions сохрани требования: разные ранее не использованные фильмы от 1999 года, "
                "приоритет новинкам, 3000–6000 знаков без пробелов, живой голос кинокритика, "
                "конкретный разбор и аргументированная оценка без служебного фактчека. "
@@ -49,7 +49,8 @@ def validate(raw, now):
             or row["schema"] != "zen-core/chat-order-v1" or row["confirm"] is not True
             or not isinstance(row["id"], str) or not re.fullmatch(r"[a-f0-9-]{36}", row["id"])
             or not isinstance(row["channel"], str) or row["channel"] not in QUESTIONS
-            or type(row["count"]) is not int or row["count"] != 2
+            or type(row["count"]) is not int or not (
+                row["count"] == 2 or (row["channel"] == "cinema" and row["count"] == 1))
             or type(row["modelRevision"]) is not int or row["modelRevision"] < 1
             or not isinstance(row["modelHash"], str) or not re.fullmatch(r"[a-f0-9]{64}", row["modelHash"])
             or type(row["issuedAt"]) is not int or type(row["expiresAt"]) is not int
@@ -114,7 +115,10 @@ def propose(call, row):
         raise CoreBlocked("chat_order_agent_limit_mismatch")
     message = next((m for m in agent.get("messages", []) if m.get("id") == row["id"]), None)
     if message is None:
-        message = call("/api/core/agent/chat", {"id": row["id"], "text": QUESTIONS[row["channel"]],
+        question = QUESTIONS[row["channel"]]
+        if row["channel"] == "cinema":
+            question = question.format(count=row["count"])
+        message = call("/api/core/agent/chat", {"id": row["id"], "text": question,
                                                 "consent": True}).get("message")
     if (not isinstance(message, dict) or message.get("id") != row["id"] or message.get("status") != "complete"
             or message.get("costVerified") is not True or type(message.get("cost")) not in (int, float)
@@ -185,7 +189,8 @@ def process(store, secret, token, call, *, clock=lambda: int(time()*1000), submi
         raise CoreBlocked("chat_order_dispatch_disabled")
     store.write(prefix + "dispatch-claim.json", json_bytes({"requestSha256": digest(raw), "jobId": job_id}), None)
     channel = row["channel"]
-    submit({"ref": "main", "inputs": {"pilot_job": job_id, "pilot_articles": f"{channel}/1,{channel}/2",
+    scope = ",".join(f"{channel}/{i}" for i in range(1, row["count"] + 1))
+    submit({"ref": "main", "inputs": {"pilot_job": job_id, "pilot_articles": scope,
                                      "pilot_channel": channel, "pilot_passes": "auto"}}, token)
     result = {"status": "dispatch_accepted", "jobId": job_id, "requestSha256": digest(raw),
               "channel": channel, "count": row["count"], "modelRevision": row["modelRevision"],
