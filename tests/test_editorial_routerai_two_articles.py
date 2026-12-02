@@ -175,12 +175,19 @@ class TwoArticleTest(unittest.TestCase):
         checkpoint = Mock()
         checkpoint.read.side_effect = state.get
         checkpoint.save.side_effect = state.__setitem__
-        self.assertTrue(two.pinned_cinema_source_contract(checkpoint))
+        self.assertEqual(two.pinned_cinema_source_contract(checkpoint), 2)
         state["requests/plan.json"] = b"synthetic response"
-        self.assertTrue(two.pinned_cinema_source_contract(checkpoint))
+        self.assertEqual(two.pinned_cinema_source_contract(checkpoint), 2)
         checkpoint.save.assert_called_once()
+        state["inputs/cinema-review-source-contract.json"] = two.json_bytes({"schema": "zen-core/cinema-review-source-v1"})
+        self.assertEqual(two.pinned_cinema_source_contract(checkpoint), 1)
         del state["inputs/cinema-review-source-contract.json"]
         self.assertFalse(two.pinned_cinema_source_contract(checkpoint))
+
+    def test_partial_review_improvement_never_trades_away_fact_checks(self):
+        self.assertTrue(two.improves_review(["a", "b"], ["f"], ["a"], ["f"]))
+        self.assertFalse(two.improves_review(["a", "b"], [], ["a"], ["new fact issue"]))
+        self.assertFalse(two.improves_review(["a"], ["f"], ["a"], ["f"]))
 
     def test_new_unresolved_editorial_issues_never_deferred(self):
         with length_policy("v3"):

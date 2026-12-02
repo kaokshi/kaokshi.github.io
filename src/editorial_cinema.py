@@ -174,7 +174,7 @@ def review_sources(film, fetch=sources, *, registry=None):
             and title in normalize(row["text"])]
 
 
-def evidence(plan, rights_registry, resolver=movie_sources, fetch=sources, *, require_review_sources=False):
+def evidence(plan, rights_registry, resolver=movie_sources, fetch=sources, *, require_review_sources=0):
     film_title, year = plan.get("film_title"), plan.get("year")
     if (not isinstance(film_title, str) or not 2 <= len(film_title.strip()) <= 100
             or type(year) != int
@@ -225,7 +225,10 @@ def evidence(plan, rights_registry, resolver=movie_sources, fetch=sources, *, re
         seen = {row["url"] for row in editorial}
         editorial.extend(row for row in sources_ok if row["url"] not in seen
                          and not urlsplit(row["url"]).path.startswith("/gallery/"))
-        if not editorial:
+        publishers = {next((domain for domain in (*STUDIO_DOMAINS, DISNEY_PRESS)
+                            if host == domain or host.endswith("." + domain)), host)
+                      for row in editorial if (host := urlsplit(row["url"]).hostname)}
+        if len(publishers) < require_review_sources:
             raise Blocked("cinema_review_source_depth_missing")
         result.extend(editorial[:4])
     else:

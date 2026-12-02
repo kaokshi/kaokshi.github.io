@@ -1313,17 +1313,17 @@ def title_contract_instruction(title, enabled):
 
 def pinned_cinema_source_contract(checkpoints):
     name = "inputs/cinema-review-source-contract.json"
-    expected = json_bytes({"schema": "zen-core/cinema-review-source-v1"})
+    versions = {json_bytes({"schema": f"zen-core/cinema-review-source-v{v}"}): v for v in (1, 2)}
     prior = checkpoints.read(name)
     if prior is not None:
-        if prior != expected:
+        if prior not in versions:
             raise UnsafeToTest("cinema_review_source_contract_invalid")
-        return True
+        return versions[prior]
     if any(checkpoints.read(path) is not None for path in (
             "requests/plan.json", "requests/plan.generation.json", "inputs/cinema-evidence.json")):
-        return False
-    checkpoints.save(name, expected)
-    return True
+        return 0
+    checkpoints.save(name, next(raw for raw, version in versions.items() if version == 2))
+    return 2
 
 
 def recover_science_title(spend, article, title, audit, findings, history_titles, cover, reserve):
@@ -1372,6 +1372,11 @@ def may_defer_editorial_issues(strict_title_contract, fact_issues, issues, attem
             and not fact_issues and bool(issues) and attempts >= 5)
 
 
+def improves_review(previous, previous_facts, candidate, candidate_facts):
+    return (len(candidate) <= len(previous) and len(candidate_facts) <= len(previous_facts)
+            and (len(candidate) < len(previous) or len(candidate_facts) < len(previous_facts)))
+
+
 def evaluate_channel(channel, spend, save, report, index, path, catalogue, prior, resume, *, checkpoints=None):
     name = CHANNELS[channel]
     strict_title_contract = pinned_title_contract(checkpoints)
@@ -1414,6 +1419,8 @@ def evaluate_channel(channel, spend, save, report, index, path, catalogue, prior
             mode += (" Включи в sources текстовый пресс-кит, синопсис студии или содержательную "
                      "рецензию с описанием сцен. Галерея, постер и список титров не заменяют эти источники. "
                      "При прочих равных выбирай фильм с готовыми ссылками reviewSources.")
+            if cinema_source_contract >= 2:
+                mode += " Укажи текстовые источники двух разных издателей, которые описывают события фильма."
             manifest = "inputs/cinema-review-options.json"
             frozen = checkpoints.read(manifest)
             if frozen is None:
@@ -1483,7 +1490,7 @@ def evaluate_channel(channel, spend, save, report, index, path, catalogue, prior
         source_verifier = film_evidence
         if cinema_source_contract:
             def source_verifier(plan, registry):
-                return film_evidence(plan, registry, require_review_sources=True)
+                return film_evidence(plan, registry, require_review_sources=cinema_source_contract)
         report["stage"] = channel + "/source_evidence"
         verified = checkpoints.cinema_evidence(plan, film_registry, source_verifier)
         film, records = verified["film"], verified["records"]
@@ -1530,6 +1537,8 @@ def evaluate_channel(channel, spend, save, report, index, path, catalogue, prior
         facts = ("Для событий фильма используй данные предоставленных студийных материалов и проверяемые "
                  "описания сцен в редакционных источниках. Не заимствуй их оценки и формулировки. "
                  "Не вставляй URL и не раскрывай развязку для обзора без спойлеров.\n" + evidence)
+    if cinema_source_contract >= 2:
+        rules += " В тексте оставь только заголовки и абзацы. Не вставляй обозначения будущих иллюстраций."
     report["stage"] = channel + "/draft"
     draft = resume["draft"] if resume else spend.chat(channel, "draft", "draft", (
         f"Напиши полную самостоятельную статью. {rules}\nТема: {title}\n"
@@ -1675,8 +1684,10 @@ def evaluate_channel(channel, spend, save, report, index, path, catalogue, prior
             fresh_claims, fresh_facts = fact_evidence(canonical(candidate), fresh, records) if records else ([], [])
             save(f"{channel}/audit-correction-{edit_attempts}-qa.json", json_bytes({
                 **candidate_checks, "issues": fresh_issues, "fact_issues": fresh_facts}))
-            # Keep the previous version unless both independent editorial gates clear.
-            if not fresh_issues and not fresh_facts:
+            # A structurally valid review can become the basis of the next edit
+            # without passing either gate early. Historical prompts keep replaying.
+            if (not fresh_issues and not fresh_facts) or (cinema_source_contract >= 2 and
+                    improves_review(issues, fact_issues, fresh_issues, fresh_facts)):
                 revised, article, checks, audit = reviewed, candidate, candidate_checks, fresh
                 issues, claims, fact_issues = fresh_issues, fresh_claims, fresh_facts
                 checks["grammar"] = grammar(canonical(article))
