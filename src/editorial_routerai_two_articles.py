@@ -1225,15 +1225,22 @@ def illustrate(spend, save, report, channel, article, title, visual, scenes, ind
                 verdict = {"passed": False, "issues": ["image_qa_invalid"], "evidence": ""}
             accepted = visual_passes(verdict, issues, has_pixels=preview is not None)
             if accepted and (pixels.get("siglip_scene_flag") or pixels.get("clip_scene_flag")):
-                review = object_response(spend.chat(channel, stage + "-scene-review", "brain", (
-                    f"Независимо сверь первый кадр с конкретным текстом:\n{section_text}\n"
-                    f"Роль: {scene['kind']}. Цель: {scene['subject']}. "
-                    "Назови наблюдаемый элемент и точный фрагмент текста, которому он соответствует. "
-                    "Проверь видимые дефекты и, для научпопа, предметную точность. Отклони при сомнении. "
-                    + (CINEMA_GALLERY_REVIEW if gallery_stills is not None else "") +
-                    f"Источники: {source_context(records)}. "
-                    'Только JSON {"passed":boolean,"issues":[строки],"evidence":"основание"}.'
-                ), 700, pictures=(preview,), reserve=reserve))
+                try:
+                    review = object_response(spend.chat(channel, stage + "-scene-review", "brain", (
+                        f"Независимо сверь первый кадр с конкретным текстом:\n{section_text}\n"
+                        f"Роль: {scene['kind']}. Цель: {scene['subject']}. "
+                        "Назови наблюдаемый элемент и точный фрагмент текста, которому он соответствует. "
+                        "Проверь видимые дефекты и, для научпопа, предметную точность. Отклони при сомнении. "
+                        + (CINEMA_GALLERY_REVIEW if gallery_stills is not None else "") +
+                        f"Источники: {source_context(records)}. "
+                        'Только JSON {"passed":boolean,"issues":[строки],"evidence":"основание"}.'
+                    ), 700, pictures=(preview,), reserve=reserve))
+                except UnsafeToTest as exc:
+                    if not film or str(exc) != "routerai_length_retry_exhausted":
+                        raise
+                    # A settled but truncated independent cinema review is not an
+                    # approval. Reject this candidate and let bounded repair continue.
+                    review = {"passed": False, "issues": [safe_reason(exc)], "evidence": ""}
                 record["scene_review"] = review
                 accepted = visual_passes(review, issues, has_pixels=True)
             record.update(status="passed" if accepted else "rejected", local_checks=pixels,

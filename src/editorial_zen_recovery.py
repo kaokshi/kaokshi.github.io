@@ -25,7 +25,8 @@ def cinema_duplicate_recovery(article, stage, reason):
 def cinema_scoped_release_reason(article, stage, reason):
     """Owner-confirmed replay of a cinema image blocker, never a QA pass."""
     return (stage == "images" and article.split("/")[1:2] == ["cinema"]
-            and (reason in {"image_semantic_review_rejected", "editorial_json_invalid"}
+            and (reason in {"image_semantic_review_rejected", "editorial_json_invalid",
+                            "routerai_length_retry_exhausted"}
                  or cinema_duplicate_recovery(article, stage, reason)))
 
 
@@ -44,7 +45,7 @@ def recovery_status(core, article):
     if result.get("status") not in ("failed", "blocked"):
         return {**base, "status": "ready", "reason": None}
     reason = result.get("reason")
-    if reason not in TRANSIENT and reason not in OWNER_ONLY and not cinema_duplicate_recovery(article, stage, reason):
+    if reason not in TRANSIENT and reason not in OWNER_ONLY and not cinema_scoped_release_reason(article, stage, reason):
         return {**base, "status": "blocked", "reason": reason or "unknown_failure_requires_review"}
     return {**base, "status": "recheck_required", "reason": reason}
 
@@ -124,7 +125,7 @@ def release_blocked_stage(core, article, stage, reason, *, confirm=False):
     """
     if confirm is not True:
         raise CoreBlocked("explicit_release_confirmation_required")
-    if reason not in OWNER_RELEASE and reason not in OWNER_FORCE_RELEASE and not cinema_duplicate_recovery(article, stage, reason):
+    if reason not in OWNER_RELEASE and reason not in OWNER_FORCE_RELEASE and not cinema_scoped_release_reason(article, stage, reason):
         raise CoreBlocked("recovery_reason_not_releasable")
     state = recovery_status(core, article)
     expected = "blocked" if reason in OWNER_FORCE_RELEASE else "recheck_required"
