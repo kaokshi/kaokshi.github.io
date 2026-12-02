@@ -14,7 +14,7 @@ from .editorial_claudy import (CLAUDY_PATH, EDITORIAL_LANE, RATES as CLAUDY_RATE
                                configured_claudy, counter_eligible, counter_settlement, editorial_request,
                                inspect_response, request_bound)
 from .editorial_cinema import (archive_film_identity, archive_source_record, eligible_year, has_usable_stills,
-                               verify_original_year)
+                               press_scene_candidate, registered_stills, verify_original_year)
 from .editorial_images import ImageIndex
 from .editorial_memory import digest
 from .editorial_length import DEFAULT_POLICY, length_policy
@@ -180,6 +180,12 @@ class MeteredRouter(Spend):
         return "off"
 
     def chat(self, channel, stage, role, prompt, cap, **kwargs):
+        if (role in {"brain", "visual_plan"} and kwargs.get("pictures")
+                and stage.endswith(("-qas", "-scene-review"))
+                and self.session.compact_visual_review(stage)):
+            prompt += ("\nВерни один компактный JSON без Markdown. Для evidence достаточно одного "
+                       "короткого наблюдения. В issues перечисли только блокирующие замечания, "
+                       "одной короткой фразой на каждое. Сохрани все обязательные поля.")
         if role == "brain" and "visual_plan" in self.models and classify(stage, role)[0] != "plan":
             role = "visual_plan"
         if self.providers.get(role) == "claudy":
@@ -544,6 +550,20 @@ class Session:
     def register_topic(self, title):
         self.core.access(lambda c: c.register_title(self.article, self.channel, title), change=True)
 
+    def compact_visual_review(self, stage):
+        key = f"requests/{stage}.format.json"
+        expected = json_bytes({"schema": "zen-core/compact-visual-review-v1"})
+        saved = self.read(key)
+        if saved is not None:
+            if saved != expected:
+                raise CoreBlocked("invalid_visual_review_format")
+            return True
+        if any(self.read(f"requests/{stage}{suffix}") is not None for suffix in (
+                ".json", ".generation.json", ".claudy-before.json")):
+            return False
+        self.save(key, expected)
+        return True
+
     def shared_asset(self, path):
         if path not in self._assets:
             self._assets[path] = self.core.store.read(path)[0]
@@ -585,6 +605,10 @@ class Session:
                     registry.pop(qid)
                     continue
             film = {"qid": qid, "original_title": row["original_title"], "year": row["year"]}
+            # Frozen registries above preserve all existing request inputs.
+            row["stills"] = [still for still in registered_stills(film, registry)
+                             if still["source_type"] not in {"official_press", "rights_holder"}
+                             or press_scene_candidate(still["asset_url"], still["scene"])]
             if not has_usable_stills(film, registry, private_read=self.shared_asset):
                 registry.pop(qid)
         if registry:

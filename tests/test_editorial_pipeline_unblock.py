@@ -24,6 +24,14 @@ class PressGalleryTest(unittest.TestCase):
         self.assertEqual((result["original_title"], result["year"], len(result["stills"])), ("Synthetic Film", 2031, 8))
         self.assertTrue(all("still_" in row["asset_url"] for row in result["stills"]))
 
+    def test_press_renamed_trailer_frames_and_title_cards_do_not_count(self):
+        real = self.page()
+        extras = (slide(11, "Generic label", "tl_00247")
+                  + slide(12, "Synthetic Film", "synthetic_trl_frame")
+                  + slide(13, "Title card", "synthetic_00001")
+                  + slide(14, "Generic label", "still_14", alt="Behind the scenes"))
+        self.assertEqual(parse_gallery(real + extras)["stills"], parse_gallery(real)["stills"])
+
     def test_too_few_stills_is_not_a_film(self):
         html = "<h1>Tiny Images</h1>" + "".join(slide(i, "x", f"s{i}") for i in range(3))
         self.assertIsNone(parse_gallery(html))

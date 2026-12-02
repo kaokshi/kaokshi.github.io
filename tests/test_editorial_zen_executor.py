@@ -314,6 +314,30 @@ class ExecutorTest(unittest.TestCase):
         rows = self.cloud.access(lambda c: c.db.execute("SELECT actual FROM spend WHERE article=?", (article_id,)).fetchall())
         self.assertEqual([r[0] for r in rows], ["0.01", "0.01"])
 
+    def test_visual_review_format_keeps_older_requests_and_pins_new_ones(self):
+        from unittest.mock import patch
+        from src.editorial_routerai_two_articles import Spend
+
+        router = self.router()
+        old = "image-00-attempt-1-qas"
+        pending = "image-01-attempt-1-qas"
+        archived = "image-02-attempt-1-qas"
+        new = "image-03-attempt-1-qas"
+        router.session.save(f"requests/{old}.json", b"{}")
+        router.session.save(f"requests/{pending}.generation.json", b"{}")
+        router.session.save(f"requests/{archived}.claudy-before.json", b"{}")
+        with patch.object(Spend, "chat") as dispatch:
+            for stage in (old, pending, archived, new):
+                router.chat("legends", stage, "brain", "Synthetic prompt", 700, pictures=("fixture",))
+            self.assertEqual([call.args[3] for call in dispatch.call_args_list[:3]], ["Synthetic prompt"] * 3)
+            compact = dispatch.call_args.args[3]
+            self.assertIn("компактный JSON", compact)
+        router.session.save(f"requests/{new}.json", b"{}")
+        restarted = self.router()
+        with patch.object(Spend, "chat") as dispatch:
+            restarted.chat("legends", new, "brain", "Synthetic prompt", 700, pictures=("fixture",))
+            self.assertEqual(dispatch.call_args.args[3], compact)
+
     def test_pending_photo_needs_original_provenance_for_private_package(self):
         image = {"kind": "photo", "source": "Wikimedia Commons", "rights_status": "rights_review_pending",
                  "ai_generated": False, "source_page": "https://commons.wikimedia.org/wiki/File:Fixture.jpg",
