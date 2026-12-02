@@ -788,14 +788,14 @@ def validate_cinema_gallery_selection(reply, context, candidates, scenes, regist
 
 
 def cinema_gallery_recovery(spend, checkpoints, article, title, film, registry, scenes, failures, rows, reserve,
-                            *, operation="cinema-gallery-recovery"):
+                            *, operation="cinema-gallery-recovery", still_cache=None):
     """One bounded, immutable, pixel-grounded recovery after the existing brief-based attempts."""
     key = f"inputs/{operation}.json"
     registry_rows = {row["sha256"]: row for row in registered_stills(film, registry)}
     raw = checkpoints.read(key)
     if raw is None:
         accepted = {row["original_sha256"] for row in rows}
-        cache, rankings = {}, []
+        cache, rankings = ({} if still_cache is None else still_cache), []
         context = []
         for slot in sorted(failures):
             section = article["sections"][slot - 1] if slot else {"paragraphs": article["intro"]}
@@ -882,14 +882,14 @@ CINEMA_GALLERY_RECOVERY_REASONS = {
 }
 
 
-def illustrate(spend, save, report, channel, article, title, visual, scenes, index, path, reserve_next, records, *, skip_cover=False, prior_section_attempt=False, checkpoints=None, film=None, film_registry=None, photo_cache=None, repairs=None, repair_round=1, gallery_stills=None):
+def illustrate(spend, save, report, channel, article, title, visual, scenes, index, path, reserve_next, records, *, skip_cover=False, prior_section_attempt=False, checkpoints=None, film=None, film_registry=None, photo_cache=None, repairs=None, repair_round=1, gallery_stills=None, still_cache=None):
     rows, previews = [], []
     report["image_attempt_failures"] = {}
     failed = [0] if skip_cover else []
     if skip_cover:
         image_failure(report, channel, "images", 0, None, "image_cover_skipped",
                       "restore_and_verify_cover")
-    still_cache = {}
+    still_cache = {} if still_cache is None else still_cache
     photo_cache = {} if photo_cache is None else photo_cache
     private_review = getattr(checkpoints, "private_photo_review", False) is True
     accepted_images = {}
@@ -1816,11 +1816,14 @@ def evaluate_channel(channel, spend, save, report, index, path, catalogue, prior
     if checkpoints:
         checkpoints.permit("images")
     status["image_qa"] = "running"
+    # Reuse verified film assets and scores within this execution only. Never
+    # persist a ranking or change a saved paid-request fingerprint.
+    cinema_cache = {} if film else None
     rows, previews, failed = illustrate(spend, save, report, channel, article, title, visual, scenes,
                                         index, path, other_images, records, skip_cover=skip_cover,
                                         prior_section_attempt=bool(resume and resume.get("lost_image")),
                                         checkpoints=checkpoints, film=film, film_registry=film_registry,
-                                        photo_cache=photo_cache)
+                                        photo_cache=photo_cache, still_cache=cinema_cache)
     if failed and checkpoints and channel == "science" and active_policy() != "v1" and not skip_cover:
         failures = {slot: report["image_attempt_failures"][slot] for slot in failed}
         report["stage"] = "science/science-image-repair"
@@ -1839,12 +1842,14 @@ def evaluate_channel(channel, spend, save, report, index, path, catalogue, prior
                                                     index, path, other_images, records, checkpoints=checkpoints,
                                                     photo_cache=photo_cache, repairs=cover_repair, repair_round=2)
     if failed and checkpoints and film and active_policy() != "v1":
+        cinema_cache = {key: value for key, value in cinema_cache.items() if value is not None}
         failures = {slot: report["image_attempt_failures"][slot] for slot in failed}
         report["stage"] = "cinema/cinema-image-repair"
         repairs = cinema_image_repair(spend, checkpoints, article, title, film, scenes, failures, reserve)
         rows, previews, failed = illustrate(spend, save, report, channel, article, title, visual, scenes,
                                             index, path, other_images, records, checkpoints=checkpoints,
-                                            film=film, film_registry=film_registry, repairs=repairs)
+                                            film=film, film_registry=film_registry, repairs=repairs,
+                                            still_cache=cinema_cache)
         if (len(failed) == 1 and failed[0] > 0
                 and "пресс" in " ".join(article["sections"][failed[0] - 1]["paragraphs"]).casefold()
                 and report["image_attempt_failures"][failed[0]]["reason"] == "image_semantic_review_rejected"):
@@ -1856,7 +1861,7 @@ def evaluate_channel(channel, spend, save, report, index, path, catalogue, prior
             rows, previews, failed = illustrate(spend, save, report, channel, article, title, visual, scenes,
                                                 index, path, other_images, records, checkpoints=checkpoints,
                                                 film=film, film_registry=film_registry, repairs=final_repair,
-                                                repair_round=2)
+                                                repair_round=2, still_cache=cinema_cache)
     if failed and checkpoints and film and active_policy() != "v1" and all(
             report["image_attempt_failures"][slot]["reason"] in CINEMA_GALLERY_RECOVERY_REASONS for slot in failed):
         failures = {slot: report["image_attempt_failures"][slot] for slot in failed}
@@ -1864,7 +1869,8 @@ def evaluate_channel(channel, spend, save, report, index, path, catalogue, prior
         gallery_error = None
         try:
             gallery_repairs, chosen_stills = cinema_gallery_recovery(
-                spend, checkpoints, article, title, film, film_registry, scenes, failures, rows, reserve)
+                spend, checkpoints, article, title, film, film_registry, scenes, failures, rows, reserve,
+                still_cache=cinema_cache)
         except UnsafeToTest as exc:
             if str(exc) != "image_semantic_review_rejected":
                 raise
@@ -1873,7 +1879,7 @@ def evaluate_channel(channel, spend, save, report, index, path, catalogue, prior
             rows, previews, failed = illustrate(
                 spend, save, report, channel, article, title, visual, scenes, index, path, other_images, records,
                 checkpoints=checkpoints, film=film, film_registry=film_registry, repairs=gallery_repairs,
-                repair_round=3, gallery_stills=chosen_stills)
+                repair_round=3, gallery_stills=chosen_stills, still_cache=cinema_cache)
         if failed:
             supplement = cinema_press_supplement(checkpoints, film, film_registry)
             if supplement:
