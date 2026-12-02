@@ -17,7 +17,7 @@ from intake_runner import CHECKPOINT, CURSOR, validate_checkpoint
 from src.editorial_memory import digest
 from src.editorial_zen_cloud import CloudCore, GitHubStore, STATE
 from src.editorial_zen_control import configured_account, configured_guard
-from src.editorial_zen_core import CoreBlocked, amount
+from src.editorial_zen_core import CoreBlocked, amount, SCOPED_PILOT_MAIN_CEILING
 from src.editorial_zen_dispatch import dispatch_one
 from src.editorial_zen_executor import execute
 from src.editorial_zen_recovery import AUTO_RETRY, release_blocked_stage, cinema_scoped_release_reason
@@ -379,7 +379,7 @@ def main():
     scope = pilot_scope(job, os.getenv("ZEN_CORE_PILOT_ARTICLES", ""))
     if scope is not None:
         # A scoped pilot must respect both the current owner setting and its approval ceiling.
-        approved_main = min(amount(os.environ["ZEN_CORE_OWNER_MAIN_DAILY_RUB"]), 300)
+        approved_main = min(amount(os.environ["ZEN_CORE_OWNER_MAIN_DAILY_RUB"]), SCOPED_PILOT_MAIN_CEILING)
         os.environ["ZEN_CORE_OWNER_MAIN_DAILY_RUB"] = str(approved_main)
         print(json.dumps({"pilotMainDailyRub": str(approved_main), "pilotReserveDailyRub": "50"}), flush=True)
     if channel is not None and not pilot:
