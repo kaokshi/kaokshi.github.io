@@ -14,7 +14,7 @@ from .editorial_zen_cloud import GitHubStore, STATE
 from .editorial_zen_control import control_guard
 from .editorial_zen_core import Core, CoreBlocked
 from .editorial_zen_dispatch import select_stage
-from .editorial_zen_recovery import release_blocked_stage, recovery_status, cinema_duplicate_recovery
+from .editorial_zen_recovery import release_blocked_stage, recovery_status, cinema_scoped_release_reason
 from .editorial_seedream_billing import reconcile_saved_image
 from .editorial_plan_contract import (LEGENDS_PLAN_REASON, LEGENDS_VISUAL_REASON,
                                       release_paid_legends_plan, release_paid_legends_visual)
@@ -25,7 +25,6 @@ CLAIMS = "chat-resume/claims/"
 CONTROL = "https://zen-editorial-control.kvasrapr.workers.dev/internal/zen-core/control"
 DISPATCH = "https://api.github.com/repos/kaokshi/kaokshi.github.io/actions/workflows/zen-core-intake-runner.yml/dispatches"
 RETRY_SCHEMA = "zen-core/chat-cinema-retry-v1"
-RETRY_REASON = "image_semantic_review_rejected"
 LEGENDS_RETRY_SCHEMA = "zen-core/chat-legends-plan-replay-v1"
 VISUAL_RETRY_SCHEMA = "zen-core/chat-legends-visual-replay-v1"
 SEEDREAM_RECOVERY_SCHEMA = "zen-core/chat-seedream-recovery-v1"
@@ -159,7 +158,7 @@ def preflight(store, row, secret, *, bridge=bridge_read, guard_factory=control_g
                 # Simulate the exact owner release on this disposable ledger copy.
                 # The actual runner must verify the same blob and re-run all QA.
                 reason = recovery_status(core, article).get("reason")
-                if reason != RETRY_REASON and not cinema_duplicate_recovery(article, "images", reason):
+                if not cinema_scoped_release_reason(article, "images", reason):
                     raise CoreBlocked("recovery_reason_not_releasable")
                 release_blocked_stage(core, article, "images", reason, confirm=True)
                 releases.append(f"{name}:images:{reason}")

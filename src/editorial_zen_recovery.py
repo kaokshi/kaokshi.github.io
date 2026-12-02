@@ -22,6 +22,13 @@ def cinema_duplicate_recovery(article, stage, reason):
     return (stage == "images" and article.split("/")[1:2] == ["cinema"]
             and reason in {"image_duplicate", "image_semantically_near_duplicate"})
 
+def cinema_scoped_release_reason(article, stage, reason):
+    """Owner-confirmed replay of a cinema image blocker, never a QA pass."""
+    return (stage == "images" and article.split("/")[1:2] == ["cinema"]
+            and (reason in {"image_semantic_review_rejected", "editorial_json_invalid"}
+                 or cinema_duplicate_recovery(article, stage, reason)))
+
+
 def recovery_status(core, article):
     plan, stage = core.article_work(article)
     if stage is None:

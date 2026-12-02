@@ -261,8 +261,11 @@ class TestCycle(unittest.TestCase):
             "status": "blocked", "reason": "image_semantic_review_rejected", "checks": {"slot_0": "passed"}}), change=True)
         self.cloud.access(lambda c: c.stage_result(job + "/cinema/2", "images", {
             "status": "blocked", "reason": "image_duplicate", "checks": {"slot_0": "passed"}}), change=True)
+        self.cloud.access(lambda c: c.stage_result(job + "/cinema/1", "images", {
+            "status": "blocked", "reason": "editorial_json_invalid", "checks": {"slot_0": "passed"}}), change=True)
         rev = self.store.read(STATE)[1]
-        mixed = raw.replace("cinema/2:images:image_semantic_review_rejected", "cinema/2:images:image_duplicate")
+        mixed = raw.replace("cinema/1:images:image_semantic_review_rejected", "cinema/1:images:editorial_json_invalid")
+        mixed = mixed.replace("cinema/2:images:image_semantic_review_rejected", "cinema/2:images:image_duplicate")
         before_mixed = self.store.read(STATE)
         with self.assertRaises(CoreBlocked):
             run(rev)

@@ -20,7 +20,7 @@ from src.editorial_zen_control import configured_account, configured_guard
 from src.editorial_zen_core import CoreBlocked, amount
 from src.editorial_zen_dispatch import dispatch_one
 from src.editorial_zen_executor import execute
-from src.editorial_zen_recovery import AUTO_RETRY, release_blocked_stage, cinema_duplicate_recovery
+from src.editorial_zen_recovery import AUTO_RETRY, release_blocked_stage, cinema_scoped_release_reason
 from src.editorial_plan_contract import (LEGENDS_PLAN_REASON, LEGENDS_VISUAL_REASON,
                                          release_paid_legends_plan, release_paid_legends_visual)
 from src.editorial_routerai import UnsafeToTest
@@ -222,8 +222,7 @@ def chat_cinema_releases(core, raw, revision, job_scope, channel, article_scope,
             article = f"{job_scope}/{match[1]}"
             reason = match[2]
             if (article not in article_scope or article in cinema_reasons
-                    or (reason != "image_semantic_review_rejected"
-                        and not cinema_duplicate_recovery(article, "images", reason))):
+                    or not cinema_scoped_release_reason(article, "images", reason)):
                 raise CoreBlocked("invalid_chat_cinema_release")
             cinema_reasons[article] = reason
             expected.add(item)
