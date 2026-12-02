@@ -160,6 +160,42 @@ class CinemaGalleryResponseTest(unittest.TestCase):
                 cinema_gallery_response(text)
 
 
+class CinemaFreshGalleryTest(unittest.TestCase):
+    def test_new_gallery_excludes_accepted_and_all_attempted_pixels(self):
+        from unittest.mock import Mock
+        from src.editorial_routerai_two_articles import cinema_gallery_recovery
+        from src.editorial_memory import digest
+
+        rejected, accepted, fresh = (digest(raw) for raw in (b"rejected", b"accepted", b"fresh"))
+        film = {"qid": "fixture", "year": 2025, "original_title": "Synthetic film"}
+        candidates = [{"sha256": sha} for sha in (rejected, accepted, fresh)]
+        checkpoints = Mock()
+        saved = {"cinema/attempts/image-01-repair-4-attempt-1.json":
+                 json.dumps({"original_sha256": rejected}).encode()}
+        checkpoints.read.side_effect = saved.get
+        checkpoints.save.side_effect = saved.__setitem__
+        spend = Mock()
+        spend.chat.return_value = '{"images":[]}'
+        module = "src.editorial_routerai_two_articles."
+        cache = {("failed",): None}
+        with patch(module + "registered_stills", return_value=candidates), \
+             patch(module + "still_candidates", return_value=candidates), \
+             patch(module + "warm_gallery_scores"), \
+             patch(module + "ranked_film_stills", return_value=[(b"fresh", {})]) as rank, \
+             patch(module + "decode_candidate", return_value=("pixels", None)), \
+             patch(module + "thumbnail", return_value="fixture"), \
+             patch(module + "contact_sheet", return_value="fixture"), \
+             patch(module + "validate_cinema_gallery_selection", return_value=({}, {})):
+            cinema_gallery_recovery(
+                spend, checkpoints, {"sections": [{"heading": "Fixture", "paragraphs": ["Synthetic fixture"]}]},
+                "Fixture", film, {}, [{}, {"subject": "Synthetic fixture"}], {1: {}},
+                [{"original_sha256": accepted}], 0, operation="cinema-fresh-gallery-recovery",
+                still_cache=cache, exclude_attempted=True)
+        self.assertEqual(rank.call_args.args[2], [candidates[2]])
+        self.assertEqual(json.loads(saved["inputs/cinema-fresh-gallery-recovery.json"])["candidates"], [fresh])
+        self.assertNotIn(("failed",), cache)
+
+
 class Store:
     def __init__(self):
         self.data = {}
@@ -272,10 +308,11 @@ class ExecutorTest(unittest.TestCase):
         for operation in ("cinema-gallery-recovery", "image-05-repair-3-attempt-1-qas",
                           "image-05-repair-3-attempt-1-scene-review",
                           "image-05-repair-3-attempt-1-qas-length-retry",
-                          "cinema-press-gallery-recovery", "image-05-repair-4-attempt-1-qas"):
+                          "cinema-press-gallery-recovery", "image-05-repair-4-attempt-1-qas",
+                          "cinema-fresh-gallery-recovery", "image-05-repair-5-attempt-1-qas"):
             self.assertEqual(classify(operation, "brain"), ("images", "required_check", None))
         for operation in ("image-05-repair-3-attempt-2-qas", "image-05-repair-4-attempt-2-qas",
-                          "image-05-repair-5-attempt-1-qas"):
+                          "image-05-repair-5-attempt-2-qas", "image-05-repair-6-attempt-1-qas"):
             with self.assertRaisesRegex(CoreBlocked, "unknown_routerai_operation"):
                 classify(operation, "brain")
         with self.assertRaisesRegex(CoreBlocked, "unknown_routerai_operation"):
