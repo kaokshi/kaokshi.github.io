@@ -28,6 +28,7 @@ from .editorial_zen_cloud import CloudCore, GitHubStore
 from .editorial_zen_core import CONFIG, STAGES, CoreBlocked
 from .editorial_zen_recovery import release_blocked_stage
 from .editorial_zen_control import configured_guard, configured_account
+from .editorial_seedream_billing import image_bound
 
 SEED_ROUTE = "/models/" + MODELS["image"] + "/endpoints"
 
@@ -154,8 +155,11 @@ class MeteredRouter(Spend):
                 self.prices[row["id"]] = row
         if not required <= self.prices.keys():
             raise CoreBlocked("required_model_missing_in_catalog")
-        self.image_price = self.price("image", "image_output", "image") if use_seedream else 0
-        if use_seedream and self.image_price <= 0:
+        self.image_quote = self.price("image", "image_output", "image") if use_seedream else 0
+        self.image_prompt_price = (self.price("image", "prompt", "token") if use_seedream
+                                   and "prompt" in self.prices[self.models["image"]]["pricing"] else 0)
+        self.image_price = image_bound(self.image_quote, "", self.image_prompt_price) if use_seedream else 0
+        if use_seedream and self.image_quote <= 0:
             raise CoreBlocked("seedream_price_unverified")
 
     def chat_reasoning(self, stage, base_level, short_check):
@@ -319,8 +323,10 @@ class MeteredRouter(Spend):
         return input_tokens * prompt + output_tokens * self.price(role, "completion", "token")
 
     def request(self, channel, stage, role, path, payload, bound, *, reserve=0, retain_image=None):
-        if role == "image" and not self.image_price:
-            raise CoreBlocked("paid_image_generation_disabled")
+        if role == "image":
+            if not self.image_price:
+                raise CoreBlocked("paid_image_generation_disabled")
+            bound = max(bound, image_bound(self.image_quote, payload["prompt"], self.image_prompt_price))
         phase, reason, slot = classify(stage, "brain" if role == "visual_plan" else role)
         operation = self.session.article + "/" + stage
         if "model" in payload:

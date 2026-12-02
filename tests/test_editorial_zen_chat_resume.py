@@ -2,7 +2,7 @@ import json
 import unittest
 from contextlib import closing
 
-from src.editorial_zen_chat_resume import REQUEST, RECEIPTS, CLAIMS, RETRY_SCHEMA, LEGENDS_RETRY_SCHEMA, VISUAL_RETRY_SCHEMA, validate, preflight, process
+from src.editorial_zen_chat_resume import REQUEST, RECEIPTS, CLAIMS, RETRY_SCHEMA, LEGENDS_RETRY_SCHEMA, VISUAL_RETRY_SCHEMA, SEEDREAM_RECOVERY_SCHEMA, validate, preflight, process
 from src.editorial_plan_contract import LEGENDS_ASSIGNMENT_MAX, LEGENDS_PLAN_REASON, LEGENDS_VISUAL_REASON, STYLE_MAX, verify_paid_legends_plan
 from src.editorial_zen_cloud import CloudCore
 from src.editorial_zen_chat_mailbox import encode
@@ -110,6 +110,35 @@ def paid_visual_fixture():
             core.settle(article+"/"+operation, "1.50")
             core.stage_result(article, "visual_plan", {"status": "blocked", "reason": LEGENDS_VISUAL_REASON})
         return core.db.serialize(), artifacts
+
+
+def seedream_recovery_fixture():
+    import base64
+    ledger, artifacts = paid_visual_fixture()
+    core = Core(":memory:", checkpoint=ledger)
+    with closing(core.db):
+        for n in (1, 2):
+            article = f"{JOB}/legends/{n}"
+            core.clear_blocked_stage(article, "visual_plan", LEGENDS_VISUAL_REASON)
+            core.stage_result(article, "visual_plan", {"status": "passed"})
+        core.stage_result(JOB+"/legends/1", "images", {"status": "passed"})
+        article = JOB+"/legends/2"
+        step = "image-03-attempt-2"
+        operation = article+"/"+step
+        prefix = "articles/" + sha256(article.encode()).hexdigest() + "/"
+        core.reserve_call(article+"/image-03-attempt-1", article, "images", "missing_image", 2, slot=3)
+        core.settle(article+"/image-03-attempt-1", "1.90")
+        core.reserve_call(operation, article, "images", "image_correction", "1.92", slot=3)
+        raw = b"synthetic fixture bytes"
+        artifacts[prefix+"requests/"+step+".json"] = encode({"fingerprint": "b"*64,
+            "answer": {"usage": {"cost": "1.9431711"}, "data": [{"b64_json": base64.b64encode(raw).decode()}]}})
+        artifacts[prefix+"requests/"+step+".generation.json"] = encode({
+            "schema": "zen-core/provider-generation-v1", "operation": operation,
+            "model": "bytedance-seed/seedream-5-0-flash", "fingerprint": "b"*64, "generationId": "rai-fixture"})
+        artifacts[prefix+"legends/attempts/"+step+".jpeg"] = raw
+        core.stage_result(article, "images", {"status": "blocked", "reason": "actual_exceeds_reservation",
+                                               "checks": {"slot_0": "passed"}})
+        return core.db.serialize(), artifacts, {"id": JOB, "operation": operation}
 
 
 def bridge(secret, route):
@@ -228,6 +257,34 @@ class ChatResumeTest(unittest.TestCase):
             del broken.data[key]
             with self.assertRaisesRegex(CoreBlocked, "saved_legends_visual_not_verified"):
                 preflight(broken, row, "", bridge=bridge, guard_factory=guard)
+
+    def test_seedream_finance_recovery_preflight_is_read_only(self):
+        row = request(schema=SEEDREAM_RECOVERY_SCHEMA, command="recover_seedream_charge",
+                      articles=["legends/1", "legends/2"])
+        self.assertEqual(validate(encode(row)), row)
+        ledger, artifacts, hold = seedream_recovery_fixture()
+        store = Store(row, ledger)
+        store.data.update(artifacts)
+        def held(secret, route):
+            result = bridge(secret, route)
+            if route == "account":
+                result["productionLanes"] = {"legends": hold}
+            return result
+        guard = lambda *a: lambda *b: 0
+        payload = preflight(store, row, "", bridge=held, guard_factory=guard)
+        self.assertEqual(payload["inputs"]["release_stages"], "seedream:reconcile_saved_image")
+        self.assertEqual(payload["inputs"]["resume_ledger_revision"], REV)
+        self.assertEqual(store.data[STATE], ledger)
+        with self.assertRaisesRegex(CoreBlocked, "seedream_recovery_pending_scope_invalid"):
+            preflight(store, row, "", bridge=bridge, guard_factory=guard)
+        for key in artifacts:
+            if "image-03-attempt-2" not in key:
+                continue
+            broken = Store(row, ledger)
+            broken.data.update(artifacts)
+            del broken.data[key]
+            with self.assertRaisesRegex(CoreBlocked, "seedream_recovery_evidence_invalid"):
+                preflight(broken, row, "", bridge=held, guard_factory=guard)
 
     def test_dry_run_and_replay(self):
         store = Store(request())

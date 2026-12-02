@@ -77,6 +77,43 @@ class TestCycle(unittest.TestCase):
         with self.assertRaises(CoreBlocked):
             run()
 
+    def test_seedream_recovery_books_exact_charge_preserves_attempt_and_releases_stage(self):
+        from tests.test_editorial_zen_chat_resume import seedream_recovery_fixture, JOB
+        from src.editorial_seedream_billing import image_bound
+        from decimal import Decimal
+        self.assertEqual(image_bound("1.92", "fixture"), Decimal("2.880"))
+        self.assertGreater(image_bound("1.92", "fixture", "0.001"), Decimal("2.88"))
+        ledger, artifacts, hold = seedream_recovery_fixture()
+        self.store = Store()
+        self.store.immutable(STATE, ledger)
+        for key, raw in artifacts.items():
+            self.store.immutable(key, raw)
+        self.cloud = CloudCore(self.store)
+        scope = {JOB+"/legends/1", JOB+"/legends/2"}
+        rev = self.store.read(STATE)[1]
+        closed = []
+        def account(action, *args, **kwargs):
+            if action == "status":
+                return {"executionEnabled": True, "productionLanes": {"legends": hold}}
+            closed.append((action, args, kwargs))
+        def run():
+            return runner.chat_cinema_releases(self.cloud, "seedream:reconcile_saved_image", rev,
+                JOB, "legends", scope, guard=lambda *_: 0, account=account)
+        self.assertEqual(run()[0]["reconciledRub"], "1.9431711")
+        self.assertEqual(len(closed), 1)
+        def verify(c):
+            self.assertFalse(c.unsettled_in("legends"))
+            self.assertEqual(c.db.execute("SELECT actual FROM spend WHERE id=?",
+                (hold["operation"],)).fetchone()[0], "1.9431711")
+            self.assertEqual(c.article_work(JOB+"/legends/1")[1], "qa")
+            self.assertEqual(c.article_work(JOB+"/legends/2")[1], "images")
+            checks = json.loads(c.check_stage(JOB+"/legends/2", "images")["images"])["checks"]
+            self.assertEqual(checks["slot_0"], "passed")
+        self.cloud.access(verify)
+        with self.assertRaises(CoreBlocked):
+            run()
+        self.assertEqual(len(closed), 1)
+
     def test_settings_only_synchronizes_without_touching_orders(self):
         env = {"ZEN_CORE_INTAKE_ENDPOINT": runner.ENDPOINT, "ZEN_CORE_INTAKE_SECRET": "a" * 64,
                "EDITORIAL_PRIVATE_TOKEN": "fixture", "ROUTERAI_API_KEY": "fixture",

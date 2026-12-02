@@ -24,6 +24,7 @@ from src.editorial_zen_recovery import AUTO_RETRY, release_blocked_stage
 from src.editorial_plan_contract import (LEGENDS_PLAN_REASON, LEGENDS_VISUAL_REASON,
                                          release_paid_legends_plan, release_paid_legends_visual)
 from src.editorial_routerai import UnsafeToTest
+from src.editorial_seedream_billing import reconcile_saved_image, REASON as SEEDREAM_OVERRUN
 from src.editorial_http import Blocked
 
 DISPATCH_CURSOR = "dispatch-cursor.json"
@@ -204,6 +205,8 @@ def chat_cinema_releases(core, raw, revision, job_scope, channel, article_scope,
     if (not re.fullmatch(r"[a-f0-9]{40}", revision) or channel not in ("cinema", "legends")
             or not job_scope or not article_scope or not 1 <= len(article_scope) <= (2 if channel == "legends" else 3)):
         raise CoreBlocked("invalid_chat_cinema_release")
+    if channel == "legends" and raw == "seedream:reconcile_saved_image":
+        return chat_seedream_recovery(core, revision, job_scope, article_scope, guard=guard, account=account)
     visual_replay = False
     if channel == "legends":
         visual_expected = {a.split("/", 1)[1] + ":visual_plan:" + LEGENDS_VISUAL_REASON for a in article_scope}
@@ -241,6 +244,35 @@ def chat_cinema_releases(core, raw, revision, job_scope, channel, article_scope,
         return done
 
     return core.access(release, change=True, expected_revision=revision)
+
+
+def chat_seedream_recovery(core, revision, job_scope, scope, *, guard, account):
+    # The worker must still hold the exact already-paid operation. No new
+    # production, chat or editorial hold is admitted through this recovery.
+    state = account("status")
+    if (state.get("executionEnabled") is not True or state.get("production")
+            or state.get("claudyEditorial") or state.get("chat")
+            or not scope or any(not a.startswith(job_scope + "/legends/") for a in scope)):
+        raise CoreBlocked("resume_control_or_hold")
+    hold = (state.get("productionLanes") or {}).get("legends")
+
+    def commit(c):
+        job = next((j for j in c.snapshot()["jobs"] if j["id"] == job_scope), None)
+        if (job is None or job["mode"] != "autonomous"
+                or guard(job_scope, job["mode"]) != job["modeRevision"]):
+            raise CoreBlocked("resume_mode_changed")
+        result = reconcile_saved_image(core.store, c, scope, hold)
+        budget = c.budget(c.day())
+        if (budget["unsettledRequest"] or budget["overrun"] or budget["rollingOverrun"]
+                or amount(budget["mainRemainingRub"]) <= 0 or amount(budget["rollingRemainingRub"]) <= 0):
+            raise CoreBlocked("resume_budget_blocked")
+        return result
+
+    result = core.access(commit, change=True, expected_revision=revision)
+    account("close", job_scope, result["operation"], "settled", lane="legends")
+    return [{"article": result["article"].split("/", 1)[1], "stage": "images",
+             "releasedReason": SEEDREAM_OVERRUN, "reconciledRub": result["actualRub"],
+             "reservedRub": result["reservedRub"]}]
 
 
 def dispatch_passes(core, endpoint, secret, token, *, guard, account, job_scope, count, deliver,
