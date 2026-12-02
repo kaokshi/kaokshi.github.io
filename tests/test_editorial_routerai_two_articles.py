@@ -81,6 +81,19 @@ class TwoArticleTest(unittest.TestCase):
         self.assertEqual(spend.chat.call_args.args[1], "cinema-image-repair-final")
         self.assertIn("непроверенным", spend.chat.call_args.args[3])
 
+    def test_scene_review_recovers_only_quotes_in_evidence_for_versioned_reviews(self):
+        malformed = '{"passed":true,"issues":[],"evidence":"Synthetic "quoted words" visible."}'
+        with self.assertRaisesRegex(two.UnsafeToTest, "editorial_json_invalid"):
+            two.independent_scene_response(malformed)
+        self.assertEqual(two.independent_scene_response(malformed, salvage=True), {
+            "passed": True, "issues": [], "evidence": 'Synthetic "quoted words" visible.'})
+        for corrupted in (malformed.replace("true", "maybe"),
+                          malformed.replace("[]", "[not-JSON]"),
+                          malformed.replace('"quoted words"', '"unclosed'),
+                          malformed + ' {"passed":false}'):
+            with self.subTest(corrupted=corrupted), self.assertRaises(two.UnsafeToTest):
+                two.independent_scene_response(corrupted, salvage=True)
+
     def test_new_gallery_preserves_assignments_when_a_slot_has_no_matching_still(self):
         context = [{"slot": 0, "text": "Synthetic scene alpha."},
                    {"slot": 1, "text": "Synthetic scene beta."}]
