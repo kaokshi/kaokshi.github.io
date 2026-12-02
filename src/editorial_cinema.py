@@ -301,6 +301,19 @@ def searchlight_still_asset(source_page, asset_url):
         raise Blocked("film_press_asset_outside_gallery")
 
 
+CREATOR_STUDIO_PAGE = "https://www.20thcenturystudios.com/movies/the-creator"
+
+
+def creator_studio_registry(film):
+    if (film["original_title"], film["year"]) != ("The Creator", 2023):
+        raise Blocked("film_still_identity_mismatch")
+    path = Path(__file__).resolve().parents[1] / "config/editorial_creator_studio_stills.json"
+    stills = [{**row, "original_title": film["original_title"], "year": film["year"],
+               "source_page": CREATOR_STUDIO_PAGE, "source_type": "official_press",
+               "attribution": "20th Century Studios"} for row in json.loads(path.read_bytes())]
+    return {film["qid"]: {"stills": stills}}
+
+
 def fetch_still(row, film, downloader=request, *, private_read=None):
     if row["source_type"] in {"commons_film", "internet_archive_film"}:
         domains = COMMONS_DOMAINS if row["source_type"] == "commons_film" else ARCHIVE_DOMAINS
@@ -316,6 +329,10 @@ def fetch_still(row, film, downloader=request, *, private_read=None):
             check_url(row["source_page"], (DISNEY_PRESS,))
             asset = urlsplit(row["asset_url"])
             if not source.path.startswith("/gallery/") or asset.hostname != DISNEY_IMAGE_CDN or not asset.path.startswith("/v1/images/"):
+                raise Blocked("film_press_asset_outside_gallery")
+            domains = (DISNEY_IMAGE_CDN,)
+        elif row["source_type"] == "official_press" and row["source_page"] == CREATOR_STUDIO_PAGE:
+            if row not in creator_studio_registry(film)[film["qid"]]["stills"]:
                 raise Blocked("film_press_asset_outside_gallery")
             domains = (DISNEY_IMAGE_CDN,)
         elif row["source_type"] == "official_press" and source.hostname == SEARCHLIGHT_PRESS:
