@@ -15,6 +15,7 @@ from .editorial_zen_control import control_guard
 from .editorial_zen_core import Core, CoreBlocked
 from .editorial_zen_dispatch import select_stage
 from .editorial_zen_recovery import release_blocked_stage
+from .editorial_seedream_billing import reconcile_saved_image
 from .editorial_plan_contract import (LEGENDS_PLAN_REASON, LEGENDS_VISUAL_REASON,
                                       release_paid_legends_plan, release_paid_legends_visual)
 
@@ -27,11 +28,13 @@ RETRY_SCHEMA = "zen-core/chat-cinema-retry-v1"
 RETRY_REASON = "image_semantic_review_rejected"
 LEGENDS_RETRY_SCHEMA = "zen-core/chat-legends-plan-replay-v1"
 VISUAL_RETRY_SCHEMA = "zen-core/chat-legends-visual-replay-v1"
+SEEDREAM_RECOVERY_SCHEMA = "zen-core/chat-seedream-recovery-v1"
 
 # Only fixed internal codes are suitable for a private receipt. No arbitrary
 # exception messages, provider responses, URLs, credentials or article text.
 PREFLIGHT_REASONS = frozenset({
     "resume_ledger_changed", "resume_control_or_hold",
+    "seedream_recovery_pending_scope_invalid", "seedream_recovery_evidence_invalid",
     "resume_budget_policy_unavailable", "resume_executor_unavailable",
     "resume_budget_blocked", "resume_job_not_confirmed", "resume_mode_changed",
     "resume_mode_not_autonomous", "resume_article_not_confirmed",
@@ -67,7 +70,8 @@ def validate(raw):
                 or (row["schema"], row["command"]) not in (("zen-core/chat-resume-v1", "resume_pilot"),
                                                              (RETRY_SCHEMA, "retry_cinema_images"),
                                                              (LEGENDS_RETRY_SCHEMA, "replay_legends_plan"),
-                                                             (VISUAL_RETRY_SCHEMA, "replay_legends_visual"))
+                                                             (VISUAL_RETRY_SCHEMA, "replay_legends_visual"),
+                                                             (SEEDREAM_RECOVERY_SCHEMA, "recover_seedream_charge"))
                 or row["confirm"] is not True
                 or not isinstance(row["id"], str) or not UUID.fullmatch(row["id"])
                 or not isinstance(row["jobId"], str) or not re.fullmatch(r"agent:[a-f0-9-]{36}", row["jobId"])
@@ -86,7 +90,7 @@ def validate(raw):
             raise ValueError
         if row["schema"] == RETRY_SCHEMA and any(not a.startswith("cinema/") for a in articles):
             raise ValueError
-        if row["schema"] in (LEGENDS_RETRY_SCHEMA, VISUAL_RETRY_SCHEMA) and (len(articles) > 2 or any(not a.startswith("legends/") for a in articles)):
+        if row["schema"] in (LEGENDS_RETRY_SCHEMA, VISUAL_RETRY_SCHEMA, SEEDREAM_RECOVERY_SCHEMA) and (len(articles) > 2 or any(not a.startswith("legends/") for a in articles)):
             raise ValueError
         return row
     except (ValueError, KeyError, TypeError):
@@ -98,10 +102,11 @@ def preflight(store, row, secret, *, bridge=bridge_read, guard_factory=control_g
     if not raw or revision != row["ledgerRevision"]:
         raise CoreBlocked("resume_ledger_changed")
     channel = row["articles"][0].split("/")[0]
+    finance = row["schema"] == SEEDREAM_RECOVERY_SCHEMA
     state = read_data(store, "get_status", secret, bridge=bridge)
     if (state["stopped"] or not state["privateExecutionConfigured"]
             or state["productionHold"] or state["claudyHold"] or state["chatHold"]
-            or state["laneHolds"][channel]):
+            or (not finance and state["laneHolds"][channel])):
         raise CoreBlocked("resume_control_or_hold")
     policy = bridge(secret, "executor-settings")
     main = policy.get("mainKop")
@@ -116,6 +121,14 @@ def preflight(store, row, secret, *, bridge=bridge_read, guard_factory=control_g
         core.policy["execution_enabled"] = True
         core.main = min(Decimal(main) / 100, Decimal(300))
         core.rolling_cap = core.main * 30
+        if finance:
+            account = bridge(secret, "account")
+            if (account.get("schema") != "zen-core/account-status-v1"
+                    or account.get("executionEnabled") is not True or account.get("production")
+                    or account.get("claudyEditorial") or account.get("chat")):
+                raise CoreBlocked("resume_control_or_hold")
+            scope = {row["jobId"] + "/" + name for name in row["articles"]}
+            reconcile_saved_image(store, core, scope, (account.get("productionLanes") or {}).get("legends"))
         snap = core.snapshot()
         budget = snap["budget"]
         if (budget["unsettledRequest"] or budget["overrun"] or budget["rollingOverrun"]
@@ -128,7 +141,7 @@ def preflight(store, row, secret, *, bridge=bridge_read, guard_factory=control_g
         guard = guard_factory(CONTROL, secret)
         if guard(job["id"], job["mode"]) != job["modeRevision"]:
             raise CoreBlocked("resume_mode_changed")
-        retry = row["schema"] in (RETRY_SCHEMA, LEGENDS_RETRY_SCHEMA, VISUAL_RETRY_SCHEMA)
+        retry = row["schema"] in (RETRY_SCHEMA, LEGENDS_RETRY_SCHEMA, VISUAL_RETRY_SCHEMA, SEEDREAM_RECOVERY_SCHEMA)
         if retry and job["mode"] != "autonomous":
             raise CoreBlocked("resume_mode_not_autonomous")
         releases = []
@@ -142,7 +155,7 @@ def preflight(store, row, secret, *, bridge=bridge_read, guard_factory=control_g
             elif row["schema"] == VISUAL_RETRY_SCHEMA:
                 release_paid_legends_visual(store, core, article)
                 releases.append(f"{name}:visual_plan:{LEGENDS_VISUAL_REASON}")
-            elif retry:
+            elif retry and not finance:
                 # Simulate the exact owner release on this disposable ledger copy.
                 # The actual runner must verify the same blob and re-run all QA.
                 release_blocked_stage(core, article, "images", RETRY_REASON, confirm=True)
@@ -156,6 +169,8 @@ def preflight(store, row, secret, *, bridge=bridge_read, guard_factory=control_g
         "pilot_job": row["jobId"], "pilot_articles": ",".join(row["articles"]),
         "pilot_channel": channel, "pilot_passes": "auto" if retry else "1",
         "release_stages": ",".join(releases), "waive_lanes": "", "settings_only": "false"}
+    if finance:
+        inputs["release_stages"] = "seedream:reconcile_saved_image"
     if retry:
         inputs["resume_ledger_revision"] = revision
     return {"ref": "main", "inputs": inputs}
