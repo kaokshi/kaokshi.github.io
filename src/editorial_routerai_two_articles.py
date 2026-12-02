@@ -1890,31 +1890,36 @@ def evaluate_channel(channel, spend, save, report, index, path, catalogue, prior
                 continue
             if not paid and passing_replay is not None:
                 break
+            lost = getattr(checkpoints, "closed_without_response", None)
+            if paid and lost is not None and (lost(operation) or lost(operation + "-qa")):
+                # The owner already closed the charge for a lost reply.
+                edit_attempts = attempt
+                continue
             policy_key = f"inputs/{operation}-fact-checker.json"
             saved_policy = checkpoints.read(policy_key)
             if saved_policy is not None:
-                version = json.loads(saved_policy)["version"]
+                versions = (json.loads(saved_policy)["version"],)
             elif paid:
-                version = editorial_review.LEGACY_FACT_CHECKER
+                versions = editorial_review.LEGACY_FACT_CHECKERS
             else:
-                version = editorial_review.CURRENT_FACT_CHECKER
-            _, replay_facts = (editorial_review.fact_evidence_for_version(
-                version, canonical(article), audit, records) if records else ([], []))
+                versions = (editorial_review.CURRENT_FACT_CHECKER,)
+            matches = getattr(spend, "matches_saved_chat", None)
+            for version in versions:
+                _, replay_facts = (editorial_review.fact_evidence_for_version(
+                    version, canonical(article), audit, records) if records else ([], []))
+                prompt = (f"Исправь только обнаруженные проблемы. Сохрани подтверждённые факты. "
+                          f"Верни всю статью. {rules}\n{facts}\n"
+                          f"Проблемы: {issues + replay_facts}\nВерсия:\n{revised}" + title_requirement)
+                if len(versions) == 1 or matches is None or matches(operation, "edit", prompt, 8000):
+                    break
+            else:
+                raise UnsafeToTest("paid_checkpoint_input_changed")
             if not paid and not (issues or replay_facts):
                 break
             edit_attempts = attempt
-            lost = getattr(checkpoints, "closed_without_response", None)
-            if lost is not None and (lost(operation) or lost(operation + "-qa")):
-                # The paid reply was lost and the owner closed that charge: the attempt
-                # is spent, never resent; keep the previous version.
-                continue
             if saved_policy is None and not paid:
                 checkpoints.save(policy_key, json_bytes({"version": version}))
-            reviewed = spend.chat(channel, operation, "edit", (
-                f"Исправь только обнаруженные проблемы. Сохрани подтверждённые факты. "
-                f"Верни всю статью. {rules}\n{facts}\n"
-                f"Проблемы: {issues + replay_facts}\nВерсия:\n{revised}" + title_requirement
-            ), 8000, reserve=reserve)
+            reviewed = spend.chat(channel, operation, "edit", prompt, 8000, reserve=reserve)
             save(f"{channel}/deepseek-audit-correction-{edit_attempts}.md", reviewed.encode())
             candidate, candidate_checks = check_text(reviewed, channel, history_text, final=True, strict=True,
                                                      standard_cinema=cinema_review_contract)

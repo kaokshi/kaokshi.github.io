@@ -184,18 +184,28 @@ class MeteredRouter(Spend):
             return self.claudy_chat(channel, stage, role, prompt, cap, **kwargs)
         return super().chat(channel, stage, role, prompt, cap, **kwargs)
 
-    def matches_saved_visual_plan_correction(self, prompt):
-        response = self.session.read("requests/image-plan-correction.json")
+    def matches_saved_chat(self, stage, role, prompt, cap):
+        """Compare a reconstructed text request without settling or dispatching it."""
+        if role == "brain" and "visual_plan" in self.models and classify(stage, role)[0] != "plan":
+            role = "visual_plan"
+        claudy = self.providers.get(role) == "claudy"
+        response = self.session.read(f"requests/{stage}.json")
+        if response is None:
+            receipt = "claudy-before" if claudy else "generation"
+            response = self.session.read(f"requests/{stage}.{receipt}.json")
         if response is None:
             return False
-        role = "visual_plan" if "visual_plan" in self.models else "brain"
-        if self.providers.get(role) == "claudy":
+        level = self.reasoning.get(role, "off")
+        if claudy:
             path = CLAUDY_PATH
-            body = editorial_request(self.models[role], SYSTEM, prompt, (), self.reasoning.get(role, "off"), 5000)
+            body = editorial_request(self.models[role], SYSTEM, prompt, (), level, cap)
         else:
             path = "/chat/completions"
-            body = {"model": self.models[role], **chat_payload(prompt, 5000, self.reasoning.get(role, "off"))}
+            body = {"model": self.models[role], **chat_payload(prompt, cap, level)}
         return json.loads(response).get("fingerprint") == digest(json_bytes({"path": path, "body": body}))
+
+    def matches_saved_visual_plan_correction(self, prompt):
+        return self.matches_saved_chat("image-plan-correction", "brain", prompt, 5000)
 
     def claudy_chat(self, channel, stage, role, prompt, cap, *, pictures=(), reserve=0):
         model = self.models[role]

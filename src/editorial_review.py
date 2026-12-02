@@ -189,7 +189,7 @@ def claim_anchored(claim, sources_text):
     return values <= numbers(sources_text) and all(" " + n + " " in corpus for n in names)
 
 
-LEGACY_FACT_CHECKER = "v1"
+LEGACY_FACT_CHECKERS = ("v1", "verbatim-excerpts", "verbatim-single")
 CURRENT_FACT_CHECKER = "v2"
 
 # Classification fields on the distributor's own title page. Editorial reviews,
@@ -242,14 +242,11 @@ def fact_evidence(text, audit, records):
 
 
 def fact_evidence_for_version(version, text, audit, records):
-    if version not in {LEGACY_FACT_CHECKER, "v2"}:
+    if version not in (*LEGACY_FACT_CHECKERS, "v2"):
         raise ValueError("fact_checker_version_unknown")
-    return _fact_evidence_v1(text, audit, records, allow_short=version == "v2")
-
-
-def _fact_evidence_v1(text, audit, records, *, allow_short):
-    # Keep the original result, including legacy finding strings, byte-for-byte
-    # compatible with prompts paid before the checker was versioned.
+    # Keep legacy verdicts and finding strings stable for paid prompt replay.
+    allow_short = version == "v2"
+    verbatim = version in {"verbatim-single", "verbatim-excerpts"}
     verified = []
     issues = []
     corpus = "\n".join(row["text"] for row in records if isinstance(row, dict)
@@ -266,7 +263,7 @@ def _fact_evidence_v1(text, audit, records, *, allow_short):
             # A fact can span separate lines of a source (e.g. year and director in a
             # structured record): accept up to three verbatim excerpts of the same source.
             short = False
-            if isinstance(raw_quote, list):
+            if isinstance(raw_quote, list) and version != "verbatim-single":
                 quotes = [item.strip() for item in raw_quote]
                 if not 1 <= len(quotes) <= 3:
                     raise ValueError
@@ -278,15 +275,19 @@ def _fact_evidence_v1(text, audit, records, *, allow_short):
                 quotes = [raw_quote.strip()]
                 quote = quotes[0]
                 short = len(quote) < 18
-                if short and not allow_short:
+                if short and not allow_short and version != "verbatim-single":
                     raise ValueError
             quoted = (not short and evidence["status"] == "accessible"
                       and all(quote_found(item, evidence["text"]) for item in quotes)
                       and numbers(claim) <= set().union(numbers(evidence["text"]),
                                                         *(numbers(item) for item in quotes)))
+            if verbatim:
+                quoted = (not short and evidence["status"] == "accessible"
+                          and all(normalize(item) in normalize(evidence["text"]) for item in quotes)
+                          and numbers(claim) <= set().union(*(numbers(item) for item in quotes)))
             ok = (len(claim) > 10 and claim in text and row.get("verdict") == "supported"
-                  and (short_fact_supported(claim, quote, evidence) if short
-                       else quoted or claim_anchored(claim, corpus)))
+                  and (short_fact_supported(claim, quote, evidence) if short and allow_short
+                       else quoted or (not verbatim and claim_anchored(claim, corpus))))
         except (KeyError, IndexError, TypeError, AttributeError, ValueError):
             claim, ok = str(row)[:100], False
         if ok:
@@ -295,7 +296,7 @@ def _fact_evidence_v1(text, audit, records, *, allow_short):
             issues.append("unsupported_claim: " + claim)
     # A number that literally appears in an accessible source is supported too
     # (years, counts and dates in film records were rejected before).
-    sourced = numbers(corpus)
+    sourced = set() if verbatim else numbers(corpus)
     for sentence in re.split(r"(?<=[.!?])\s+|\n+", text):
         values = numbers(sentence)
         supported = {value for row in verified if row["claim"] in sentence or sentence.strip() in row["claim"]
