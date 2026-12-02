@@ -22,6 +22,9 @@ STUDIO_DOMAINS = ("paramount.com", "universalpictures.com", "warnerbros.com", "s
                   "rogerebert.com", "rottentomatoes.com", "bbc.com", "independent.co.uk", "theguardian.com")
 DISNEY_PRESS = "press.disney.co.uk"
 DISNEY_IMAGE_CDN = "lumiere-a.akamaihd.net"
+SEARCHLIGHT_PRESS = "press.searchlightpictures.com"
+SEARCHLIGHT_IMAGE_CDN = "cdn.craft.cloud"
+SEARCHLIGHT_MEDIA_ROOT = "/019dbb1d-e294-7306-bc26-5fd6f719e05c/assets/film/"
 COMMONS_DOMAINS = ("commons.wikimedia.org", "upload.wikimedia.org")
 ARCHIVE_DOMAINS = ("archive.org",)
 WIFI = "https://wikimedia.org/api/rest_v1/metrics/pageviews/top/ru.wikipedia/all-access/"
@@ -286,6 +289,18 @@ def still_candidates(scene, film, registry):
         query & set(normalize(row["scene"]).split())))
 
 
+def searchlight_still_asset(source_page, asset_url):
+    check_url(source_page, (SEARCHLIGHT_PRESS,))
+    check_url(asset_url, (SEARCHLIGHT_IMAGE_CDN,))
+    page, asset = urlsplit(source_page), urlsplit(asset_url)
+    slug = page.path.removeprefix("/")
+    if (page.hostname != SEARCHLIGHT_PRESS or asset.hostname != SEARCHLIGHT_IMAGE_CDN
+            or not re.fullmatch(r"[a-z0-9-]+", slug) or page.query or page.fragment or asset.query or asset.fragment
+            or not re.fullmatch(re.escape(SEARCHLIGHT_MEDIA_ROOT + slug + "/") + r"[A-Za-z0-9_.-]+\.jpe?g",
+                                asset.path, re.IGNORECASE)):
+        raise Blocked("film_press_asset_outside_gallery")
+
+
 def fetch_still(row, film, downloader=request, *, private_read=None):
     if row["source_type"] in {"commons_film", "internet_archive_film"}:
         domains = COMMONS_DOMAINS if row["source_type"] == "commons_film" else ARCHIVE_DOMAINS
@@ -303,6 +318,9 @@ def fetch_still(row, film, downloader=request, *, private_read=None):
             if not source.path.startswith("/gallery/") or asset.hostname != DISNEY_IMAGE_CDN or not asset.path.startswith("/v1/images/"):
                 raise Blocked("film_press_asset_outside_gallery")
             domains = (DISNEY_IMAGE_CDN,)
+        elif row["source_type"] == "official_press" and source.hostname == SEARCHLIGHT_PRESS:
+            searchlight_still_asset(row["source_page"], row["asset_url"])
+            domains = (SEARCHLIGHT_IMAGE_CDN,)
         else:
             check_url(row["source_page"], STUDIO_DOMAINS)
             domains = STUDIO_DOMAINS

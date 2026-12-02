@@ -787,9 +787,9 @@ def validate_cinema_gallery_selection(reply, context, candidates, scenes, regist
     return repairs, selected
 
 
-def cinema_gallery_recovery(spend, checkpoints, article, title, film, registry, scenes, failures, rows, reserve):
+def cinema_gallery_recovery(spend, checkpoints, article, title, film, registry, scenes, failures, rows, reserve,
+                            *, operation="cinema-gallery-recovery"):
     """One bounded, immutable, pixel-grounded recovery after the existing brief-based attempts."""
-    operation = "cinema-gallery-recovery"
     key = f"inputs/{operation}.json"
     registry_rows = {row["sha256"]: row for row in registered_stills(film, registry)}
     raw = checkpoints.read(key)
@@ -851,6 +851,25 @@ def cinema_gallery_recovery(spend, checkpoints, article, title, film, registry, 
     return validate_cinema_gallery_selection(reply, frozen["context"], frozen["candidates"], scenes, registry_rows)
 
 
+def cinema_press_supplement(checkpoints, film, registry):
+    from .editorial_cinema_press import searchlight_stills
+
+    name = "inputs/cinema-searchlight-stills.json"
+    frozen = checkpoints.read(name)
+    if frozen is not None:
+        return json.loads(frozen)
+    try:
+        known = {row["sha256"] for row in registered_stills(film, registry)}
+        additions = [row for row in searchlight_stills(film) if row["sha256"] not in known]
+    except Blocked:
+        return {}
+    if not additions:
+        return {}
+    supplement = {film["qid"]: {"stills": additions}}
+    checkpoints.save(name, json_bytes(supplement))
+    return supplement
+
+
 CINEMA_GALLERY_REVIEW = (
     "Для кино: происхождение кадра уже проверено по зарегистрированному источнику и контрольной сумме. "
     "Отсутствие логотипа или водяного знака не является дефектом. "
@@ -870,7 +889,7 @@ def illustrate(spend, save, report, channel, article, title, visual, scenes, ind
     photo_cache = {} if photo_cache is None else photo_cache
     private_review = getattr(checkpoints, "private_photo_review", False) is True
     accepted_images = {}
-    if gallery_stills is not None and (not film or repair_round != 3 or repairs is None
+    if gallery_stills is not None and (not film or repair_round not in (3, 4) or repairs is None
                                        or set(gallery_stills) != set(repairs)):
         raise UnsafeToTest("cinema_gallery_recovery_invalid")
     if repairs is not None:
@@ -930,7 +949,7 @@ def illustrate(spend, save, report, channel, article, title, visual, scenes, ind
                 if substitute and substitute.brief:
                     scene["brief"] = substitute.brief
             prefix = f"image-{slot:02d}" + ("-repair" if repairs is not None else "")
-            if repair_round in (2, 3):
+            if repair_round in (2, 3, 4):
                 prefix += f"-{repair_round}"
             stage = f"{prefix}-attempt-{attempt}"
             report["stage"] = f"{channel}/{stage}"
@@ -1833,12 +1852,34 @@ def evaluate_channel(channel, spend, save, report, index, path, catalogue, prior
             } for slot in failed):
         failures = {slot: report["image_attempt_failures"][slot] for slot in failed}
         report["stage"] = "cinema/cinema-gallery-recovery"
-        gallery_repairs, chosen_stills = cinema_gallery_recovery(
-            spend, checkpoints, article, title, film, film_registry, scenes, failures, rows, reserve)
-        rows, previews, failed = illustrate(
-            spend, save, report, channel, article, title, visual, scenes, index, path, other_images, records,
-            checkpoints=checkpoints, film=film, film_registry=film_registry, repairs=gallery_repairs,
-            repair_round=3, gallery_stills=chosen_stills)
+        gallery_error = None
+        try:
+            gallery_repairs, chosen_stills = cinema_gallery_recovery(
+                spend, checkpoints, article, title, film, film_registry, scenes, failures, rows, reserve)
+        except UnsafeToTest as exc:
+            if str(exc) != "image_semantic_review_rejected":
+                raise
+            gallery_error = exc
+        if gallery_error is None:
+            rows, previews, failed = illustrate(
+                spend, save, report, channel, article, title, visual, scenes, index, path, other_images, records,
+                checkpoints=checkpoints, film=film, film_registry=film_registry, repairs=gallery_repairs,
+                repair_round=3, gallery_stills=chosen_stills)
+        if failed:
+            supplement = cinema_press_supplement(checkpoints, film, film_registry)
+            if supplement:
+                failures = {slot: report["image_attempt_failures"][slot] for slot in failed}
+                operation = "cinema-press-gallery-recovery"
+                report["stage"] = f"cinema/{operation}"
+                gallery_repairs, chosen_stills = cinema_gallery_recovery(
+                    spend, checkpoints, article, title, film, supplement, scenes, failures, rows, reserve,
+                    operation=operation)
+                rows, previews, failed = illustrate(
+                    spend, save, report, channel, article, title, visual, scenes, index, path, other_images, records,
+                    checkpoints=checkpoints, film=film, film_registry=supplement, repairs=gallery_repairs,
+                    repair_round=4, gallery_stills=chosen_stills)
+            elif gallery_error is not None:
+                raise gallery_error
     status["accepted_images"] = len(rows)
     if failed:
         causes = [report["image_attempt_failures"][slot] for slot in failed]

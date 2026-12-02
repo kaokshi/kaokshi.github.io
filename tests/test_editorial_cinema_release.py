@@ -139,3 +139,33 @@ class CinemaReleaseTests(unittest.TestCase):
         for asset in ("https://lumiere-a.akamaihd.net/unrelated.jpg", "https://paramount.com/image.jpg"):
             with self.assertRaisesRegex(Blocked, "film_press_asset_outside_gallery"):
                 fetch_still({**row, "asset_url": asset}, film)
+
+    def test_searchlight_press_stills_keep_exact_film_tenant_and_skip_set_photos(self):
+        from unittest.mock import patch
+        from src.editorial_cinema import SEARCHLIGHT_MEDIA_ROOT, fetch_still
+        from src.editorial_cinema_press import searchlight_stills
+
+        source = "https://press.searchlightpictures.com/test-film"
+        cdn = "https://cdn.craft.cloud"
+        root = cdn + SEARCHLIGHT_MEDIA_ROOT
+        valid = root + "test-film/one.jpg"
+        def slide(url, caption):
+            return (f'<img src="{url}"/><div class="swiper-lazy-preloader"></div></div>'
+                    f'<div class="caption swiper-no-swiping">{caption}</div>')
+        body = "".join((slide(valid, "Actor in Test Film. Photo by Fixture. © 2025"),
+                       slide(root + "another-film/two.jpg", "Actor in Test Film. © 2025"),
+                       slide(root + "test-film/three.jpg", "Actor on the set of Test Film. © 2025"),
+                       slide(root + "test-film/four.jpg", "Actor in Test Film. © 2024")))
+        def download(url, *_args, **_kwargs):
+            return {source: body.encode(), valid: b"synthetic bytes"}[url]
+        film = {"qid": "Q1", "original_title": "Test Film", "year": 2025}
+        with patch("src.editorial_cinema_press.review_source_urls", return_value=[source]):
+            rows = searchlight_stills(film, fetch=download, decode=lambda _: None)
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["asset_url"], valid)
+        raw, meta = fetch_still(rows[0], film, downloader=download)
+        self.assertEqual(raw, b"synthetic bytes")
+        self.assertEqual(meta["film_id"], "Q1")
+        self.assertEqual(meta["rights_status"], "not_checked")
+        with self.assertRaisesRegex(Blocked, "film_press_asset_outside_gallery"):
+            fetch_still({**rows[0], "asset_url": root + "another-film/one.jpg"}, film, downloader=download)
