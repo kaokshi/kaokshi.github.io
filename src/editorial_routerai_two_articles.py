@@ -620,6 +620,37 @@ def ranked_film_stills(cache, film, rows, subject, private_read):
     return [(raw, meta) for _, raw, meta in sorted(ranked, key=lambda row: -row[0])]
 
 
+def warm_gallery_scores(cache, film, pools, private_read):
+    """Score each verified image against all its missing subjects in one forward pass."""
+    candidates = {}
+    for subject, rows in pools:
+        for row in unique_stills(rows):
+            sha = row["sha256"]
+            entry = candidates.setdefault(sha, (row, []))
+            key = ("score", film["qid"], film["year"], sha, subject)
+            if key not in cache and subject not in entry[1]:
+                entry[1].append(subject)
+    for sha, (row, subjects) in candidates.items():
+        # A single label gains nothing from batching; the ordinary ranker handles it.
+        if len(subjects) < 2:
+            continue
+        fetched = cached_still(cache, film, row, private_read)
+        if fetched is None:
+            continue
+        image_key = ("decoded", film["qid"], film["year"], sha)
+        try:
+            if image_key not in cache:
+                cache[image_key] = decode_candidate(fetched[0])[0]
+            scores, _ = compare_pixels("siglip", cache[image_key], subjects)
+            if len(scores) != len(subjects):
+                continue
+        except (Blocked, ValueError, OSError, RuntimeError):
+            # Leave scores unset; the original single-subject ranking remains available.
+            continue
+        for subject, score in zip(subjects, scores):
+            cache[("score", film["qid"], film["year"], sha, subject)] = score
+
+
 def revise_incompatible_brief(spend, channel, stage, section, scene, rejected, verdict, reserve):
     recorded_issues = verdict.get("issues")
     findings = [str(issue)[:200] for issue in recorded_issues[:6]] if isinstance(recorded_issues, list) else []
@@ -799,15 +830,19 @@ def cinema_gallery_recovery(spend, checkpoints, article, title, film, registry, 
         # Retry failed fetches on a later pass, but keep verified successes.
         for key in [key for key, value in cache.items() if value is None]:
             del cache[key]
-        context = []
+        context, pools = [], []
         for slot in sorted(failures):
             section = article["sections"][slot - 1] if slot else {"paragraphs": article["intro"]}
             context.append({"slot": slot, "text": " ".join(section["paragraphs"]),
                             "heading": section.get("heading", title)})
             pool = [row for row in still_candidates(scenes[slot], film, registry)
                     if row["sha256"] not in accepted]
-            rankings.append(ranked_film_stills(cache, film, unique_stills(pool)[:24],
-                                              scenes[slot]["subject"], checkpoints.shared_asset))
+            pools.append((scenes[slot]["subject"], unique_stills(pool)[:24]))
+        # Only new galleries are batched. Frozen galleries and their paid inputs
+        # continue to replay exactly as recorded.
+        warm_gallery_scores(cache, film, pools, checkpoints.shared_asset)
+        for subject, pool in pools:
+            rankings.append(ranked_film_stills(cache, film, pool, subject, checkpoints.shared_asset))
         # Interleave rankings so one section cannot consume the entire gallery.
         picked = {}
         for rank in range(24):

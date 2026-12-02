@@ -62,6 +62,45 @@ class CinemaRankingCacheTest(unittest.TestCase):
             self.assertEqual(compare.call_count, 2)
 
 
+    def test_batch_gallery_scores_reuse_one_forward_pass_for_shared_frame(self):
+        from src.editorial_routerai_two_articles import ranked_film_stills, warm_gallery_scores
+
+        cache = {}
+        film = {"qid": "fixture", "year": 2024}
+        rows = [{"sha256": "fixture-sha"}]
+        pools = [("fixture A", rows), ("fixture B", rows), ("fixture A", rows)]
+        with patch("src.editorial_routerai_two_articles.fetch_still",
+                   return_value=(b"fixture", {"source": "fixture"})) as fetch, \
+             patch("src.editorial_routerai_two_articles.decode_candidate",
+                   return_value=("pixels", None)) as decode, \
+             patch("src.editorial_routerai_two_articles.compare_pixels",
+                   return_value=([0.8, 0.3], None)) as compare:
+            warm_gallery_scores(cache, film, pools, None)
+            for subject, pool in pools:
+                self.assertEqual(len(ranked_film_stills(cache, film, pool, subject, None)), 1)
+            compare.assert_called_once_with("siglip", "pixels", ["fixture A", "fixture B"])
+            self.assertEqual(fetch.call_count, 1)
+            self.assertEqual(decode.call_count, 1)
+            self.assertEqual(cache[("score", "fixture", 2024, "fixture-sha", "fixture B")], 0.3)
+
+    def test_batch_failure_keeps_single_subject_ranking_available(self):
+        from src.editorial_routerai_two_articles import ranked_film_stills, warm_gallery_scores
+
+        cache = {}
+        film = {"qid": "fixture", "year": 2024}
+        rows = [{"sha256": "fixture-sha"}]
+        with patch("src.editorial_routerai_two_articles.fetch_still",
+                   return_value=(b"fixture", {"source": "fixture"})), \
+             patch("src.editorial_routerai_two_articles.decode_candidate",
+                   return_value=("pixels", None)), \
+             patch("src.editorial_routerai_two_articles.compare_pixels",
+                   side_effect=[RuntimeError("fixture"), ([0.8], None), ([0.3], None)]) as compare:
+            warm_gallery_scores(cache, film, [("fixture A", rows), ("fixture B", rows)], None)
+            for subject in ("fixture A", "fixture B"):
+                self.assertEqual(len(ranked_film_stills(cache, film, rows, subject, None)), 1)
+            self.assertEqual(compare.call_count, 3)
+
+
 class Store:
     def __init__(self):
         self.data = {}
