@@ -171,6 +171,32 @@ class ChatResumeTest(unittest.TestCase):
         self.assertEqual(payload["inputs"]["waive_lanes"], "")
         self.assertEqual(set(store.data), {REQUEST, STATE})
 
+    def test_scoped_pilot_uses_owner_budget_up_to_approved_ceiling(self):
+        row = request(schema=RETRY_SCHEMA, command="retry_cinema_images", articles=["cinema/1"])
+        core = Core(":memory:", checkpoint=fixture_ledger(cinema_block="editorial_json_invalid"))
+        with closing(core.db):
+            article = JOB + "/science/1"
+            core.reserve_call(article+"/fixture", article, "plan", "new_article", 300)
+            core.settle(article+"/fixture", "300")
+            ledger = core.db.serialize()
+        for main, ready in ((30000, False), (50000, True)):
+            def budget_bridge(secret, route):
+                result = bridge(secret, route)
+                if route == "executor-settings":
+                    result["mainKop"] = main
+                return result
+            store = Store(row, ledger)
+            if ready:
+                payload = preflight(store, row, "", bridge=budget_bridge,
+                                    guard_factory=lambda *a: lambda *b: 0)
+                self.assertEqual(payload["inputs"]["release_stages"],
+                                 "cinema/1:images:editorial_json_invalid")
+            else:
+                with self.assertRaisesRegex(CoreBlocked, "resume_budget_blocked"):
+                    preflight(store, row, "", bridge=budget_bridge,
+                              guard_factory=lambda *a: lambda *b: 0)
+            self.assertEqual(store.data[STATE], ledger)
+
     def test_preflight_fails_closed(self):
         store = Store(request(), fixture_ledger())
         guard = lambda *a: lambda *b: 0
