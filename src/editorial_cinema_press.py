@@ -14,7 +14,7 @@ import re
 from urllib.parse import urlencode, urlsplit
 
 from .editorial_cinema import (DISNEY_IMAGE_CDN, DISNEY_PRESS, SEARCHLIGHT_IMAGE_CDN, SEARCHLIGHT_PRESS,
-                               eligible_year, review_source_urls, searchlight_still_asset)
+                               eligible_year, press_scene_candidate, review_source_urls, searchlight_still_asset)
 from .editorial_no_repeat import normalize
 from .editorial_http import Blocked, request
 from .editorial_memory import digest
@@ -47,7 +47,8 @@ def searchlight_stills(film, fetch=request, decode=None):
         label = " ".join(unescape(re.sub(r"<[^>]+>", "", label)).split())
         if (asset in seen or film_ref not in " " + normalize(label) + " "
                 or not re.search(rf"©\s*{film['year']}\b", label)
-                or re.search(r"on (?:the )?set|behind.the.scenes|poster|key art", label, re.I)):
+                or re.search(r"on (?:the )?set", label, re.I)
+                or not press_scene_candidate(asset, label)):
             continue
         seen.add(asset)
         try:
@@ -109,7 +110,8 @@ def parse_gallery(html):
     for ident, caption, src, alt in slides:
         src, caption, alt = unescape(src), unescape(caption), unescape(alt)
         name = urlsplit(src).path.rsplit("/", 1)[-1]
-        if (NOT_STILL.search(" ".join((caption, alt, name))) or name.lower().endswith(".png")
+        if (NOT_STILL.search(" ".join((caption, alt, name))) or not press_scene_candidate(src, caption, alt)
+                or name.lower().endswith(".png")
                 or not landscape(src)):
             continue
         stills.append({"id": ident, "asset_url": src, "scene": (caption.split(" | ")[0].strip() or alt)[:300]})

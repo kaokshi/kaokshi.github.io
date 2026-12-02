@@ -242,6 +242,18 @@ def evidence(plan, rights_registry, resolver=movie_sources, fetch=sources, *, re
             "detailed_plot_evidence": permitted_detail, "records": result}
 
 
+NON_SCENE_MARKER = re.compile(
+    r"(?<![a-z0-9])(?:logo|poster|key[ _-]?art|title[ _-]?(?:card|treatment|sequence)|"
+    r"teasers?|trailers?|trl|promo|tt|tl|behind[ _-]the[ _-]scenes|photocall|red[ _-]carpet)(?![a-z0-9])",
+    re.I,
+)
+
+
+def press_scene_candidate(asset_url, *labels):
+    filename = unquote(urlsplit(asset_url).path).rsplit("/", 1)[-1]
+    return not NON_SCENE_MARKER.search(" ".join((filename, *labels)))
+
+
 def registered_stills(film, registry):
     return [row for row in registry.get(film["qid"], {}).get("stills", [])
             if isinstance(row, dict)

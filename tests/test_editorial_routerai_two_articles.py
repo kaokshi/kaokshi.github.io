@@ -81,6 +81,22 @@ class TwoArticleTest(unittest.TestCase):
         self.assertEqual(spend.chat.call_args.args[1], "cinema-image-repair-final")
         self.assertIn("непроверенным", spend.chat.call_args.args[3])
 
+    def test_new_gallery_preserves_assignments_when_a_slot_has_no_matching_still(self):
+        context = [{"slot": 0, "text": "Synthetic scene alpha."},
+                   {"slot": 1, "text": "Synthetic scene beta."}]
+        sha = "a" * 64
+        registry = {sha: {"sha256": sha}}
+        scenes = [{"kind": "photo"}] * 2
+        reply = {"images": [{"slot": 0, "candidate": 0, "subject": "Synthetic figure",
+                             "brief": "Synthetic verified still", "anchor": "Synthetic scene alpha"},
+                            {"slot": 1, "candidate": None}]}
+        with self.assertRaisesRegex(two.UnsafeToTest, "image_semantic_review_rejected"):
+            two.validate_cinema_gallery_selection(reply, context, [sha], scenes, registry)
+        repairs, selected = two.validate_cinema_gallery_selection(
+            reply, context, [sha], scenes, registry, allow_partial=True)
+        self.assertEqual(set(repairs), {0})
+        self.assertEqual(selected, {0: registry[sha]})
+
     def test_gallery_requires_unique_registered_still_and_literal_anchor(self):
         context = [{"slot": 1, "text": "Synthetic scene alpha."},
                    {"slot": 2, "text": "Synthetic scene beta."}]

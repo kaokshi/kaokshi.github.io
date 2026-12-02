@@ -811,15 +811,19 @@ def cinema_gallery_response(text):
         return object_response(block.group(1))
 
 
-def validate_cinema_gallery_selection(reply, context, candidates, scenes, registry_rows):
-    """Require one distinct, provenance-bound candidate and literal text anchor per slot."""
+def validate_cinema_gallery_selection(reply, context, candidates, scenes, registry_rows, *, allow_partial=False):
+    """Require a distinct, provenance-bound candidate and text anchor for every selected slot."""
     expected = {entry["slot"]: entry["text"] for entry in context}
     selections = reply.get("images")
     if (not isinstance(selections, list) or len(selections) != len(expected)
             or any(not isinstance(row, dict) or type(row.get("slot")) is not int
-                   or type(row.get("candidate")) is not int for row in selections)
-            or {row["slot"] for row in selections} != expected.keys()
-            or len({row["candidate"] for row in selections}) != len(selections)):
+                   or (type(row.get("candidate")) is not int
+                       and not (allow_partial and "candidate" in row and row["candidate"] is None))
+                   for row in selections)
+            or {row["slot"] for row in selections} != expected.keys()):
+        raise UnsafeToTest("image_semantic_review_rejected")
+    selections = [row for row in selections if row["candidate"] is not None]
+    if not selections or len({row["candidate"] for row in selections}) != len(selections):
         raise UnsafeToTest("image_semantic_review_rejected")
     repairs, selected = {}, {}
     for row in selections:
@@ -912,6 +916,7 @@ def cinema_gallery_recovery(spend, checkpoints, article, title, film, registry, 
             raise UnsafeToTest("image_semantic_review_rejected")
         previews = [thumbnail(decode_candidate(image)[0]) for image in picked.values()]
         raw = json_bytes({"film": film["qid"], "context": context, "candidates": list(picked),
+                          "allow_partial": True,
                           "pictures": [contact_sheet(previews[i:i + 8])
                                        for i in range(0, len(previews), 8)]})
         checkpoints.save(key, raw)
@@ -948,7 +953,8 @@ def cinema_gallery_recovery(spend, checkpoints, article, title, film, registry, 
         'Ответ JSON {"images":[{"slot":1,"candidate":0,"subject":"видимый объект",'
         '"brief":"что видно на кадре","anchor":"цитата"}]}.'
     ), 2500, pictures=tuple(frozen["pictures"]), reserve=reserve))
-    return validate_cinema_gallery_selection(reply, frozen["context"], frozen["candidates"], scenes, registry_rows)
+    return validate_cinema_gallery_selection(reply, frozen["context"], frozen["candidates"], scenes, registry_rows,
+                                             allow_partial=frozen.get("allow_partial") is True)
 
 
 def cinema_press_supplement(checkpoints, film, registry):
@@ -1014,7 +1020,7 @@ def illustrate(spend, save, report, channel, article, title, visual, scenes, ind
         # Validate all preserved checkpoints before making any paid request.
         missing = [slot for slot in range(len(scenes))
                    if slot not in accepted_images and slot not in repairs]
-        if missing:
+        if missing and gallery_stills is None:
             report["stage"] = f"{channel}/image-repair-checkpoint"
             for slot in missing:
                 image_failure(report, channel, "image-repair-checkpoint", slot, None,
@@ -1033,6 +1039,11 @@ def illustrate(spend, save, report, channel, article, title, visual, scenes, ind
                 previews.append(thumbnail(decode_candidate(raw)[0]))
                 continue
         if repairs is not None:
+            if slot not in repairs:
+                image_failure(report, channel, "cinema-gallery-selection", slot, None,
+                              "image_semantic_review_rejected", "find_verified_stills_from_same_film")
+                failed.append(slot)
+                continue
             scene = repairs[slot]
         reserve = (reserve_next + sum(other["kind"] == "illustration"
                                        for other in scenes[slot + 1:])) * spend.image_price
