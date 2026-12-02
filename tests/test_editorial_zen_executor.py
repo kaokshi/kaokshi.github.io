@@ -101,6 +101,22 @@ class CinemaRankingCacheTest(unittest.TestCase):
             self.assertEqual(compare.call_count, 3)
 
 
+class VisualModelCacheCapacityTest(unittest.TestCase):
+    def test_capacity_requires_known_memory_and_isolated_cinema_lane(self):
+        from src.editorial_visual_matching import visual_cache_capacity
+
+        gib = 1024 ** 3
+        free = "MemAvailable: 8388608 kB\n"
+        self.assertEqual(visual_cache_capacity("cinema", free, "max", "0"), 2)
+        self.assertEqual(visual_cache_capacity("cinema", free, str(8*gib), str(2*gib)), 2)
+        self.assertEqual(visual_cache_capacity("cinema", free, str(8*gib), str(3*gib)), 1)
+        self.assertEqual(visual_cache_capacity("cinema", "MemAvailable: 1048576 kB", "max", "0"), 1)
+        self.assertEqual(visual_cache_capacity("cinema", "", "max", "0"), 1)
+        self.assertEqual(visual_cache_capacity("cinema", free, "unknown", "0"), 1)
+        for channel in ("science", "legends", ""):
+            self.assertEqual(visual_cache_capacity(channel, free, "max", "0"), 1)
+
+
 class Store:
     def __init__(self):
         self.data = {}
