@@ -14,7 +14,7 @@ from .editorial_zen_cloud import GitHubStore, STATE
 from .editorial_zen_control import control_guard
 from .editorial_zen_core import Core, CoreBlocked
 from .editorial_zen_dispatch import select_stage
-from .editorial_zen_recovery import release_blocked_stage
+from .editorial_zen_recovery import release_blocked_stage, recovery_status, cinema_duplicate_recovery
 from .editorial_seedream_billing import reconcile_saved_image
 from .editorial_plan_contract import (LEGENDS_PLAN_REASON, LEGENDS_VISUAL_REASON,
                                       release_paid_legends_plan, release_paid_legends_visual)
@@ -158,8 +158,11 @@ def preflight(store, row, secret, *, bridge=bridge_read, guard_factory=control_g
             elif retry and not finance:
                 # Simulate the exact owner release on this disposable ledger copy.
                 # The actual runner must verify the same blob and re-run all QA.
-                release_blocked_stage(core, article, "images", RETRY_REASON, confirm=True)
-                releases.append(f"{name}:images:{RETRY_REASON}")
+                reason = recovery_status(core, article).get("reason")
+                if reason != RETRY_REASON and not cinema_duplicate_recovery(article, "images", reason):
+                    raise CoreBlocked("recovery_reason_not_releasable")
+                release_blocked_stage(core, article, "images", reason, confirm=True)
+                releases.append(f"{name}:images:{reason}")
             if select_stage(core, article)["status"] != "ready":
                 raise CoreBlocked("resume_article_not_ready")
     # Do not let a stale preflight authorize a later ledger version.

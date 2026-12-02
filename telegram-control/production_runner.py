@@ -20,7 +20,7 @@ from src.editorial_zen_control import configured_account, configured_guard
 from src.editorial_zen_core import CoreBlocked, amount
 from src.editorial_zen_dispatch import dispatch_one
 from src.editorial_zen_executor import execute
-from src.editorial_zen_recovery import AUTO_RETRY, release_blocked_stage
+from src.editorial_zen_recovery import AUTO_RETRY, release_blocked_stage, cinema_duplicate_recovery
 from src.editorial_plan_contract import (LEGENDS_PLAN_REASON, LEGENDS_VISUAL_REASON,
                                          release_paid_legends_plan, release_paid_legends_visual)
 from src.editorial_routerai import UnsafeToTest
@@ -213,7 +213,22 @@ def chat_cinema_releases(core, raw, revision, job_scope, channel, article_scope,
         visual_replay = bool(raw) and set(raw.split(",")) == visual_expected
         expected = visual_expected if visual_replay else {a.split("/", 1)[1] + ":plan:" + LEGENDS_PLAN_REASON for a in article_scope}
     else:
-        expected = {a.split("/", 1)[1] + ":images:image_semantic_review_rejected" for a in article_scope}
+        expected = set()
+        cinema_reasons = {}
+        for item in raw.split(",") if raw else []:
+            match = re.fullmatch(r"(cinema/[1-9]):images:([a-z_]+)", item)
+            if not match:
+                raise CoreBlocked("invalid_chat_cinema_release")
+            article = f"{job_scope}/{match[1]}"
+            reason = match[2]
+            if (article not in article_scope or article in cinema_reasons
+                    or (reason != "image_semantic_review_rejected"
+                        and not cinema_duplicate_recovery(article, "images", reason))):
+                raise CoreBlocked("invalid_chat_cinema_release")
+            cinema_reasons[article] = reason
+            expected.add(item)
+        if set(cinema_reasons) != article_scope:
+            raise CoreBlocked("invalid_chat_cinema_release")
     if not raw or len(raw.split(",")) != len(expected) or set(raw.split(",")) != expected:
         raise CoreBlocked("invalid_chat_cinema_release")
     state = account("status")
@@ -238,7 +253,7 @@ def chat_cinema_releases(core, raw, revision, job_scope, channel, article_scope,
                 raise CoreBlocked("invalid_chat_cinema_release")
             result = (release_paid_legends_visual(core.store, c, article) if visual_replay else
                       release_paid_legends_plan(core.store, c, article) if channel == "legends" else
-                      release_blocked_stage(c, article, "images", "image_semantic_review_rejected", confirm=True))
+                      release_blocked_stage(c, article, "images", cinema_reasons[article], confirm=True))
             done.append({"article": article.split("/", 1)[1], "stage": result["stage"],
                          "releasedReason": result["releasedReason"]})
         return done
