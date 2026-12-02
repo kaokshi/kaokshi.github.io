@@ -112,6 +112,25 @@ export class CoreHandler {
  }
  async fetch(request){
   const url=new URL(request.url),now=Date.now();
+  // Only the authenticated staging bridge can reach these internal read-only routes.
+  if(request.method==="GET"&&url.pathname==="/core/mcp/get_status"){
+   const [ops,settings]=await Promise.all([opsState(this.storage),this.state()]);
+   return Response.json({source:"zen_core_control",observedAt:now,requestedMode:ops.requestedMode,stopped:ops.stopped,schedulePaused:settings.paused,privateExecutionConfigured:this.env.ZEN_CORE_EXECUTION_ENABLED==="true",publicationAuthorized:false,rssEnabled:false,scope:"read_only"});
+  }
+  if(request.method==="GET"&&url.pathname==="/core/mcp/get_jobs"){
+   const {jobs}=await jobsView(this.storage);
+   return Response.json({source:"zen_core_job_records",observedAt:now,jobs:jobs.slice(0,10).map(j=>({
+    id:j.id,createdAt:j.createdAt,status:j.status,items:j.plan.items.map(i=>({channel:i.channel,count:i.count})),
+    reportObservedAt:j.executorReceipt?.observedAt??null,
+    articles:j.executorReceipt?.articles?.map(a=>({id:a.id,stages:a.stages.map(s=>({id:s.id,status:s.status,...(s.reason?{reason:s.reason}:{})})),acceptedImageSlots:a.acceptedImageSlots??null,meteredRub:a.meteredRub}))??null
+   })),publicationAuthorized:false,rssEnabled:false});
+  }
+  if(request.method==="GET"&&url.pathname==="/core/mcp/get_budget"){
+   const b=await readBudget(this.storage,now),p=b.production;
+   return Response.json({source:"zen_core_budget_records",observedAt:now,day:b.day,mainKop:b.policy.mainKop,reserveKop:b.policy.reserveKop,
+    ledgerConnected:p.ledgerConnected,reportObservedAt:p.reported?.observedAt??null,mainSpentKop:p.mainSpentKop,reserveRemainingKop:p.reserveRemainingKop,meteredRub:p.meteredRub,
+    rollingMeteredRub:p.rollingMeteredRub,policyMismatch:p.policyMismatch,productionHold:b.financialStatus.production.active,chatHold:b.financialStatus.chat.active,providerFinality:b.financialStatus.providerFinality});
+  }
   if(request.method==="GET"&&url.pathname==="/core/developer")return Response.json(await developerView(this.storage));
   if(request.method==="GET"&&url.pathname==="/core")return Response.json(await this.view(now));
   if(request.method==="GET"&&url.pathname==="/core/diagnostics")return Response.json(await this.diagnostics(now,true));
