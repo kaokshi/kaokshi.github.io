@@ -137,6 +137,29 @@ class CinemaGalleryHeadroomTest(unittest.TestCase):
             self.assertEqual(cinema_options_with_headroom(options, {}, None), options)
 
 
+class CinemaGalleryResponseTest(unittest.TestCase):
+    def test_recovers_single_fenced_json_without_changing_fields(self):
+        from src.editorial_routerai_two_articles import cinema_gallery_response
+
+        value = {"images": [{"slot": 5, "candidate": 6, "subject": "synthetic fixture",
+                             "brief": "synthetic fixture", "anchor": "synthetic fixture"}]}
+        fenced = "```json\n" + json.dumps(value) + "\n```"
+        self.assertEqual(cinema_gallery_response("Synthetic explanation.\n\n" + fenced), value)
+        self.assertEqual(cinema_gallery_response(json.dumps(value)), value)
+        self.assertEqual(cinema_gallery_response(fenced), value)
+
+    def test_ambiguous_or_malformed_gallery_response_is_rejected(self):
+        from src.editorial_routerai import UnsafeToTest
+        from src.editorial_routerai_two_articles import cinema_gallery_response
+
+        fenced = "```json\n{}\n```"
+        for text in ("Explanation\n" + fenced + "\n" + fenced,
+                     "{}\n" + fenced, "Explanation\n```json\n{bad}\n```",
+                     "Explanation\n```json\n[]\n```"):
+            with self.subTest(text=text), self.assertRaises(UnsafeToTest):
+                cinema_gallery_response(text)
+
+
 class Store:
     def __init__(self):
         self.data = {}
