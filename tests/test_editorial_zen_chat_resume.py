@@ -240,7 +240,8 @@ class ChatResumeTest(unittest.TestCase):
 
     def test_cinema_image_recovery_preflight(self):
         row = request(schema=RETRY_SCHEMA, command="retry_cinema_images", articles=["cinema/1", "cinema/2"])
-        for reason in ("image_duplicate", "image_semantically_near_duplicate", "editorial_json_invalid"):
+        for reason in ("image_duplicate", "image_semantically_near_duplicate", "editorial_json_invalid",
+                       "routerai_length_retry_exhausted"):
             with self.subTest(reason=reason):
                 ledger = fixture_ledger(cinema_block=reason)
                 store = Store(row, ledger)
