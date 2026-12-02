@@ -231,6 +231,89 @@ class ExecutorTest(unittest.TestCase):
         self.calls = []
         self.fail = False
 
+    def test_paid_fact_correction_replays_after_worker_stop_and_checker_upgrade(self):
+        from src import editorial_review as review
+        from src import editorial_routerai_two_articles as pipeline
+        from src.editorial_length import length_policy
+
+        article_id = "synthetic-facts/science/1"
+        self.cloud.access(lambda c: c.submit({
+            "id": "synthetic-facts", "mode": "autonomous", "plan": {
+                "items": [{"channel": "science", "count": 1}], "day": None, "instructions": ""}}), change=True)
+        record = {"url": "https://www.usgs.gov/synthetic", "status": "accessible",
+                  "text": "Synthetic source. Water is solid."}
+        records = [record, record]
+        claim = {"claim": "Water is solid.", "source": "S1", "quote": "Water is solid.", "verdict": "supported"}
+        raw = "Synthetic original text."
+        corrected = "Synthetic revision. Water is solid."
+        plan = {"title": "Synthetic article", "assignment": "Synthetic assignment", "source_topic": "Fixture"}
+        catalogue = [{"title": "Fixture", "angle": "Synthetic", "sources": [record["url"]]}]
+        resume = {"plan": json.dumps(plan), "draft": raw, "edited": raw, "audit": {"issues": [], "claims": []}}
+        posts = []
+
+        def transport(path, _, body=None, **kwargs):
+            if path == "/models":
+                rates = {"prompt": "0.000001", "completion": "0.000001"}
+                return {"data": [{"id": model, "pricing": rates,
+                                  "pricing_units": dict.fromkeys(rates, "token")} for model in set(MODELS.values())]}
+            posts.append(body)
+            output = corrected if len(posts) == 1 else json.dumps({"issues": [], "claims": [claim]})
+            return {"usage": {"cost": "0.01"}, "choices": [{"finish_reason": "stop", "message": {"content": output}}]}
+
+        def check_text(text, *args, **kwargs):
+            return {"intro": [text], "sections": [{"heading": "Fixture", "paragraphs": []}] * 6}, {"issues": []}
+
+        def run(*, interrupt=False, upgrade=False, veto=False):
+            session = Session(self.cloud, article_id, target="visual_plan")
+            if session.read("inputs/sources.json") is None:
+                session.save("inputs/sources.json", pipeline.json_bytes(records))
+            router = MeteredRouter(session, "synthetic", transport=transport, balance=lambda _: 100, use_seedream=False)
+
+            def save(filename, data):
+                if interrupt and filename.endswith("/deepseek-audit-correction-2.md"):
+                    raise InterruptedError("synthetic worker stop")
+                session.evidence(filename, data)
+
+            versioned_check = review.fact_evidence_for_version
+
+            def check(version, text, audit, sources):
+                if version == "synthetic-v3":
+                    return [], ["synthetic_current_veto"] if veto and text.startswith(corrected) else []
+                return versioned_check(version, text, audit, sources)
+
+            with length_policy("v1"), patch.object(pipeline, "check_text", side_effect=check_text), \
+                    patch.object(pipeline, "grammar", return_value={}), \
+                    patch.object(pipeline, "plan_images", return_value=("synthetic style", [])), \
+                    patch.object(review, "CURRENT_FACT_CHECKER", "synthetic-v3" if upgrade else "v2"), \
+                    patch.object(review, "fact_evidence_for_version", side_effect=check):
+                expected = InterruptedError if interrupt else pipeline.UnsafeToTest if veto else Pause
+                with self.assertRaises(expected) as outcome:
+                    pipeline.evaluate_channel("science", router, save, {"articles": {}}, None, Path("."), catalogue,
+                                              ([], []), resume, checkpoints=session)
+                if veto:
+                    self.assertEqual(str(outcome.exception), "qwen_text_or_source_qa_failed")
+            return session, router.report["calls"]
+
+        interrupted, _ = run(interrupt=True)
+        response = interrupted.read("requests/audit-correction-2.json")
+        self.assertIsNotNone(response)
+        self.assertEqual(len(posts), 1)
+        self.assertEqual(json.loads(interrupted.read("inputs/audit-correction-2-fact-checker.json")), {"version": "v2"})
+        # The next worker understands the original complaint but uses its current
+        # checker for final QA. Only the previously unsent QA request is dispatched.
+        _, calls = run(upgrade=True)
+        self.assertEqual([row["replayed"] for row in calls], [True, False])
+        self.assertEqual(len(posts), 2)
+        accepted, calls = run()
+        self.assertEqual([row["replayed"] for row in calls], [True, True])
+        self.assertEqual(accepted.read("requests/audit-correction-2.json"), response)
+        self.assertEqual(json.loads(accepted.read("inputs/editorial-selection.json"))["attempt"], 2)
+        _, calls = run(upgrade=True, veto=True)
+        self.assertEqual([row["replayed"] for row in calls], [True, True])
+        self.assertEqual(len(posts), 2)
+        rows = self.cloud.access(lambda c: c.db.execute("SELECT actual FROM spend WHERE article=?", (article_id,)).fetchall())
+        self.assertEqual([r[0] for r in rows], ["0.01", "0.01"])
+
     def test_pending_photo_needs_original_provenance_for_private_package(self):
         image = {"kind": "photo", "source": "Wikimedia Commons", "rights_status": "rights_review_pending",
                  "ai_generated": False, "source_page": "https://commons.wikimedia.org/wiki/File:Fixture.jpg",

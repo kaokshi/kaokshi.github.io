@@ -27,6 +27,7 @@ from .editorial_no_repeat import normalize, topic_duplicate_reason, words
 from .editorial_http import Blocked, ProviderError, request
 from .editorial_length import active_policy
 from .editorial_plan_contract import ASSIGNMENT_MAX, STYLE_MAX, SUBJECT_MAX, BRIEF_MAX, FIX_MAX
+from . import editorial_review
 from .editorial_review import (
     RULES, STRICT_RULES, rules as policy_rules, strict_rules as policy_strict_rules, canonical, fact_evidence, grammar, parse_article, source_context, sources,
     structural_checks,
@@ -1873,43 +1874,93 @@ def evaluate_channel(channel, spend, save, report, index, path, catalogue, prior
     issues = audit.get("issues")
     if not isinstance(issues, list) or any(not isinstance(issue, str) for issue in issues):
         raise UnsafeToTest("text_audit_invalid")
-    claims, fact_issues = fact_evidence(canonical(article), audit, records) if records else ([], [])
+    selection_key = "inputs/editorial-selection.json"
+    selected_attempt = 0
     if checkpoints:
-        while (issues or fact_issues) and edit_attempts < 5:
-            edit_attempts += 1
-            lost = getattr(checkpoints, "closed_without_response", None)
-            if lost is not None and (lost(f"audit-correction-{edit_attempts}")
-                                     or lost(f"audit-correction-{edit_attempts}-qa")):
-                # The paid reply was lost and the owner closed that charge: the attempt
-                # is spent, never resent; keep the previous version.
+        selection_raw = checkpoints.read(selection_key)
+        selection = json.loads(selection_raw) if selection_raw is not None else None
+        replay_state = getattr(checkpoints, "editorial_replay_state", None)
+        historical, prose_locked = replay_state() if replay_state else (set(), False)
+        passing_replay = None
+        pinned_replay = (0, revised, article, checks, audit) if selection and selection["attempt"] == 0 else None
+        for attempt in range(edit_attempts + 1, 6):
+            operation = f"audit-correction-{attempt}"
+            paid = attempt in historical
+            if not paid and (selection or prose_locked or attempt <= max(historical, default=0)):
                 continue
-            reviewed = spend.chat(channel, f"audit-correction-{edit_attempts}", "edit", (
-                f"Исправь только обнаруженные проблемы. Сохрани подтверждённые факты. "
-                f"Верни всю статью. {rules}\n{facts}\n"
-                f"Проблемы: {issues + fact_issues}\nВерсия:\n{revised}" + title_requirement
-            ), 8000, reserve=reserve)
+            if not paid and passing_replay is not None:
+                break
+            lost = getattr(checkpoints, "closed_without_response", None)
+            if paid and lost is not None and (lost(operation) or lost(operation + "-qa")):
+                # The owner already closed the charge for a lost reply.
+                edit_attempts = attempt
+                continue
+            policy_key = f"inputs/{operation}-fact-checker.json"
+            saved_policy = checkpoints.read(policy_key)
+            if saved_policy is not None:
+                versions = (json.loads(saved_policy)["version"],)
+            elif paid:
+                versions = editorial_review.LEGACY_FACT_CHECKERS
+            else:
+                versions = (editorial_review.CURRENT_FACT_CHECKER,)
+            matches = getattr(spend, "matches_saved_chat", None)
+            for version in versions:
+                _, replay_facts = (editorial_review.fact_evidence_for_version(
+                    version, canonical(article), audit, records) if records else ([], []))
+                prompt = (f"Исправь только обнаруженные проблемы. Сохрани подтверждённые факты. "
+                          f"Верни всю статью. {rules}\n{facts}\n"
+                          f"Проблемы: {issues + replay_facts}\nВерсия:\n{revised}" + title_requirement)
+                if len(versions) == 1 or matches is None or matches(operation, "edit", prompt, 8000):
+                    break
+            else:
+                raise UnsafeToTest("paid_checkpoint_input_changed")
+            if not paid and not (issues or replay_facts):
+                break
+            edit_attempts = attempt
+            if saved_policy is None and not paid:
+                checkpoints.save(policy_key, json_bytes({"version": version}))
+            reviewed = spend.chat(channel, operation, "edit", prompt, 8000, reserve=reserve)
             save(f"{channel}/deepseek-audit-correction-{edit_attempts}.md", reviewed.encode())
             candidate, candidate_checks = check_text(reviewed, channel, history_text, final=True, strict=True,
                                                      standard_cinema=cinema_review_contract)
             if digest(reviewed) == digest(revised) or len(candidate["sections"]) != 6 or candidate_checks["issues"]:
                 save(f"{channel}/audit-correction-{edit_attempts}-qa.json", json_bytes(candidate_checks))
                 continue
-            fresh = audit_text(candidate, f"audit-correction-{edit_attempts}-qa")
+            fresh = audit_text(candidate, operation + "-qa")
             fresh_issues = fresh.get("issues")
             if not isinstance(fresh_issues, list) or any(not isinstance(x, str) for x in fresh_issues):
                 raise UnsafeToTest("text_audit_invalid")
-            fresh_claims, fresh_facts = fact_evidence(canonical(candidate), fresh, records) if records else ([], [])
+            _, fresh_facts = (editorial_review.fact_evidence_for_version(
+                version, canonical(candidate), fresh, records) if records else ([], []))
             save(f"{channel}/audit-correction-{edit_attempts}-qa.json", json_bytes({
                 **candidate_checks, "issues": fresh_issues, "fact_issues": fresh_facts}))
-            # A structurally valid review can become the basis of the next edit
-            # without passing either gate early. Historical prompts keep replaying.
+            # Retain a passing paid candidate for current QA. Historical replay
+            # still follows the original promotion rule and reconstructs every prompt.
+            replay_candidate = (attempt, reviewed, candidate, candidate_checks, fresh)
+            if selection and selection["attempt"] == attempt:
+                pinned_replay = replay_candidate
+            if (paid and not selection and not prose_locked and not fresh_issues
+                    and (not records or not fact_evidence(canonical(candidate), fresh, records)[1])):
+                passing_replay = replay_candidate
             if (not fresh_issues and not fresh_facts) or (cinema_source_contract >= 2 and
-                    improves_review(issues, fact_issues, fresh_issues, fresh_facts)):
-                revised, article, checks, audit = reviewed, candidate, candidate_checks, fresh
-                issues, claims, fact_issues = fresh_issues, fresh_claims, fresh_facts
+                    improves_review(issues, replay_facts, fresh_issues, fresh_facts)):
+                selected_attempt, revised, article, checks, audit = replay_candidate
+                issues = fresh_issues
                 checks["grammar"] = grammar(canonical(article))
                 checks["edited_from_sha256"] = digest(draft)
                 checks["text_changed"] = digest(draft) != digest(revised)
+        if selection and pinned_replay is None:
+            raise UnsafeToTest("editorial_selection_checkpoint_invalid")
+        if pinned_replay is None and passing_replay is not None and (issues or (records and fact_evidence(
+                canonical(article), audit, records)[1])):
+            pinned_replay = passing_replay
+        if pinned_replay is not None:
+            selected_attempt, revised, article, checks, audit = pinned_replay
+            issues = audit["issues"]
+            checks["grammar"] = grammar(canonical(article))
+            checks["edited_from_sha256"] = digest(draft)
+            checks["text_changed"] = digest(draft) != digest(revised)
+    claims, fact_issues = fact_evidence(canonical(article), audit, records) if records else ([], [])
     acceptance = (channel == "legends" and issues == [
         "Отсутствуют существенные проблемы, мешающие публикации в жанре художественной городской мистики."
     ])
@@ -1926,7 +1977,19 @@ def evaluate_channel(channel, spend, save, report, index, path, catalogue, prior
         issues = []
     status["text_qa"] = "passed" if not issues and not fact_issues else "failed"
     save(f"{channel}/text-qa.json", json_bytes(checks))
-    save(f"{channel}/qwen-visual-plan.json", json_bytes(audit))
+    audit_name = f"{channel}/qwen-visual-plan.json"
+    audit_bytes = json_bytes(audit)
+    if checkpoints:
+        selected = {"attempt": selected_attempt, "text_sha256": digest(revised),
+                    "audit_sha256": digest(audit_bytes)}
+        if selection and selection != selected:
+            raise UnsafeToTest("editorial_selection_checkpoint_invalid")
+        if not selection and not prose_locked and status["text_qa"] == "passed":
+            # Pin the selected paid version before any illustration work can begin.
+            checkpoints.save(selection_key, json_bytes(selected))
+    if checkpoints and (prior_audit := checkpoints.read(audit_name)) not in (None, audit_bytes):
+        audit_name = f"{channel}/qwen-visual-plan-{digest(audit_bytes)}.json"
+    save(audit_name, audit_bytes)
     if status["text_qa"] != "passed":
         raise UnsafeToTest("qwen_text_or_source_qa_failed")
     saved_scenes = audit.get("images")

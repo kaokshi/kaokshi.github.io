@@ -2,7 +2,7 @@
 but still rejects names and numbers that no source contains."""
 import unittest
 
-from src.editorial_review import claim_anchored, fact_evidence, quote_found
+from src.editorial_review import claim_anchored, fact_evidence, fact_evidence_for_version, quote_found
 
 RECORD = {"url": "https://example.org/card", "status": "accessible",
           "text": "Фильм: Синтетический пример\nДаты первого показа (годы в карточке): 2031\n"
@@ -38,6 +38,42 @@ class FactToleranceTest(unittest.TestCase):
         self.assertTrue(quote_found("Режиссёры: Иван Тестовый", RECORD["text"]))
         self.assertFalse(quote_found("Режиссёры: Иван Другой Человек Совсем", RECORD["text"]))
         self.assertFalse(claim_anchored("без имён и чисел", RECORD["text"]))
+
+
+    def test_short_rating_matches_full_claim_and_authoritative_field(self):
+        record = {"url": "https://www.20thcenturystudios.com/movies/synthetic",
+                  "status": "accessible", "text": "Synthetic record. Rated: PG-13 Runtime: 2h 25min"}
+        claim = "с рейтингом PG-13"
+        for quote in ("Rated: PG-13", ["Rated: PG-13"], "Rated: PG-13 "):
+            with self.subTest(quote=quote):
+                verified, issues = fact_evidence(claim, audit(claim, quote), [record])
+                self.assertEqual(len(verified), 1)
+                self.assertEqual(issues, [])
+        self.assertTrue(fact_evidence_for_version("v1", claim, audit(claim, "Rated: PG-13"), [record])[1])
+
+    def test_short_quote_cannot_use_heuristics_or_other_sources(self):
+        record = {"url": "https://www.20thcenturystudios.com/movies/synthetic",
+                  "status": "accessible", "text": "Synthetic record. Rated: PG-13 Runtime: 2h 25min"}
+        for claim, quote, evidence in (
+                ("с рейтингом PG-13", "PG-13", record),
+                ("с рейтингом PG-13", "Rated: PG-13", {**record, "text": "Synthetic PG-13 example only."}),
+                ("с рейтингом PG-13", "Rated: PG-13", {**record, "url": "https://20thcenturystudios.com.example.org"}),
+                ("с рейтингом PG-13", "Rated: PG-13", {**record, "text": "Rated: PG-130"}),
+                ("с рейтингом PG-13", "Rated: PG-13", {**record, "text": "Not Rated: PG-13"}),
+                ("с рейтингом NC-17", "Rated: PG-13", record),
+                ("другой факт 13", "Rated: PG-13", record)):
+            with self.subTest(claim=claim, quote=quote, evidence=evidence):
+                verified, issues = fact_evidence(claim, audit(claim, quote), [evidence, record])
+                self.assertEqual(verified, [])
+                self.assertIn("unsupported_claim: " + claim, issues)
+
+    def test_exact_short_source_statement_is_generic(self):
+        statement = "Water is solid."
+        record = {"url": "https://www.usgs.gov/synthetic", "status": "accessible",
+                  "text": "Synthetic example. " + statement + " Here ends the record."}
+        self.assertEqual(fact_evidence(statement, audit(statement, statement), [record])[1], [])
+        record["text"] = "Synthetic example. The claim that " + statement + " is false."
+        self.assertTrue(fact_evidence(statement, audit(statement, statement), [record])[1])
 
 
 if __name__ == "__main__":
