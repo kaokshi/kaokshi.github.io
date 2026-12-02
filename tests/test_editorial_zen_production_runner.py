@@ -259,8 +259,15 @@ class TestCycle(unittest.TestCase):
         self.assertEqual(self.store.read(STATE), changed)
         self.cloud.access(lambda c: c.stage_result(job + "/cinema/2", "images", {
             "status": "blocked", "reason": "image_semantic_review_rejected", "checks": {"slot_0": "passed"}}), change=True)
+        self.cloud.access(lambda c: c.stage_result(job + "/cinema/2", "images", {
+            "status": "blocked", "reason": "image_duplicate", "checks": {"slot_0": "passed"}}), change=True)
         rev = self.store.read(STATE)[1]
-        self.assertEqual(len(run(rev)), 2)
+        mixed = raw.replace("cinema/2:images:image_semantic_review_rejected", "cinema/2:images:image_duplicate")
+        before_mixed = self.store.read(STATE)
+        with self.assertRaises(CoreBlocked):
+            run(rev)
+        self.assertEqual(self.store.read(STATE), before_mixed)
+        self.assertEqual(len(run(rev, mixed)), 2)
         def verify(core):
             for article in scope:
                 self.assertEqual(core.article_work(article)[1], "images")
