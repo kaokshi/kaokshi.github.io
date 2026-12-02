@@ -16,6 +16,8 @@ from .editorial_no_repeat import topic_duplicate_reason
 CONFIG = Path(__file__).resolve().parents[1] / "config/zen_core.json"
 STAGES = ("plan", "draft", "edit", "visual_plan", "images", "qa", "package")
 CHANNELS = {"cinema", "legends", "science"}
+# Owner-confirmed scoped pilot ceiling, 2026-12-02; live owner settings may be lower.
+SCOPED_PILOT_MAIN_CEILING = Decimal("500")
 RESERVE_REASONS = {"images": {"missing_image", "image_correction", "required_check"},
                    "edit": {"required_correction"}, "visual_plan": {"required_check", "required_correction"},
                    "qa": {"required_check"}, "package": {"finish_started_article"}}
