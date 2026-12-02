@@ -39,6 +39,22 @@ def fixture():
 
 
 class TransferTest(unittest.TestCase):
+    def test_legends_html_omits_only_decorative_word_image_labels(self):
+        doc = Document(io.BytesIO(fixture()))
+        image = next(p for p in doc.paragraphs if p._p.xpath(".//a:blip"))
+        optional = doc.add_paragraph("ИИ-иллюстрация", "Caption")
+        image._p.addnext(optional._p)
+        required = doc.add_paragraph("Обязательная маркировка теста", "Caption")
+        optional._p.addnext(required._p)
+        raw = io.BytesIO()
+        doc.save(raw)
+        word = raw.getvalue()
+        html = single_article_html(word, 7, channel="legends").decode()
+        self.assertNotIn("ИИ-иллюстрация", html)
+        self.assertIn("Обязательная маркировка теста", html)
+        self.assertEqual(html.count("data:image/jpeg;base64,"), 7)
+        self.assertIn("ИИ-иллюстрация", single_article_html(word, 7, channel="cinema").decode())
+
     def test_exact_paragraphs_and_original_jpegs_separate_from_clipboard(self):
         word = fixture()
         data = transfer_zip(word, 7)

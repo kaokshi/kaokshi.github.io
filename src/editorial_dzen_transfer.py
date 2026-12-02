@@ -12,7 +12,7 @@ from zipfile import ZIP_DEFLATED, ZipFile, ZipInfo
 from .editorial_memory import digest
 
 
-def transfer_zip(word, image_count):
+def transfer_zip(word, image_count, *, channel=None):
     from docx import Document
     from docx.oxml.ns import qn
     from docx.text.hyperlink import Hyperlink
@@ -47,6 +47,11 @@ def transfer_zip(word, image_count):
             continue
         if not p.text.strip():
             raise ValueError("dzen_transfer_empty_paragraph")
+        if (channel == "legends" and p.style.name == "Caption" and p.text.strip() == "ИИ-иллюстрация"
+                and blocks and blocks[-1]["kind"] == "image"):
+            # A legacy decorative Word paragraph. Preserve the source DOCX and
+            # its image metadata, plus any other caption or marking.
+            continue
         if p._p.xpath(".//w:br|.//w:tab") or any(c in p.text for c in "\r\n\t"):
             # Never silently collapse meaningful breaks in old approved text.
             raise ValueError("dzen_transfer_internal_break")
@@ -134,7 +139,7 @@ def transfer_zip(word, image_count):
     return out.getvalue()
 
 
-def single_article_html(word, image_count):
+def single_article_html(word, image_count, *, channel=None):
     """One offline article, with a clean whole-body clipboard payload.
 
     This validates source fidelity, not acceptance by an external editor.
@@ -143,7 +148,7 @@ def single_article_html(word, image_count):
     from base64 import b64encode
     from html.parser import HTMLParser
 
-    with ZipFile(io.BytesIO(transfer_zip(word, image_count))) as archive:
+    with ZipFile(io.BytesIO(transfer_zip(word, image_count, channel=channel))) as archive:
         manifest = json.loads(archive.read("manifest.json"))
         blocks = manifest["blocks"]
         fragments, expected = [], []
