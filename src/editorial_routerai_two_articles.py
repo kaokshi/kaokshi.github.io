@@ -896,11 +896,18 @@ def illustrate(spend, save, report, channel, article, title, visual, scenes, ind
     if gallery_stills is not None and (not film or repair_round not in (3, 4) or repairs is None
                                        or set(gallery_stills) != set(repairs)):
         raise UnsafeToTest("cinema_gallery_recovery_invalid")
-    if repairs is not None:
+    # Cinema resumes can have accepted slots after a missing slot. Load them
+    # before ranking any candidates, just as in partial repairs. Otherwise an
+    # earlier missing slot can reuse a frame already accepted for a later section.
+    preload_accepted = repairs is not None or (film is not None and checkpoints is not None)
+    if preload_accepted:
         for slot in range(len(scenes)):
+            if slot == 0 and skip_cover:
+                continue
             accepted = checkpoints.image(slot, path / channel / "images")
             if accepted is not None:
                 accepted_images[slot] = accepted
+    if repairs is not None:
         # A partial repair must never silently regenerate an accepted slot.
         # Validate all preserved checkpoints before making any paid request.
         missing = [slot for slot in range(len(scenes))
@@ -916,7 +923,7 @@ def illustrate(spend, save, report, channel, article, title, visual, scenes, ind
         if slot == 0 and skip_cover:
             continue
         if checkpoints:
-            accepted = (accepted_images.get(slot) if repairs is not None
+            accepted = (accepted_images.get(slot) if preload_accepted
                         else checkpoints.image(slot, path / channel / "images"))
             if accepted:
                 row, raw = accepted
