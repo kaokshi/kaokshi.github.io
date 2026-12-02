@@ -41,6 +41,27 @@ class CinemaResumeCandidateTest(unittest.TestCase):
         spend.generate.assert_not_called()
 
 
+class CinemaRankingCacheTest(unittest.TestCase):
+    def test_repeated_ranking_reuses_pixels_but_scores_new_subject(self):
+        from src.editorial_routerai_two_articles import ranked_film_stills
+
+        cache = {}
+        film = {"qid": "fixture", "year": 2024}
+        rows = [{"sha256": "fixture-sha"}]
+        with patch("src.editorial_routerai_two_articles.fetch_still",
+                   return_value=(b"fixture", {"source": "fixture"})) as fetch, \
+             patch("src.editorial_routerai_two_articles.decode_candidate",
+                   return_value=("pixels", None)) as decode, \
+             patch("src.editorial_routerai_two_articles.compare_pixels",
+                   return_value=([0.8], None)) as compare:
+            first = ranked_film_stills(cache, film, rows, "fixture A", None)
+            self.assertEqual(ranked_film_stills(cache, film, rows, "fixture A", None), first)
+            self.assertEqual(ranked_film_stills(cache, film, rows, "fixture B", None), first)
+            self.assertEqual(fetch.call_count, 1)
+            self.assertEqual(decode.call_count, 1)
+            self.assertEqual(compare.call_count, 2)
+
+
 class Store:
     def __init__(self):
         self.data = {}
