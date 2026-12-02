@@ -117,6 +117,26 @@ class VisualModelCacheCapacityTest(unittest.TestCase):
             self.assertEqual(visual_cache_capacity(channel, free, "max", "0"), 1)
 
 
+class CinemaGalleryHeadroomTest(unittest.TestCase):
+    def test_prefers_verified_reserve_and_keeps_fallback_if_no_reserve(self):
+        from src.editorial_routerai_two_articles import cinema_options_with_headroom
+
+        options = [{"qid": name} for name in ("seven", "nine", "duplicates")]
+        pools = {"seven": [{"sha256": str(i)} for i in range(7)],
+                 "nine": [{"sha256": str(i)} for i in range(9)],
+                 "duplicates": [{"sha256": str(i)} for i in range(9)]}
+        with patch("src.editorial_routerai_two_articles.registered_stills",
+                   side_effect=lambda option, registry: pools[option["qid"]]), \
+             patch("src.editorial_routerai_two_articles.has_usable_stills",
+                   side_effect=lambda option, registry, **kw: option["qid"] == "nine") as verify:
+            self.assertEqual(cinema_options_with_headroom(options, {}, None), [options[1]])
+            self.assertEqual(verify.call_count, 2)
+            self.assertTrue(all(call.kwargs["minimum"] == 9 for call in verify.call_args_list))
+            verify.side_effect = None
+            verify.return_value = False
+            self.assertEqual(cinema_options_with_headroom(options, {}, None), options)
+
+
 class Store:
     def __init__(self):
         self.data = {}
