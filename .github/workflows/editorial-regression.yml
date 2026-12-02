@@ -50,3 +50,39 @@ jobs:
           path: ${{ runner.temp }}/editorial-storage-fixture
       - name: Verify and open the fixture on a fresh runner
         run: PYTHONPATH=. python tests/test_editorial_storage.py restore "$RUNNER_TEMP/editorial-storage-fixture"
+  cinema-reserve:
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/recovery/the-creator-reserve'
+    runs-on: ubuntu-latest
+    timeout-minutes: 4
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - env:
+          EDITORIAL_PRIVATE_TOKEN: ${{ secrets.EDITORIAL_PRIVATE_TOKEN }}
+          ZEN_CORE_INTAKE_SECRET: ${{ secrets.ZEN_CORE_INTAKE_SECRET }}
+          ZEN_CORE_CONTROL_ENDPOINT: 'https://zen-editorial-control.kvasrapr.workers.dev/internal/zen-core/control'
+        run: |
+          python - <<'PY'
+          import json, os
+          from src.editorial_zen_cloud import CloudCore, GitHubStore
+          from src.editorial_zen_control import configured_account
+          from src.editorial_zen_finance_recovery import inspect, recover_owner_waived
+          operation = ("agent:fd93b4ab-8f22-47f8-a583-7e61c0a680fd/cinema/1/"
+                       "cinema-fresh-gallery-recovery-after-waiver")
+          reserve = "7.7307982674"
+          core = CloudCore(GitHubStore(os.environ["EDITORIAL_PRIVATE_TOKEN"]))
+          account = configured_account()
+          report = inspect(core, account, lane="cinema", allow_execution=True)
+          hold = report["productionHold"]
+          assert hold and hold["operation"] == operation and report["reservedRub"] == reserve, "Exact reserve or lock changed"
+          def scoped_account(action, *args, **kwargs):
+              state = account(action, *args, **kwargs)
+              if action == "status":
+                  current = state.get("productionLanes", {}).get("cinema")
+                  assert current and current["operation"] == operation, "Cinema lock changed"
+              return state
+          result = recover_owner_waived(core, scoped_account, confirm=True,
+                                       expected_reserve=reserve, lane="cinema", allow_execution=True)
+          print(json.dumps(result))
+          PY
