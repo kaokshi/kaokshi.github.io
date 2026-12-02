@@ -17,6 +17,11 @@ TRANSIENT = {"cloud_ledger_busy", "cloud_storage_unavailable", "control_unavaila
              "human_stage_approval_required", "control_blocked", "control_mode_revision_changed",
              "cloud_storage_rate_limited"}
 
+
+def cinema_duplicate_recovery(article, stage, reason):
+    return (stage == "images" and article.split("/")[1:2] == ["cinema"]
+            and reason in {"image_duplicate", "image_semantically_near_duplicate"})
+
 def recovery_status(core, article):
     plan, stage = core.article_work(article)
     if stage is None:
@@ -32,7 +37,7 @@ def recovery_status(core, article):
     if result.get("status") not in ("failed", "blocked"):
         return {**base, "status": "ready", "reason": None}
     reason = result.get("reason")
-    if reason not in TRANSIENT and reason not in OWNER_ONLY:
+    if reason not in TRANSIENT and reason not in OWNER_ONLY and not cinema_duplicate_recovery(article, stage, reason):
         return {**base, "status": "blocked", "reason": reason or "unknown_failure_requires_review"}
     return {**base, "status": "recheck_required", "reason": reason}
 
@@ -96,7 +101,7 @@ def release_blocked_stage(core, article, stage, reason, *, confirm=False):
     """
     if confirm is not True:
         raise CoreBlocked("explicit_release_confirmation_required")
-    if reason not in OWNER_RELEASE and reason not in OWNER_FORCE_RELEASE:
+    if reason not in OWNER_RELEASE and reason not in OWNER_FORCE_RELEASE and not cinema_duplicate_recovery(article, stage, reason):
         raise CoreBlocked("recovery_reason_not_releasable")
     state = recovery_status(core, article)
     expected = "blocked" if reason in OWNER_FORCE_RELEASE else "recheck_required"

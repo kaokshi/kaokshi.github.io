@@ -37,6 +37,20 @@ class RecoveryTest(unittest.TestCase):
         self.assertEqual(state["acceptedImageSlots"],[2])
         self.assertEqual(state["missingImageSlots"],[0,1,3,4,5,6])
 
+    def test_cinema_duplicate_recovery_preserves_the_previously_accepted_slot(self):
+        article = "cinema-fixture/cinema/1"
+        self.c.submit({"id":"cinema-fixture", "plan":{"items":[{"channel":"cinema", "count":1}],
+                                                       "day":None, "instructions":""}})
+        for stage in ("plan", "draft", "edit", "visual_plan"):
+            self.c.stage_result(article, stage, {"status": "passed"})
+        with self.c.db:
+            self.c.db.execute("INSERT INTO images VALUES (?,?,?)", (article, 2, "{}"))
+        for reason in ("image_duplicate", "image_semantically_near_duplicate"):
+            self.c.stage_result(article, "images", {"status": "blocked", "reason": reason})
+            self.assertFalse(retry_window(self.c, article, "images", reason, COOLDOWN_MS))
+            release_blocked_stage(self.c, article, "images", reason, confirm=True)
+            self.assertEqual(recovery_status(self.c, article)["acceptedImageSlots"], [2])
+
     def test_retry_budget_and_cooldown_survive_restart(self):
         self.c.stage_result(self.article,"plan",{"status":"blocked","reason":"control_unavailable"})
         row=self.c.check_stage(self.article,"plan")["plan"]
