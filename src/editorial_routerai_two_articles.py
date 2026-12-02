@@ -812,6 +812,29 @@ def cinema_gallery_response(text):
         return object_response(block.group(1))
 
 
+def independent_scene_response(text, *, salvage=False):
+    if not salvage:
+        return object_response(text)
+    try:
+        return cinema_gallery_response(text)
+    except UnsafeToTest as exc:
+        if str(exc) != "editorial_json_invalid":
+            raise
+        # The paid verdict and issues must already be valid JSON. Recover only
+        # unescaped quotes inside the final, single-line evidence string.
+        match = re.fullmatch(
+            r'\s*(\{\s*"passed"\s*:\s*(?:true|false)\s*,\s*"issues"\s*:\s*'
+            r'\[(?:[^"\[\]{}]|"(?:[^"\\]|\\.)*")*\]\s*,\s*"evidence"\s*:\s*)'
+            r'"([^{}`\r\n]*)"\s*\}\s*', text)
+        if not match:
+            raise
+        prefix, evidence = match.groups()
+        quote = r'(?<!\\)"'
+        if len(re.findall(quote, evidence)) not in (2, 4, 6):
+            raise
+        return object_response(prefix + '"' + re.sub(quote, lambda _: r'\"', evidence) + '"}')
+
+
 def validate_cinema_gallery_selection(reply, context, candidates, scenes, registry_rows, *, allow_partial=False):
     """Require a distinct, provenance-bound candidate and text anchor for every selected slot."""
     expected = {entry["slot"]: entry["text"] for entry in context}
@@ -1260,7 +1283,8 @@ def illustrate(spend, save, report, channel, article, title, visual, scenes, ind
             accepted = visual_passes(verdict, issues, has_pixels=preview is not None)
             if accepted and (pixels.get("siglip_scene_flag") or pixels.get("clip_scene_flag")):
                 try:
-                    review = object_response(spend.chat(channel, stage + "-scene-review", "brain", (
+                    review_stage = stage + "-scene-review"
+                    review_raw = spend.chat(channel, review_stage, "brain", (
                         f"Независимо сверь первый кадр с конкретным текстом:\n{section_text}\n"
                         f"Роль: {scene['kind']}. Цель: {scene['subject']}. "
                         "Назови наблюдаемый элемент и точный фрагмент текста, которому он соответствует. "
@@ -1268,7 +1292,10 @@ def illustrate(spend, save, report, channel, article, title, visual, scenes, ind
                         + (CINEMA_GALLERY_REVIEW if gallery_stills is not None else "") +
                         f"Источники: {source_context(records)}. "
                         'Только JSON {"passed":boolean,"issues":[строки],"evidence":"основание"}.'
-                    ), 700, pictures=(preview,), reserve=reserve))
+                    ), 700, pictures=(preview,), reserve=reserve)
+                    compact = (checkpoints is not None
+                               and checkpoints.read(f"requests/{review_stage}.format.json") is not None)
+                    review = independent_scene_response(review_raw, salvage=compact)
                 except UnsafeToTest as exc:
                     if not film or str(exc) != "routerai_length_retry_exhausted":
                         raise
