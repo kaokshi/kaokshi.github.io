@@ -838,6 +838,20 @@ def validate_cinema_gallery_selection(reply, context, candidates, scenes, regist
     return repairs, selected
 
 
+CREATOR_RECOVERY_ARTICLE = "agent:fd93b4ab-8f22-47f8-a583-7e61c0a680fd/cinema/1"
+CREATOR_UNUSED_GALLERY = "cinema-unused-gallery-recovery"
+
+
+def creator_unused_stills(checkpoints, film, registry):
+    excluded = cinema_attempted_still_hashes(checkpoints, range(7))
+    for stage in ("cinema-gallery-recovery", "cinema-press-gallery-recovery", "cinema-fresh-gallery-recovery"):
+        raw = checkpoints.read(f"inputs/{stage}.json")
+        if raw is not None:
+            excluded.update(json.loads(raw)["candidates"])
+    return {film["qid"]: {"stills": [row for row in registered_stills(film, registry)
+                                     if row["sha256"] not in excluded]}}
+
+
 def cinema_attempted_still_hashes(checkpoints, slots):
     """Exclude already attempted original pixels from a new recovery gallery."""
     rejected = set()
@@ -1048,7 +1062,7 @@ def illustrate(spend, save, report, channel, article, title, visual, scenes, ind
                 if substitute and substitute.brief:
                     scene["brief"] = substitute.brief
             prefix = f"image-{slot:02d}" + ("-repair" if repairs is not None else "")
-            if repair_round in (2, 3, 4, 5):
+            if repair_round in (2, 3, 4, 5, 6):
                 prefix += f"-{repair_round}"
             stage = f"{prefix}-attempt-{attempt}"
             report["stage"] = f"{channel}/{stage}"
@@ -2154,6 +2168,13 @@ def evaluate_channel(channel, spend, save, report, index, path, catalogue, prior
             combined = {film["qid"]: {"stills": registered_stills(film, film_registry)
                                      + registered_stills(film, supplement)}}
             operation = "cinema-fresh-gallery-recovery"
+            repair_round = 5
+            if (getattr(checkpoints, "article", None) == CREATOR_RECOVERY_ARTICLE
+                    and checkpoints.closed_without_response(operation)
+                    and checkpoints.closed_without_response(operation + "-after-waiver")):
+                combined = creator_unused_stills(checkpoints, film, combined)
+                operation = CREATOR_UNUSED_GALLERY
+                repair_round = 6
             report["stage"] = f"cinema/{operation}"
             try:
                 fresh_repairs, fresh_stills = cinema_gallery_recovery(
@@ -2166,7 +2187,7 @@ def evaluate_channel(channel, spend, save, report, index, path, catalogue, prior
                 rows, previews, failed = illustrate(
                     spend, save, report, channel, article, title, visual, scenes, index, path,
                     other_images, records, checkpoints=checkpoints, film=film, film_registry=combined,
-                    repairs=fresh_repairs, repair_round=5, gallery_stills=fresh_stills, still_cache=cinema_cache)
+                    repairs=fresh_repairs, repair_round=repair_round, gallery_stills=fresh_stills, still_cache=cinema_cache)
     status["accepted_images"] = len(rows)
     if failed:
         causes = [report["image_attempt_failures"][slot] for slot in failed]
