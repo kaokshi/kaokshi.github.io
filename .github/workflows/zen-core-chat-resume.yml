@@ -6,6 +6,8 @@ on:
     paths:
       - '.github/workflows/zen-core-chat-resume.yml'
       - 'src/editorial_zen_chat_resume.py'
+      - 'src/editorial_zen_recovery.py'
+      - 'src/editorial_zen_core.py'
   schedule:
     - cron: '9,24,39,54 * * * *'
 permissions:
