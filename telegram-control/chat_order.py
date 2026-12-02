@@ -31,7 +31,7 @@ QUESTIONS = {"legends": ("Подготовь предложение отдель
             "для канала «Легенды тёмных улиц» (legends), без повторов прошлых тем. "
             "Только job с items [{channel: legends, count: 2}], day: null. "
             "Не меняй расписание, лимиты и модели. Публикация запрещена."),
-    "cinema": ("Предложи отдельный приватный заказ для «Кадр за Кадром». "
+    "cinema": ("Предложи отдельный приватный заказ на {reviews} для «Кадр за Кадром». "
                "Только job с items [{{channel: cinema, count: {count}}}], day: null. "
                "В instructions сохрани требования: разные ранее не использованные фильмы от 1999 года, "
                "приоритет новинкам, 3000–6000 знаков без пробелов, живой голос кинокритика, "
@@ -87,6 +87,23 @@ def exact_plan(plan, row):
             and len(plan["instructions"]) <= 1000)
 
 
+def read_attempt(call, row):
+    """Project the exact saved chat attempt without returning its private text."""
+    agent = call("/api/core/agent", {})
+    message = next((m for m in agent.get("messages", []) if m.get("id") == row["id"]), None)
+    if message is None:
+        return {"status": "not_found"}
+    status = message.get("status")
+    cost = message.get("cost")
+    plan = message.get("job")
+    return {"status": status if status in {"complete", "failed", "pending"} else "unknown",
+            "costVerified": message.get("costVerified") is True,
+            "costRub": cost if message.get("costVerified") is True and type(cost) in (int, float) else None,
+            "jobPresent": isinstance(plan, dict), "exactPlan": exact_plan(plan, row),
+            "scheduleProposalPresent": message.get("proposal") is not None,
+            "applied": message.get("applicationState") == "saved"}
+
+
 def propose(call, row):
     jobs = call("/api/core/jobs", {})
     if jobs.get("requestedMode") != "autonomous" or jobs.get("stopped") is not False:
@@ -117,7 +134,8 @@ def propose(call, row):
     if message is None:
         question = QUESTIONS[row["channel"]]
         if row["channel"] == "cinema":
-            question = question.format(count=row["count"])
+            reviews = "два новых обзора" if row["count"] == 2 else "один новый обзор"
+            question = question.format(count=row["count"], reviews=reviews)
         message = call("/api/core/agent/chat", {"id": row["id"], "text": question,
                                                 "consent": True}).get("message")
     if (not isinstance(message, dict) or message.get("id") != row["id"] or message.get("status") != "complete"
@@ -201,9 +219,17 @@ def process(store, secret, token, call, *, clock=lambda: int(time()*1000), submi
 
 def main():
     try:
-        result = process(GitHubStore(os.environ.get("EDITORIAL_PRIVATE_TOKEN")),
-                         os.environ.get("ZEN_CORE_INTAKE_SECRET"), os.environ.get("ZEN_CHAT_DISPATCH_TOKEN"),
-                         owner_request(os.environ.get("TELEGRAM_BOT_TOKEN"), os.environ.get("TELEGRAM_OWNER_ID")))
+        store = GitHubStore(os.environ.get("EDITORIAL_PRIVATE_TOKEN"))
+        call = owner_request(os.environ.get("TELEGRAM_BOT_TOKEN"), os.environ.get("TELEGRAM_OWNER_ID"))
+        if os.environ.get("ZEN_CHAT_ORDER_INSPECT_ONLY") == "true":
+            raw, _ = store.read(REQUEST)
+            row = validate(raw, int(time() * 1000))
+            result = read_attempt(call, row)
+            if result["status"] in {"complete", "failed"} and result["costVerified"]:
+                store.immutable(f'chat-order/{row["id"]}/attempt.json', json_bytes(result))
+        else:
+            result = process(store, os.environ.get("ZEN_CORE_INTAKE_SECRET"),
+                             os.environ.get("ZEN_CHAT_DISPATCH_TOKEN"), call)
         print(json.dumps(result), flush=True)
         return 0
     except Exception as exc:
