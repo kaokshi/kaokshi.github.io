@@ -1,5 +1,10 @@
 name: ZEN CORE scoped private chat order
 on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/zen-core-chat-order.yml'
+      - 'telegram-control/chat_order.py'
   workflow_dispatch:
     inputs:
       inspect_only:
