@@ -85,6 +85,14 @@ class CinemaReleaseTests(unittest.TestCase):
         result = evidence(plan, {}, resolver=lambda *_: identity,
                           fetch=lambda *_: [gallery_record, review_record], require_review_sources=True)
         self.assertEqual(result["records"][1:], [review_record])
+        duplicate_publisher = {**review_record, "url": "https://www.rogerebert.com/reviews/fixture-2"}
+        with self.assertRaisesRegex(Blocked, "cinema_review_source_depth_missing"):
+            evidence(plan, {}, resolver=lambda *_: identity,
+                     fetch=lambda *_: [gallery_record, review_record, duplicate_publisher], require_review_sources=2)
+        studio_record = {**review_record, "url": "https://www.paramount.com/fixture"}
+        result = evidence(plan, {}, resolver=lambda *_: identity,
+                          fetch=lambda *_: [review_record, studio_record], require_review_sources=2)
+        self.assertEqual(result["records"][1:], [review_record, studio_record])
 
     def test_registered_review_sources_require_exact_identity_and_ignore_gallery(self):
         from src.editorial_cinema import review_sources

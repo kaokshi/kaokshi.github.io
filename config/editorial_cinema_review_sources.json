@@ -30,5 +30,29 @@
       "https://www.20thcenturystudios.com/movies/kingdom-of-the-planet-of-the-apes",
       "https://www.rogerebert.com/reviews/kingdom-of-the-planet-of-the-apes-film-review-2024"
     ]
+  },
+  "Q27660145": {
+    "original_title": "Snow White",
+    "year": 2025,
+    "urls": [
+      "https://movies.disney.com/snow-white-2025",
+      "https://www.theguardian.com/film/2025/mar/19/snow-white-review-live-action-musical-rachel-zegler-gal-gadot"
+    ]
+  },
+  "Q113516747": {
+    "original_title": "All of Us Strangers",
+    "year": 2023,
+    "urls": [
+      "https://www.searchlightpictures.com/all-of-us-strangers",
+      "https://www.theguardian.com/film/2024/jan/28/all-of-us-strangers-review-andrew-haigh-andrew-scott-paul-mescal"
+    ]
+  },
+  "Q110617876": {
+    "original_title": "The Creator",
+    "year": 2023,
+    "urls": [
+      "https://www.20thcenturystudios.com/movies/the-creator",
+      "https://www.theguardian.com/film/2023/oct/01/the-creator-review-gareth-edwards-john-david-washington-gemma-chan"
+    ]
   }
 }
