@@ -62,6 +62,7 @@ jobs:
       - env:
           EDITORIAL_PRIVATE_TOKEN: ${{ secrets.EDITORIAL_PRIVATE_TOKEN }}
           ROUTERAI_API_KEY: ${{ secrets.ROUTERAI_API_KEY }}
+          ROUTERAI_MCP_TOKEN: ${{ secrets.ROUTERAI_MCP_TOKEN }}
         run: |
           python - <<'PY'
           import json, os, re
@@ -86,7 +87,16 @@ jobs:
               with build_opener(NoRedirect).open(request, timeout=30) as response:
                   result = json.loads(response.read(400000), parse_float=Decimal)
           except HTTPError as exc:
-              raise SystemExit(f"Provider receipt HTTP {exc.code}") from None
+              print(f"Provider REST receipt HTTP {exc.code}")
+              from src import editorial_routerai_mcp as mcp
+              mcp.token = os.environ.get("ROUTERAI_MCP_TOKEN", "")
+              if not mcp.token.startswith("rmcp_"):
+                  raise SystemExit("Provider MCP token unavailable") from None
+              init = mcp.rpc("initialize", {"protocolVersion": mcp.version, "capabilities": {},
+                                            "clientInfo": {"name": "zen-finance-readonly", "version": "1.0"}}, 1)
+              mcp.version = init.get("protocolVersion", mcp.version)
+              mcp.rpc("notifications/initialized", {})
+              result = mcp.read_generation_receipt(receipt)
           except (URLError, ValueError):
               raise SystemExit("Provider receipt unavailable") from None
           row = result.get("data", result)
