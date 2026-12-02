@@ -249,6 +249,26 @@ class ChatResumeTest(unittest.TestCase):
                 self.assertEqual(payload["inputs"]["release_stages"],
                                  f"cinema/1:images:{reason},cinema/2:images:{reason}")
 
+    def test_cinema_429_release_requires_exact_retained_charge(self):
+        row = request(schema=RETRY_SCHEMA, command="retry_cinema_images", articles=["cinema/1"])
+        guard = lambda *a: lambda *b: 0
+        ledger = fixture_ledger(cinema_block="routerai_http_429")
+        with self.assertRaisesRegex(CoreBlocked, "recovery_reason_not_releasable"):
+            preflight(Store(row, ledger), row, "", bridge=bridge, guard_factory=guard)
+        core = Core(":memory:", checkpoint=ledger)
+        with closing(core.db):
+            article = JOB + "/cinema/1"
+            operation = article + "/cinema-fresh-gallery-recovery"
+            core.clear_blocked_stage(article, "images", "routerai_http_429")
+            core.reserve_call(operation, article, "images", "required_check", 8)
+            core.retain_bounded_uncertain(operation, 8, "a"*64)
+            core.stage_result(article, "images", {"status": "blocked", "reason": "routerai_http_429"})
+            ledger = core.db.serialize()
+        store = Store(row, ledger)
+        payload = preflight(store, row, "", bridge=bridge, guard_factory=guard)
+        self.assertEqual(payload["inputs"]["release_stages"], "cinema/1:images:routerai_http_429")
+        self.assertEqual(store.data[STATE], ledger)
+
     def test_scoped_paid_legends_replay(self):
         row = request(schema=LEGENDS_RETRY_SCHEMA, command="replay_legends_plan",
                       articles=["legends/1", "legends/2"])
