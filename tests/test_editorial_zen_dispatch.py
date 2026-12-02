@@ -55,3 +55,40 @@ class DispatchTest(unittest.TestCase):
         self.assertFalse(select_stage(self.c,self.article)["approvalRequired"])
         self.c.apply_mode(self.id,"manual",3)
         self.assertEqual(select_stage(self.c,self.article)["reason"],"owner_stage_intent_required")
+
+class CinemaAutonomousRecoveryTest(unittest.TestCase):
+    def test_duplicate_replay_once_with_saved_slots_and_financial_guards(self):
+        import json
+        from src.editorial_zen_recovery import claim_retry, COOLDOWN_MS
+
+        c = Core(":memory:")
+        self.addCleanup(c.db.close)
+        c.policy["execution_enabled"] = True
+        job, article = "cinema-fixture", "cinema-fixture/cinema/1"
+        c.submit({"id": job, "mode": "autonomous", "plan": {
+            "items": [{"channel": "cinema", "count": 1}], "day": None, "instructions": ""}})
+        for stage in ("plan", "draft", "edit", "visual_plan"):
+            c.stage_result(article, stage, {"status": "passed"})
+        reason = "image_duplicate"
+        c.stage_result(article, "images", {"status": "blocked", "reason": reason})
+        now = json.loads(c.check_stage(article, "images")["images"])["blockedAt"] + COOLDOWN_MS
+        self.assertEqual(select_stage(c, article, now=now)["status"], "blocked")
+        with c.db:
+            c.db.execute("INSERT INTO images VALUES (?,?,?)", (article, 2, "{}"))
+        self.assertEqual(select_stage(c, article, now=now-1)["status"], "blocked")
+        self.assertEqual(select_stage(c, article, now=now)["retryReason"], reason)
+        c.apply_mode(job, "manual", 1)
+        self.assertEqual(select_stage(c, article, now=now)["status"], "blocked")
+        c.apply_mode(job, "autonomous", 2)
+        c.reserve_call(article + "/fixture", article, "images", "required_check", 1)
+        self.assertEqual(select_stage(c, article, now=now)["reason"], "financial_reconciliation_required")
+        c.settle(article + "/fixture", 1)
+        claim_retry(c, article, "images", 2, reason, now)
+        clone = Core(":memory:", checkpoint=c.db.serialize())
+        self.addCleanup(clone.db.close)
+        clone.policy["execution_enabled"] = True
+        self.assertEqual(select_stage(clone, article, now=now+2*COOLDOWN_MS)["status"], "blocked")
+        self.assertEqual(clone.budget(clone.day())["meteredRub"], "1")
+        self.assertEqual([row[0] for row in clone.db.execute(
+            "SELECT slot FROM images WHERE article=?", (article,))], [2])
+        self.assertEqual(json.loads(clone.check_stage(article, "images")["images"])["status"], "blocked")

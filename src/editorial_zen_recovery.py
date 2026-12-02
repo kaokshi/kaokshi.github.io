@@ -54,12 +54,28 @@ def confirmed_retry(core, article, expected_stage, expected_revision, expected_r
     return state
 
 def retry_window(core, article, stage, reason, now):
-    # No automatic recovery for budget, balance, quality, rights, or unknown charges.
-    if reason not in AUTO_RETRY:
+    # A cinema duplicate is a recoverable candidate-selection failure, not
+    # permission to accept the image. Allow one bounded checkpoint replay in
+    # autonomous mode only; never reset paid operation IDs or QA.
+    limit = MAX_RETRIES
+    if cinema_duplicate_recovery(article, stage, reason):
+        plan, pending = core.article_work(article)
+        state = recovery_status(core, article)
+        budget = core.budget(core.day())
+        if (plan["mode"] != "autonomous" or pending != stage
+                or state.get("status") != "recheck_required" or state.get("reason") != reason
+                or not state.get("acceptedImageSlots") or not state.get("missingImageSlots")
+                or Decimal(budget["rollingRemainingRub"]) <= 0
+                or Decimal(budget["mainRemainingRub"]) + Decimal(budget["reserveRemainingRub"]) <= 0):
+            return False
+        limit = 1
+    elif reason not in AUTO_RETRY:
+        # Budget, balance, other quality failures, rights and uncertain charges
+        # remain outside automatic recovery.
         return False
     row = core.db.execute("SELECT count,last_at FROM recovery_attempts WHERE article=? AND stage=?", (article, stage)).fetchone()
     if row is not None:
-        return row["count"] < MAX_RETRIES and now - row["last_at"] >= COOLDOWN_MS
+        return row["count"] < limit and now - row["last_at"] >= COOLDOWN_MS
     previous = core.db.execute("SELECT result FROM stages WHERE article=? AND stage=?", (article, stage)).fetchone()
     blocked_at = json.loads(previous[0]).get("blockedAt") if previous else None
     return blocked_at is None or now - blocked_at >= COOLDOWN_MS
