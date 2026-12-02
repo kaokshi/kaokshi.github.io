@@ -12,6 +12,35 @@ from src.editorial_zen_core import CoreBlocked
 from src.editorial_zen_executor import MODELS, classify, MeteredRouter, Pause, Session, private_photo_provenance, seed_rights_verified, verify_seed_route
 
 
+class CinemaResumeCandidateTest(unittest.TestCase):
+    def test_missing_early_slot_excludes_later_accepted_still_before_ranking(self):
+        # Synthetic fixture: only slot 0 is missing, slot 1 is already accepted.
+        # Stop at the ranking boundary, before any provider call or image decoding.
+        from unittest.mock import Mock
+        from src.editorial_routerai_two_articles import illustrate
+
+        checkpoints = Mock()
+        checkpoints.image.side_effect = lambda slot, path: (
+            ({"original_sha256": "accepted"}, b"fixture") if slot == 1 else None
+        )
+        checkpoints.read_attempt_asset.return_value = None
+        spend = Mock(image_price=0)
+        scenes = [{"kind": "photo", "subject": "fixture", "brief": "fixture"}] * 2
+        pool = [{"sha256": "accepted"}, {"sha256": "fresh"}]
+        with tempfile.TemporaryDirectory() as directory:
+            with patch("src.editorial_routerai_two_articles.still_candidates", return_value=pool), \
+                 patch("src.editorial_routerai_two_articles.unique_stills", side_effect=lambda rows: rows), \
+                 patch("src.editorial_routerai_two_articles.ranked_film_stills",
+                       side_effect=RuntimeError("ranking boundary")) as rank:
+                with self.assertRaisesRegex(RuntimeError, "ranking boundary"):
+                    illustrate(spend, Mock(), {}, "cinema", {}, "fixture", "fixture", scenes,
+                               Mock(), Path(directory), 0, [], checkpoints=checkpoints,
+                               film={"qid": "fixture"}, film_registry={})
+        self.assertEqual(rank.call_args.args[2], [{"sha256": "fresh"}])
+        spend.chat.assert_not_called()
+        spend.generate.assert_not_called()
+
+
 class Store:
     def __init__(self):
         self.data = {}
