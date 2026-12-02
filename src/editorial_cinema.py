@@ -313,6 +313,9 @@ def searchlight_still_asset(source_page, asset_url):
         raise Blocked("film_press_asset_outside_gallery")
 
 
+CINEMA_GALLERY_ROUNDS = (3, 4, 5, 6, 7)
+CREATOR_RECOVERY_ARTICLE = "agent:fd93b4ab-8f22-47f8-a583-7e61c0a680fd/cinema/1"
+CREATOR_STUDIO_GALLERY = "cinema-creator-studio-gallery"
 CREATOR_STUDIO_PAGE = "https://www.20thcenturystudios.com/movies/the-creator"
 
 

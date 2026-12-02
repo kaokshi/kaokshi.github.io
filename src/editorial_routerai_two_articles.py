@@ -19,7 +19,8 @@ from urllib.request import Request, urlopen
 from .editorial_routerai_diagrams import (ASTEROID_SOURCE, CAVE_SOURCE, COMET_SOURCE, render_diagram,
                                           scene_diagram_replacement, template_contract)
 from .editorial_images import ImageIndex, commons_photos, decode_candidate, duplicate_reason, warm_visual_matcher
-from .editorial_cinema import (MIN_RELEASE_YEAR, PREFERRED_RELEASE_YEARS, eligible_year,
+from .editorial_cinema import (CINEMA_GALLERY_ROUNDS, CREATOR_RECOVERY_ARTICLE, CREATOR_STUDIO_GALLERY,
+                               MIN_RELEASE_YEAR, PREFERRED_RELEASE_YEARS, eligible_year,
                                creator_studio_registry, evidence as film_evidence, fetch_still, has_usable_stills, registered_stills, still_candidates)
 from .editorial_layout import arrange
 from .editorial_memory import digest
@@ -842,7 +843,6 @@ def validate_cinema_gallery_selection(reply, context, candidates, scenes, regist
     return repairs, selected
 
 
-CREATOR_RECOVERY_ARTICLE = "agent:fd93b4ab-8f22-47f8-a583-7e61c0a680fd/cinema/1"
 CREATOR_UNUSED_GALLERY = "cinema-unused-gallery-recovery"
 
 
@@ -1001,7 +1001,7 @@ def illustrate(spend, save, report, channel, article, title, visual, scenes, ind
     photo_cache = {} if photo_cache is None else photo_cache
     private_review = getattr(checkpoints, "private_photo_review", False) is True
     accepted_images = {}
-    if gallery_stills is not None and (not film or repair_round not in (3, 4, 5) or repairs is None
+    if gallery_stills is not None and (not film or repair_round not in CINEMA_GALLERY_ROUNDS or repairs is None
                                        or set(gallery_stills) != set(repairs)):
         raise UnsafeToTest("cinema_gallery_recovery_invalid")
     # Cinema resumes can have accepted slots after a missing slot. Load them
@@ -1073,7 +1073,7 @@ def illustrate(spend, save, report, channel, article, title, visual, scenes, ind
                 if substitute and substitute.brief:
                     scene["brief"] = substitute.brief
             prefix = f"image-{slot:02d}" + ("-repair" if repairs is not None else "")
-            if repair_round in (2, 3, 4, 5, 6, 7):
+            if repair_round == 2 or repair_round in CINEMA_GALLERY_ROUNDS:
                 prefix += f"-{repair_round}"
             stage = f"{prefix}-attempt-{attempt}"
             report["stage"] = f"{channel}/{stage}"
@@ -2094,11 +2094,22 @@ def evaluate_channel(channel, spend, save, report, index, path, catalogue, prior
     # Reuse verified film assets and scores within this execution only. Never
     # persist a ranking or change a saved paid-request fingerprint.
     cinema_cache = {} if film else None
-    rows, previews, failed = illustrate(spend, save, report, channel, article, title, visual, scenes,
-                                        index, path, other_images, records, skip_cover=skip_cover,
-                                        prior_section_attempt=bool(resume and resume.get("lost_image")),
-                                        checkpoints=checkpoints, film=film, film_registry=film_registry,
-                                        photo_cache=photo_cache, still_cache=cinema_cache)
+    studio_replay = (checkpoints and film and getattr(checkpoints, "article", None) == CREATOR_RECOVERY_ARTICLE
+                     and checkpoints.read(f"requests/{CREATOR_STUDIO_GALLERY}.json") is not None)
+    if studio_replay:
+        # Resume at the paid gallery instead of rechecking earlier, rejected stills.
+        frozen = checkpoints.read(f"inputs/{CREATOR_STUDIO_GALLERY}.json")
+        if frozen is None:
+            raise UnsafeToTest("cinema_gallery_recovery_invalid")
+        studio_failures = dict.fromkeys(entry["slot"] for entry in json.loads(frozen)["context"])
+        rows, failed = [], []
+    else:
+        studio_failures = None
+        rows, previews, failed = illustrate(spend, save, report, channel, article, title, visual, scenes,
+                                            index, path, other_images, records, skip_cover=skip_cover,
+                                            prior_section_attempt=bool(resume and resume.get("lost_image")),
+                                            checkpoints=checkpoints, film=film, film_registry=film_registry,
+                                            photo_cache=photo_cache, still_cache=cinema_cache)
     if failed and checkpoints and channel == "science" and active_policy() != "v1" and not skip_cover:
         failures = {slot: report["image_attempt_failures"][slot] for slot in failed}
         report["stage"] = "science/science-image-repair"
@@ -2201,17 +2212,17 @@ def evaluate_channel(channel, spend, save, report, index, path, catalogue, prior
                     repairs=fresh_repairs, repair_round=repair_round, gallery_stills=fresh_stills, still_cache=cinema_cache)
             if (failed and repair_round == 6
                     and checkpoints.read(f"requests/{CREATOR_UNUSED_GALLERY}.json") is not None):
-                studio = creator_studio_registry(film)
-                failures = {slot: report["image_attempt_failures"][slot] for slot in failed}
-                operation = "cinema-creator-studio-gallery"
-                report["stage"] = f"cinema/{operation}"
-                studio_repairs, studio_stills = cinema_gallery_recovery(
-                    spend, checkpoints, article, title, film, studio, scenes, failures, rows, reserve,
-                    operation=operation, still_cache=cinema_cache)
-                rows, previews, failed = illustrate(
-                    spend, save, report, channel, article, title, visual, scenes, index, path,
-                    other_images, records, checkpoints=checkpoints, film=film, film_registry=studio,
-                    repairs=studio_repairs, repair_round=7, gallery_stills=studio_stills, still_cache=cinema_cache)
+                studio_failures = {slot: report["image_attempt_failures"][slot] for slot in failed}
+    if studio_failures is not None:
+        studio = creator_studio_registry(film)
+        report["stage"] = f"cinema/{CREATOR_STUDIO_GALLERY}"
+        studio_repairs, studio_stills = cinema_gallery_recovery(
+            spend, checkpoints, article, title, film, studio, scenes, studio_failures, rows,
+            reserve, operation=CREATOR_STUDIO_GALLERY, still_cache=cinema_cache)
+        rows, previews, failed = illustrate(
+            spend, save, report, channel, article, title, visual, scenes, index, path,
+            other_images, records, checkpoints=checkpoints, film=film, film_registry=studio,
+            repairs=studio_repairs, repair_round=7, gallery_stills=studio_stills, still_cache=cinema_cache)
     status["accepted_images"] = len(rows)
     if failed:
         causes = [report["image_attempt_failures"][slot] for slot in failed]

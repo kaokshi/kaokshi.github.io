@@ -13,7 +13,7 @@ from urllib.parse import urlsplit
 from .editorial_claudy import (CLAUDY_PATH, EDITORIAL_LANE, RATES as CLAUDY_RATES, ClaudyUnconfirmed,
                                configured_claudy, counter_eligible, counter_settlement, editorial_request,
                                inspect_response, request_bound)
-from .editorial_cinema import (archive_film_identity, archive_source_record, eligible_year, has_usable_stills,
+from .editorial_cinema import (CINEMA_GALLERY_ROUNDS, CREATOR_STUDIO_GALLERY, archive_film_identity, archive_source_record, eligible_year, has_usable_stills,
                                press_scene_candidate, registered_stills, verify_original_year)
 from .editorial_images import ImageIndex
 from .editorial_memory import digest
@@ -70,12 +70,13 @@ def classify(step, role):
         return "visual_plan", "required_check", None
     if (step, role) in {("science-title-recovery", "edit"), ("science-title-recovery-qa", "brain")}:
         return "qa", "required_check", None
+    gallery_rounds = "".join(map(str, CINEMA_GALLERY_ROUNDS))
     if role == "brain" and (step in {"science-image-repair", "science-cover-repair",
                                     "cinema-image-repair", "cinema-image-repair-final", "cinema-gallery-recovery",
                                     "cinema-press-gallery-recovery", "cinema-fresh-gallery-recovery",
                                     "cinema-fresh-gallery-recovery-after-waiver", "cinema-unused-gallery-recovery",
-                                    "cinema-creator-studio-gallery"} or
-                             re.fullmatch(r"image-\d{2}-repair(?:-attempt-1|-2-attempt-[1-3]|-[34567]-attempt-1)-(qas|scene-review)", step)):
+                                    CREATOR_STUDIO_GALLERY} or
+                             re.fullmatch(rf"image-\d{{2}}-repair(?:-attempt-1|-2-attempt-[1-3]|-[{gallery_rounds}]-attempt-1)-(qas|scene-review)", step)):
         return "images", "required_check", None
     image = re.fullmatch(r"image-(\d{2})-attempt-([1-5])(?:-(qas|scene-review|correction|retry-check|revised-brief|revised-brief-check))?", step)
     if image and role == "image" and not image[3]:

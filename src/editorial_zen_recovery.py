@@ -3,6 +3,7 @@ import json
 from datetime import datetime, timezone
 from decimal import Decimal
 from zoneinfo import ZoneInfo
+from .editorial_cinema import CREATOR_RECOVERY_ARTICLE, CREATOR_STUDIO_GALLERY
 from .editorial_zen_core import CoreBlocked
 
 AUTO_RETRY = {"cloud_ledger_busy", "cloud_storage_unavailable", "control_unavailable", "cloud_storage_busy",
@@ -27,6 +28,7 @@ def cinema_scoped_release_reason(article, stage, reason):
     return (stage == "images" and article.split("/")[1:2] == ["cinema"]
             and (reason in {"image_semantic_review_rejected", "editorial_json_invalid",
                             "routerai_length_retry_exhausted", "routerai_http_429"}
+                 or (article == CREATOR_RECOVERY_ARTICLE and reason == "cinema_gallery_recovery_invalid")
                  or cinema_duplicate_recovery(article, stage, reason)))
 
 
@@ -135,6 +137,10 @@ def release_blocked_stage(core, article, stage, reason, *, confirm=False):
                 "SELECT 1 FROM spend s JOIN bounded_uncertain_charges b ON b.request=s.id "
                 "WHERE s.id=? AND s.article=? AND s.actual IS NULL", (operation, article)).fetchone():
             raise CoreBlocked("recovery_reason_not_releasable")
+    if reason == "cinema_gallery_recovery_invalid" and not core.db.execute(
+            "SELECT 1 FROM spend WHERE id=? AND actual IS NOT NULL",
+            (article + "/" + CREATOR_STUDIO_GALLERY,)).fetchone():
+        raise CoreBlocked("recovery_reason_not_releasable")
     state = recovery_status(core, article)
     expected = "blocked" if reason in OWNER_FORCE_RELEASE else "recheck_required"
     if (state.get("status") != expected or state.get("stage") != stage
