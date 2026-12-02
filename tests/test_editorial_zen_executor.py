@@ -319,6 +319,57 @@ class ExecutorTest(unittest.TestCase):
         self.assertEqual(session.cinema_correction_options(already_used, []), [alternative])
         self.assertEqual(classify("film-plan-correction", "brain"), ("plan", "required_correction", None))
 
+
+    def test_cinema_source_replacement_pins_evidence_and_replays_same_request(self):
+        from unittest.mock import Mock
+        from src.editorial_http import Blocked
+        from src.editorial_routerai_two_articles import cinema_evidence_with_replacement
+
+        job = "source-fixture"
+        self.cloud.access(lambda c: c.submit({"id": job, "mode": "autonomous", "plan": {
+            "items": [{"channel": "cinema", "count": 1}], "day": None, "instructions": ""}}), change=True)
+        article = job + "/cinema/1"
+        options = [
+            {"qid": "Q1", "title": "Synthetic original", "original_title": "Synthetic original", "year": 2025},
+            {"qid": "Q2", "title": "Synthetic alternative", "original_title": "Synthetic alternative", "year": 2024,
+             "reviewSources": ["https://example.invalid/fixture"]}]
+        def plan(option):
+            return {**option, "film_title": option["title"], "title": option["title"],
+                    "assignment": "Synthetic assignment", "format": "review", "spoilers": False}
+        original, replacement = map(plan, options)
+        evidence = {"film": {**options[1], "years": [2024]}, "format": "review", "spoilers": False,
+                    "records": []}
+        verify = Mock(side_effect=[Blocked("cinema_review_source_depth_missing"), evidence])
+        spend = Mock()
+        spend.chat.return_value = json.dumps(replacement)
+        def run():
+            return cinema_evidence_with_replacement(spend, Session(self.cloud, article), original,
+                                                    options, {}, verify, [], 0, enabled=True)
+        self.assertEqual(run(), (replacement, evidence))
+        self.assertEqual(run(), (replacement, evidence))
+        self.assertEqual(verify.call_count, 2)
+        self.assertEqual(spend.chat.call_args_list[0], spend.chat.call_args_list[1])
+        self.assertEqual(classify("film-source-plan-correction", "brain"), ("plan", "required_correction", None))
+        self.assertEqual(self.cloud.access(lambda c: c.db.execute(
+            "SELECT title FROM titles WHERE article=?", (article,)).fetchone()[0]),
+            "Synthetic alternative (2024)")
+
+    def test_cinema_source_replacement_does_not_run_on_paid_draft_or_manual_mode(self):
+        from unittest.mock import Mock
+        from src.editorial_http import Blocked
+        from src.editorial_routerai_two_articles import cinema_evidence_with_replacement
+
+        for mode, paid in (("autonomous", True), ("manual", False)):
+            checkpoints = Mock(mode=mode, next_stage="plan")
+            checkpoints.read.side_effect = lambda name: b"fixture" if paid and name == "requests/draft.json" else None
+            checkpoints.cinema_evidence.side_effect = Blocked("cinema_review_source_depth_missing")
+            spend = Mock()
+            with self.assertRaisesRegex(Blocked, "cinema_review_source_depth_missing"):
+                cinema_evidence_with_replacement(spend, checkpoints, {"qid": "Q1"},
+                                                  [], {}, Mock(), [], 0, enabled=True)
+            spend.chat.assert_not_called()
+            checkpoints.save.assert_not_called()
+
     def test_image_attempt_replays_verified_source_bytes(self):
         from src.editorial_memory import digest
 
