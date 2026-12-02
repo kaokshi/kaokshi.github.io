@@ -13,7 +13,9 @@ import json
 import re
 from urllib.parse import urlencode, urlsplit
 
-from .editorial_cinema import DISNEY_IMAGE_CDN, DISNEY_PRESS, eligible_year
+from .editorial_cinema import (DISNEY_IMAGE_CDN, DISNEY_PRESS, SEARCHLIGHT_IMAGE_CDN, SEARCHLIGHT_PRESS,
+                               eligible_year, review_source_urls, searchlight_still_asset)
+from .editorial_no_repeat import normalize
 from .editorial_http import Blocked, request
 from .editorial_memory import digest
 
@@ -26,6 +28,39 @@ SLIDE = re.compile(r'<li[^>]*data-id="([^"]+)"[^>]*aria-label="Slide: ([^"]*)"[^
                    r'<img[^>]*src="(https://lumiere-a\.akamaihd\.net/v1/images/[^"]+)"[^>]*alt="([^"]*)"', re.S)
 MAX_GALLERIES = 400
 MAX_STILL_BYTES = 8_000_000
+
+
+def searchlight_stills(film, fetch=request, decode=None):
+    """Captioned in-film photos from the registered title's official press kit."""
+    url = next((url for url in review_source_urls(film) if urlsplit(url).hostname == SEARCHLIGHT_PRESS), None)
+    if url is None:
+        return []
+    if decode is None:
+        from .editorial_images import decode_candidate as decode
+    body = fetch(url, (SEARCHLIGHT_PRESS,), timeout=15, limit=2_500_000).decode("utf-8", "replace")
+    slides = re.findall(r'<img[^>]*\bsrc="([^"]+)"[^>]*>\s*<div class="swiper-lazy-preloader[^>]*>'
+                        r'.*?</div>\s*</div>\s*<div class="caption swiper-no-swiping">(.*?)</div>', body, re.S)
+    result, seen = [], set()
+    film_ref = " in " + normalize(film["original_title"]) + " "
+    for asset, label in slides[:70]:
+        asset = unescape(asset)
+        label = " ".join(unescape(re.sub(r"<[^>]+>", "", label)).split())
+        if (asset in seen or film_ref not in " " + normalize(label) + " "
+                or not re.search(rf"©\s*{film['year']}\b", label)
+                or re.search(r"on (?:the )?set|behind.the.scenes|poster|key art", label, re.I)):
+            continue
+        seen.add(asset)
+        try:
+            searchlight_still_asset(url, asset)
+            raw = fetch(asset, (SEARCHLIGHT_IMAGE_CDN,), timeout=12, limit=MAX_STILL_BYTES)
+            decode(raw)
+        except (Blocked, TypeError, ValueError, OSError):
+            continue
+        result.append({"source_page": url, "asset_url": asset, "year": film["year"],
+                       "original_title": film["original_title"], "source_type": "official_press",
+                       "scene": label.split(". Photo by", 1)[0][:300], "sha256": digest(raw),
+                       "attribution": "Searchlight Pictures", "license_url": url})
+    return result
 
 
 def gallery_urls(fetch=request):
