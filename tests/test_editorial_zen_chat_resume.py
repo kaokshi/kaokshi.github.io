@@ -212,6 +212,16 @@ class ChatResumeTest(unittest.TestCase):
             CloudCore(store).access(lambda c: self.fail("stale revision must not execute"),
                                     change=True, expected_revision="b" * 40)
 
+    def test_cinema_duplicate_recovery_preflight(self):
+        row = request(schema=RETRY_SCHEMA, command="retry_cinema_images", articles=["cinema/1", "cinema/2"])
+        for reason in ("image_duplicate", "image_semantically_near_duplicate"):
+            with self.subTest(reason=reason):
+                ledger = fixture_ledger(cinema_block=reason)
+                store = Store(row, ledger)
+                payload = preflight(store, row, "", bridge=bridge, guard_factory=lambda *a: lambda *b: 0)
+                self.assertEqual(payload["inputs"]["release_stages"],
+                                 f"cinema/1:images:{reason},cinema/2:images:{reason}")
+
     def test_scoped_paid_legends_replay(self):
         row = request(schema=LEGENDS_RETRY_SCHEMA, command="replay_legends_plan",
                       articles=["legends/1", "legends/2"])
