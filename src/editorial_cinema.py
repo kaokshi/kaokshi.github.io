@@ -17,6 +17,7 @@ FORMATS = {"retelling", "review", "critique", "plot_analysis"}
 DETAILED = {"retelling", "plot_analysis"}
 WIKI = ("wikimedia.org",)
 STUDIO_DOMAINS = ("paramount.com", "universalpictures.com", "warnerbros.com", "sonypictures.com",
+                  "20thcenturystudios.com", "searchlightpictures.com",
                   "disney.com", "a24films.com", "focusfeatures.com", "lionsgate.com", "bfi.org.uk",
                   "rogerebert.com", "rottentomatoes.com", "bbc.com", "independent.co.uk", "theguardian.com")
 DISNEY_PRESS = "press.disney.co.uk"
@@ -27,6 +28,7 @@ WIFI = "https://wikimedia.org/api/rest_v1/metrics/pageviews/top/ru.wikipedia/all
 
 
 _POLICY = json.loads((Path(__file__).resolve().parents[1] / "config/editorial_cinema_policy.json").read_text())
+_REVIEW_SOURCES = Path(__file__).resolve().parents[1] / "config/editorial_cinema_review_sources.json"
 MIN_RELEASE_YEAR = _POLICY["minimum_original_release_year"]
 PREFERRED_RELEASE_YEARS = _POLICY["preferred_release_year_count"]
 
@@ -151,7 +153,28 @@ def archive_source_record(url):
             "body_sha256": digest(raw), "kind": "archive_media_metadata"}
 
 
-def evidence(plan, rights_registry, resolver=movie_sources, fetch=sources):
+def review_source_urls(film, registry=None):
+    if registry is None:
+        registry = json.loads(_REVIEW_SOURCES.read_bytes())
+    entry = registry.get(film["qid"], {})
+    if entry.get("year") != film["year"] or entry.get("original_title") != film["original_title"]:
+        return []
+    return list(dict.fromkeys(entry["urls"]))
+
+
+def review_sources(film, fetch=sources, *, registry=None):
+    """Fetch editorial sources for the exact film, independent of the still gallery."""
+    urls = review_source_urls(film, registry)
+    if not urls:
+        return []
+    records = fetch(urls, (*STUDIO_DOMAINS, DISNEY_PRESS))
+    title = normalize(film["original_title"])
+    return [row for row in records if row["url"] in urls and row["status"] == "accessible"
+            and not urlsplit(row["url"]).path.startswith("/gallery/")
+            and title in normalize(row["text"])]
+
+
+def evidence(plan, rights_registry, resolver=movie_sources, fetch=sources, *, require_review_sources=False):
     film_title, year = plan.get("film_title"), plan.get("year")
     if (not isinstance(film_title, str) or not 2 <= len(film_title.strip()) <= 100
             or type(year) != int
@@ -195,11 +218,21 @@ def evidence(plan, rights_registry, resolver=movie_sources, fetch=sources):
                         and plan["spoilers"])
     output_format = plan["format"] if plan["format"] not in DETAILED or permitted_detail else "review"
     spoiler_mode = plan["spoilers"] and permitted_detail
-    if not sources_ok:
-        raise Blocked("film_independent_source_unavailable")
     result = [{"status": "accessible", **initial["documents"][0]}]
-    result.extend(deep if spoiler_mode else sources_ok[:4])
-    return {"film": {**identity, "year": year}, "format": output_format, "spoilers": spoiler_mode,
+    film = {**identity, "year": year}
+    if require_review_sources and not spoiler_mode:
+        editorial = review_sources(film, fetch)
+        seen = {row["url"] for row in editorial}
+        editorial.extend(row for row in sources_ok if row["url"] not in seen
+                         and not urlsplit(row["url"]).path.startswith("/gallery/"))
+        if not editorial:
+            raise Blocked("cinema_review_source_depth_missing")
+        result.extend(editorial[:4])
+    else:
+        if not sources_ok:
+            raise Blocked("film_independent_source_unavailable")
+        result.extend(deep if spoiler_mode else sources_ok[:4])
+    return {"film": film, "format": output_format, "spoilers": spoiler_mode,
             "detailed_plot_evidence": permitted_detail, "records": result}
 
 

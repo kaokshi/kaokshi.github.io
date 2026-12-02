@@ -69,6 +69,34 @@ class CinemaReleaseTests(unittest.TestCase):
         self.assertEqual(release_dates(entity), ["1998-06-05"])
         self.assertEqual(release_years(entity), [1998, 1998, 1998])
 
+    def test_strict_review_requires_editorial_text_beyond_the_photo_gallery(self):
+        gallery = "https://press.disney.co.uk/gallery/synthetic-fixture"
+        review = "https://www.rogerebert.com/reviews/synthetic-fixture"
+        plan = {"film_title": "Synthetic fixture", "year": 2024, "format": "review",
+                "spoilers": False, "sources": [gallery, review]}
+        identity = {"film": {"qid": "Q1", "title": "Synthetic fixture", "original_title": "Synthetic fixture",
+                             "years": [2024], "directors": ["Director"], "cast": ["Cast"]},
+                    "documents": [{"text": "Synthetic catalogue fixture"}]}
+        gallery_record = {"status": "accessible", "url": gallery, "text": "Synthetic fixture gallery"}
+        review_record = {"status": "accessible", "url": review, "text": "Synthetic fixture review"}
+        with self.assertRaisesRegex(Blocked, "cinema_review_source_depth_missing"):
+            evidence(plan, {}, resolver=lambda *_: identity, fetch=lambda *_: [gallery_record],
+                     require_review_sources=True)
+        result = evidence(plan, {}, resolver=lambda *_: identity,
+                          fetch=lambda *_: [gallery_record, review_record], require_review_sources=True)
+        self.assertEqual(result["records"][1:], [review_record])
+
+    def test_registered_review_sources_require_exact_identity_and_ignore_gallery(self):
+        from src.editorial_cinema import review_sources
+
+        review = "https://www.rogerebert.com/reviews/synthetic-fixture"
+        gallery = "https://press.disney.co.uk/gallery/synthetic-fixture"
+        film = {"qid": "Q1", "original_title": "Synthetic fixture", "year": 2024}
+        registry = {"Q1": {"original_title": "Synthetic fixture", "year": 2024, "urls": [gallery, review]}}
+        rows = [{"status": "accessible", "url": url, "text": "Synthetic fixture"} for url in (gallery, review)]
+        self.assertEqual(review_sources(film, lambda *_: rows, registry=registry), rows[1:])
+        self.assertEqual(review_sources({**film, "year": 2025}, lambda *_: rows, registry=registry), [])
+
     def test_private_still_has_provenance_without_a_rights_requirement(self):
         from src.editorial_cinema import fetch_still, registered_stills
         from src.editorial_memory import digest
