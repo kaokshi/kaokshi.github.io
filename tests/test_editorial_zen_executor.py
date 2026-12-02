@@ -442,6 +442,24 @@ class ExecutorTest(unittest.TestCase):
             fetch_still(row, film, download)
         download.assert_called_once()
 
+    def test_all_classified_gallery_rounds_can_resume_with_accepted_images(self):
+        from unittest.mock import Mock
+        from src.editorial_cinema import CINEMA_GALLERY_ROUNDS
+        from src.editorial_routerai_two_articles import illustrate
+
+        checkpoint = Mock()
+        checkpoint.image.return_value = ({"kind": "photo"}, b"fixture")
+        for round_number in CINEMA_GALLERY_ROUNDS:
+            with self.subTest(round_number=round_number), \
+                    patch("src.editorial_routerai_two_articles.decode_candidate", return_value=(None, None)), \
+                    patch("src.editorial_routerai_two_articles.thumbnail", return_value="fixture"):
+                stage = f"image-00-repair-{round_number}-attempt-1-qas"
+                self.assertEqual(classify(stage, "brain"), ("images", "required_check", None))
+                rows, _, failed = illustrate(Mock(), Mock(), {}, "cinema", {}, "Fixture", "", [{}],
+                                              Mock(), Path("."), 0, [], checkpoints=checkpoint, film={"qid": "Q1"},
+                                              repairs={0: {}}, repair_round=round_number, gallery_stills={0: {}})
+                self.assertEqual((len(rows), failed), (1, []))
+
     def test_gallery_recovery_is_a_bounded_metered_image_stage(self):
         for operation in ("cinema-gallery-recovery", "image-05-repair-3-attempt-1-qas",
                           "image-05-repair-3-attempt-1-scene-review",
