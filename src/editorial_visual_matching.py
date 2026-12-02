@@ -1,6 +1,8 @@
 """Opt-in scene ranking, with pinned CPU models and independent caption evidence."""
 from dataclasses import dataclass
 from functools import lru_cache
+import os
+from pathlib import Path
 import re
 
 from .editorial_http import Blocked
@@ -54,7 +56,37 @@ def verify_caption(scene, caption):
     return {"verdict": verdict, "missing": missing, "contradictions": contradictions, "caption": caption}
 
 
-@lru_cache(maxsize=1)
+def visual_cache_capacity(channel, meminfo, cgroup_limit, cgroup_used):
+    """Use two models only in an isolated cinema lane with known RAM headroom."""
+    if channel != "cinema":
+        return 1
+    try:
+        available = int(re.search(r"^MemAvailable:\s+(\d+)\s+kB$", meminfo, re.M)[1]) * 1024
+        if cgroup_limit.strip() != "max":
+            available = min(available, int(cgroup_limit) - int(cgroup_used))
+        # Conservative startup headroom for two CPU models, CLIP and article QA.
+        return 2 if available >= 6 * 1024 ** 3 else 1
+    except (ValueError, TypeError, IndexError, AttributeError):
+        return 1
+
+
+def configured_visual_cache_capacity():
+    if os.getenv("ZEN_CORE_CHANNEL") != "cinema":
+        return 1
+    try:
+        # Only trust the unified cgroup root of the isolated runner. Unknown
+        # layouts and non-Linux hosts retain the original one-model cache.
+        if Path("/proc/self/cgroup").read_text().strip() != "0::/":
+            return 1
+        root = Path("/sys/fs/cgroup")
+        return visual_cache_capacity("cinema", Path("/proc/meminfo").read_text(),
+                                     (root / "memory.max").read_text(),
+                                     (root / "memory.current").read_text())
+    except OSError:
+        return 1
+
+
+@lru_cache(maxsize=configured_visual_cache_capacity())
 def load_model(kind):
     try:
         from transformers import AutoProcessor, CLIPModel, Florence2ForConditionalGeneration, SiglipModel
