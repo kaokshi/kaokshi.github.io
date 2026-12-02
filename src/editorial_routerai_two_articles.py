@@ -20,7 +20,7 @@ from .editorial_routerai_diagrams import (ASTEROID_SOURCE, CAVE_SOURCE, COMET_SO
                                           scene_diagram_replacement, template_contract)
 from .editorial_images import ImageIndex, commons_photos, decode_candidate, duplicate_reason, warm_visual_matcher
 from .editorial_cinema import (MIN_RELEASE_YEAR, PREFERRED_RELEASE_YEARS, eligible_year,
-                               evidence as film_evidence, fetch_still, registered_stills, still_candidates)
+                               evidence as film_evidence, fetch_still, has_usable_stills, registered_stills, still_candidates)
 from .editorial_layout import arrange
 from .editorial_memory import digest
 from .editorial_no_repeat import normalize, topic_duplicate_reason, words
@@ -1447,6 +1447,21 @@ def improves_review(previous, previous_facts, candidate, candidate_facts):
             and (len(candidate) < len(previous) or len(candidate_facts) < len(previous_facts)))
 
 
+def cinema_options_with_headroom(options, registry, private_read):
+    """Prefer a verified two-frame reserve before spending on a new plan.
+
+    The registry has already required seven usable stills. Keep that minimum
+    if no eligible film has a verified reserve, rather than strand the queue.
+    """
+    preferred = []
+    for option in options:
+        if len({row["sha256"] for row in registered_stills(option, registry)}) < 9:
+            continue
+        if has_usable_stills(option, registry, private_read=private_read, minimum=9):
+            preferred.append(option)
+    return preferred or options
+
+
 def evaluate_channel(channel, spend, save, report, index, path, catalogue, prior, resume, *, checkpoints=None):
     name = CHANNELS[channel]
     strict_title_contract = pinned_title_contract(checkpoints)
@@ -1494,6 +1509,12 @@ def evaluate_channel(channel, spend, save, report, index, path, catalogue, prior
             manifest = "inputs/cinema-review-options.json"
             frozen = checkpoints.read(manifest)
             if frozen is None:
+                # New plans can choose another film before spending. Never
+                # change the catalogue supplied to a previously paid plan.
+                if (not resume and checkpoints.read("requests/plan.json") is None
+                        and checkpoints.read("requests/plan.generation.json") is None):
+                    film_options = cinema_options_with_headroom(
+                        film_options, film_registry, checkpoints.shared_asset)
                 for option in film_options:
                     if urls := review_source_urls(option):
                         option["reviewSources"] = urls
