@@ -50,3 +50,50 @@ jobs:
           path: ${{ runner.temp }}/editorial-storage-fixture
       - name: Verify and open the fixture on a fresh runner
         run: PYTHONPATH=. python tests/test_editorial_storage.py restore "$RUNNER_TEMP/editorial-storage-fixture"
+
+  cinema-receipt:
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/diagnosis/cinema-last-receipt'
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - env:
+          EDITORIAL_PRIVATE_TOKEN: ${{ secrets.EDITORIAL_PRIVATE_TOKEN }}
+          ROUTERAI_API_KEY: ${{ secrets.ROUTERAI_API_KEY }}
+        run: |
+          python - <<'PY'
+          import json, os, re
+          from decimal import Decimal
+          from urllib.parse import urlencode
+          from urllib.request import build_opener, Request
+          from urllib.error import HTTPError, URLError
+          from src.editorial_zen_cloud import GitHubStore
+          from src.editorial_memory import digest
+          from src.editorial_http import NoRedirect
+          article = "agent:fd93b4ab-8f22-47f8-a583-7e61c0a680fd/cinema/1"
+          stage = "cinema-fresh-gallery-recovery-after-waiver"
+          raw, _ = GitHubStore(os.environ["EDITORIAL_PRIVATE_TOKEN"]).read(
+              f"articles/{digest(article)}/requests/{stage}.generation.json")
+          assert raw is not None, "Saved generation receipt absent"
+          receipt = json.loads(raw)
+          identifier = receipt["generationId"]
+          assert receipt["operation"] == f"{article}/{stage}" and re.fullmatch(r"rai-[A-Za-z0-9_-]{1,180}", identifier)
+          request = Request("https://routerai.ru/api/v1/generation?" + urlencode({"id": identifier}),
+                            headers={"Authorization": "Bearer " + os.environ["ROUTERAI_API_KEY"]})
+          try:
+              with build_opener(NoRedirect).open(request, timeout=30) as response:
+                  result = json.loads(response.read(400000), parse_float=Decimal)
+          except HTTPError as exc:
+              raise SystemExit(f"Provider receipt HTTP {exc.code}") from None
+          except (URLError, ValueError):
+              raise SystemExit("Provider receipt unavailable") from None
+          row = result.get("data", result)
+          valid = row.get("id") == identifier and row.get("model") == receipt["model"]
+          cost = row.get("total_cost")
+          print(json.dumps({"identityVerified": valid,
+                            "costRub": str(cost) if valid and isinstance(cost, (int, Decimal)) else None,
+                            "responseBodyAvailable": bool(valid and any(row.get(k) for k in (
+                                "choices", "response", "output", "completion", "content")))}))
+          PY
