@@ -876,6 +876,10 @@ CINEMA_GALLERY_REVIEW = (
     "Не переноси на кино требования научной фотографии; не считай спецэффекты доказательством "
     "генерации ИИ. Сохраняй строгую проверку наблюдаемой смысловой связи, видимых дефектов и дублей. "
 )
+CINEMA_GALLERY_RECOVERY_REASONS = {
+    "image_semantic_review_rejected", "film_stills_exhausted", "image_local_check_failed",
+    "image_duplicate", "image_semantically_near_duplicate",
+}
 
 
 def illustrate(spend, save, report, channel, article, title, visual, scenes, index, path, reserve_next, records, *, skip_cover=False, prior_section_attempt=False, checkpoints=None, film=None, film_registry=None, photo_cache=None, repairs=None, repair_round=1, gallery_stills=None):
@@ -1847,9 +1851,7 @@ def evaluate_channel(channel, spend, save, report, index, path, catalogue, prior
                                                 film=film, film_registry=film_registry, repairs=final_repair,
                                                 repair_round=2)
     if failed and checkpoints and film and active_policy() != "v1" and all(
-            report["image_attempt_failures"][slot]["reason"] in {
-                "image_semantic_review_rejected", "film_stills_exhausted", "image_local_check_failed"
-            } for slot in failed):
+            report["image_attempt_failures"][slot]["reason"] in CINEMA_GALLERY_RECOVERY_REASONS for slot in failed):
         failures = {slot: report["image_attempt_failures"][slot] for slot in failed}
         report["stage"] = "cinema/cinema-gallery-recovery"
         gallery_error = None
