@@ -16,7 +16,7 @@ from intake_client import accept, build_receipt, pull, push_receipt
 from src.editorial_zen_chat_mailbox import read_data, model_readiness
 from src.editorial_zen_chat_resume import dispatch
 from src.editorial_zen_cloud import CloudCore, GitHubStore, STATE
-from src.editorial_zen_core import CoreBlocked
+from src.editorial_zen_core import CoreBlocked, SCOPED_PILOT_MAIN_CEILING
 from src.editorial_zen_control import control_guard
 from src.editorial_zen_transport import bridge_opener
 from src.editorial_memory import digest, json_bytes
@@ -182,8 +182,8 @@ def process(store, secret, token, call, *, clock=lambda: int(time()*1000), submi
     from decimal import Decimal
     main = Decimal(budget["mainDailyRub"])
     rolling = Decimal(budget["rollingCapRub"])
-    if (Decimal(budget["mainRemainingRub"]) <= max(Decimal(0), main - 300)
-            or Decimal(budget["rollingRemainingRub"]) <= max(Decimal(0), rolling - 9000)):
+    if (Decimal(budget["mainRemainingRub"]) <= max(Decimal(0), main - SCOPED_PILOT_MAIN_CEILING)
+            or Decimal(budget["rollingRemainingRub"]) <= max(Decimal(0), rolling - SCOPED_PILOT_MAIN_CEILING * 30)):
         raise CoreBlocked("chat_order_budget_blocked")
     if credits(os.environ.get("ROUTERAI_API_KEY")) <= 0:
         raise CoreBlocked("chat_order_routerai_balance_unavailable")
