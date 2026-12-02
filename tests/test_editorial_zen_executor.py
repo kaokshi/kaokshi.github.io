@@ -403,16 +403,32 @@ class ExecutorTest(unittest.TestCase):
         self.assertEqual(creator_unused_stills(checkpoint, film, {"Q1": {"stills": stills}}),
                          {"Q1": {"stills": [stills[2]]}})
 
+    def test_creator_studio_registry_rejects_unpinned_cdn_image(self):
+        from unittest.mock import Mock
+        from src.editorial_cinema import creator_studio_registry, fetch_still
+        from src.editorial_http import Blocked
+
+        film = {"qid": "Q1", "original_title": "The Creator", "year": 2023}
+        row = creator_studio_registry(film)["Q1"]["stills"][0]
+        download = Mock(return_value=b"not the pinned image")
+        with self.assertRaisesRegex(Blocked, "film_press_asset_outside_gallery"):
+            fetch_still({**row, "asset_url": row["asset_url"] + "&unverified=1"}, film, download)
+        download.assert_not_called()
+        with self.assertRaisesRegex(Blocked, "film_still_sha_mismatch"):
+            fetch_still(row, film, download)
+        download.assert_called_once()
+
     def test_gallery_recovery_is_a_bounded_metered_image_stage(self):
         for operation in ("cinema-gallery-recovery", "image-05-repair-3-attempt-1-qas",
                           "image-05-repair-3-attempt-1-scene-review",
                           "image-05-repair-3-attempt-1-qas-length-retry",
                           "cinema-press-gallery-recovery", "image-05-repair-4-attempt-1-qas",
                           "cinema-fresh-gallery-recovery", "image-05-repair-5-attempt-1-qas",
-                          "cinema-unused-gallery-recovery", "image-05-repair-6-attempt-1-qas"):
+                          "cinema-unused-gallery-recovery", "image-05-repair-6-attempt-1-qas",
+                          "cinema-creator-studio-gallery", "image-05-repair-7-attempt-1-qas"):
             self.assertEqual(classify(operation, "brain"), ("images", "required_check", None))
         for operation in ("image-05-repair-3-attempt-2-qas", "image-05-repair-4-attempt-2-qas",
-                          "image-05-repair-5-attempt-2-qas", "image-05-repair-7-attempt-1-qas"):
+                          "image-05-repair-5-attempt-2-qas", "image-05-repair-8-attempt-1-qas"):
             with self.assertRaisesRegex(CoreBlocked, "unknown_routerai_operation"):
                 classify(operation, "brain")
         with self.assertRaisesRegex(CoreBlocked, "unknown_routerai_operation"):
