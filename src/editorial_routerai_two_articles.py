@@ -907,6 +907,14 @@ def cinema_gallery_recovery(spend, checkpoints, article, title, film, registry, 
             or not 1 <= len(frozen["candidates"]) <= 16
             or any(sha not in registry_rows for sha in frozen["candidates"])):
         raise UnsafeToTest("image_semantic_review_rejected")
+    # Only the existing owner-waived final gallery may get one new operation.
+    # Preserve the frozen input and original reservation; never resend its ID.
+    if operation == "cinema-fresh-gallery-recovery":
+        lost = getattr(checkpoints, "closed_without_response", None)
+        if lost is not None and lost(operation) is True:
+            operation += "-after-waiver"
+            if lost(operation) is True:
+                raise UnsafeToTest("image_semantic_review_rejected")
     reply = cinema_gallery_response(spend.chat("cinema", operation, "brain", (
         "Выбери только реальные кадры из приложенной проверенной галереи этого фильма. "
         "Каждый контактный лист содержит до восьми кадров в порядке слева направо, сверху вниз, "

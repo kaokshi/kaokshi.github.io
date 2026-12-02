@@ -216,7 +216,7 @@ def chat_cinema_releases(core, raw, revision, job_scope, channel, article_scope,
         expected = set()
         cinema_reasons = {}
         for item in raw.split(",") if raw else []:
-            match = re.fullmatch(r"(cinema/[1-9]):images:([a-z_]+)", item)
+            match = re.fullmatch(r"(cinema/[1-9]):images:([a-z0-9_]+)", item)
             if not match:
                 raise CoreBlocked("invalid_chat_cinema_release")
             article = f"{job_scope}/{match[1]}"

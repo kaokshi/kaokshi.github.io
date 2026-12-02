@@ -26,7 +26,7 @@ def cinema_scoped_release_reason(article, stage, reason):
     """Owner-confirmed replay of a cinema image blocker, never a QA pass."""
     return (stage == "images" and article.split("/")[1:2] == ["cinema"]
             and (reason in {"image_semantic_review_rejected", "editorial_json_invalid",
-                            "routerai_length_retry_exhausted"}
+                            "routerai_length_retry_exhausted", "routerai_http_429"}
                  or cinema_duplicate_recovery(article, stage, reason)))
 
 
@@ -127,6 +127,14 @@ def release_blocked_stage(core, article, stage, reason, *, confirm=False):
         raise CoreBlocked("explicit_release_confirmation_required")
     if reason not in OWNER_RELEASE and reason not in OWNER_FORCE_RELEASE and not cinema_scoped_release_reason(article, stage, reason):
         raise CoreBlocked("recovery_reason_not_releasable")
+    if reason == "routerai_http_429":
+        # Explicit owner release is limited to the exact gallery whose
+        # uncertain charge was already retained in the ledger.
+        operation = article + "/cinema-fresh-gallery-recovery"
+        if not core.db.execute(
+                "SELECT 1 FROM spend s JOIN bounded_uncertain_charges b ON b.request=s.id "
+                "WHERE s.id=? AND s.article=? AND s.actual IS NULL", (operation, article)).fetchone():
+            raise CoreBlocked("recovery_reason_not_releasable")
     state = recovery_status(core, article)
     expected = "blocked" if reason in OWNER_FORCE_RELEASE else "recheck_required"
     if (state.get("status") != expected or state.get("stage") != stage
