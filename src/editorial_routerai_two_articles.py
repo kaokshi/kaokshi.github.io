@@ -337,10 +337,10 @@ def thumbnail(image):
     return "data:image/jpeg;base64," + base64.b64encode(buffer.getvalue()).decode()
 
 
-def check_text(raw, channel, history, final=False, *, strict=False):
+def check_text(raw, channel, history, final=False, *, strict=False, standard_cinema=False):
     article = parse_article(raw)
     checks = structural_checks(article, history)
-    if strict and active_policy() == "v1" and checks["chars_without_spaces"] > 6000 and not any(
+    if (standard_cinema or (strict and active_policy() == "v1")) and checks["chars_without_spaces"] > 6000 and not any(
             issue.startswith("article_length:") for issue in checks["issues"]):
         checks["issues"].append("article_length_exceeds_6000")
     if not article["intro"]:
@@ -1360,6 +1360,7 @@ def may_defer_editorial_issues(strict_title_contract, fact_issues, issues, attem
 def evaluate_channel(channel, spend, save, report, index, path, catalogue, prior, resume, *, checkpoints=None):
     name = CHANNELS[channel]
     strict_title_contract = pinned_title_contract(checkpoints)
+    cinema_review_contract = channel == "cinema" and strict_title_contract
     film = None
     film_registry = {}
     other_images = 7 if channel == "legends" and checkpoints is None else 0
@@ -1448,7 +1449,9 @@ def evaluate_channel(channel, spend, save, report, index, path, catalogue, prior
         film, records = verified["film"], verified["records"]
         mode = (f"Фильм {film['original_title']} ({film['year']}). Формат {verified['format']}. "
                 f"Спойлеры разрешены: {verified['spoilers']}. Соблюдай доступную глубину доказательств. "
-                "Отделяй собственную оценку от фактов, не восстанавливай неизвестные эпизоды или реплики. "
+                "Отделяй собственную оценку от фактов, не восстанавливай неизвестные эпизоды или реплики.")
+        if cinema_review_contract:
+            mode += (" Объём тела статьи 3000–6000 знаков без пробелов. "
                 "Пиши как увлечённый кинокритик для Дзена: живое вступление, конкретные наблюдения "
                 "о подтверждённых событиях, персонажах и конфликте, аргументированные достоинства и недостатки. "
                 "Обсуждай актёрскую игру, режиссуру, музыку и визуальный стиль только при достаточных сведениях. "
@@ -1487,7 +1490,8 @@ def evaluate_channel(channel, spend, save, report, index, path, catalogue, prior
         f"Задание Qwen: {assignment}\n{facts}" + title_requirement
     ), 3600, reserve=reserve)
     save(f"{channel}/claude-draft.md", draft.encode())
-    _, draft_checks = check_text(draft, channel, history_text, strict=bool(checkpoints))
+    _, draft_checks = check_text(draft, channel, history_text, strict=bool(checkpoints),
+                                 standard_cinema=cinema_review_contract)
     save(f"{channel}/claude-qa.json", json_bytes(draft_checks))
     if checkpoints:
         checkpoints.pass_stage("draft")
@@ -1500,7 +1504,8 @@ def evaluate_channel(channel, spend, save, report, index, path, catalogue, prior
     ), 8000, reserve=reserve)
     save(f"{channel}/deepseek-edited.md", revised.encode())
     report["stage"] = channel + "/text_qa"
-    article, checks = check_text(revised, channel, history_text, final=True, strict=bool(checkpoints))
+    article, checks = check_text(revised, channel, history_text, final=True, strict=bool(checkpoints),
+                                 standard_cinema=cinema_review_contract)
     if len(article["sections"]) != 6:
         checks["issues"].append("requires_exactly_six_sections")
     edit_attempts = 1
@@ -1515,7 +1520,8 @@ def evaluate_channel(channel, spend, save, report, index, path, catalogue, prior
                 f"Проблемы: {issues_to_fix}\nСтатья:\n{revised}" + title_requirement
             ), 8000, reserve=reserve)
             save(f"{channel}/deepseek-correction-{attempt}.md", candidate.encode())
-            candidate_article, candidate_checks = check_text(candidate, channel, history_text, final=True, strict=True)
+            candidate_article, candidate_checks = check_text(candidate, channel, history_text, final=True,
+                                                             strict=True, standard_cinema=cinema_review_contract)
             if len(candidate_article["sections"]) != 6:
                 candidate_checks["issues"].append("requires_exactly_six_sections")
             save(f"{channel}/deepseek-correction-{attempt}-qa.json", json_bytes(candidate_checks))
@@ -1557,7 +1563,7 @@ def evaluate_channel(channel, spend, save, report, index, path, catalogue, prior
             + ("Для кино отклоняй сухой отчёт фактчекера, метаоговорки, пересказ каталожной карточки, "
                "гипотетический обзор вместо конкретного разбора фильма, отсутствие аргументированной оценки "
                "или недостаточную фактическую основу для заявленного формата. "
-               "Не требуй выдуманных сцен или личного опыта просмотра. " if film else "")
+               "Не требуй выдуманных сцен или личного опыта просмотра. " if cinema_review_contract else "")
             +
             "Если блокирующих проблем нет, верни пустой массив issues: []. Не вставляй туда вывод. "
             "В сюжетном плане локация и действующие лица каждого кадра следуют конкретному разделу. "
@@ -1608,7 +1614,8 @@ def evaluate_channel(channel, spend, save, report, index, path, catalogue, prior
                 f"Проблемы: {issues + fact_issues}\nВерсия:\n{revised}" + title_requirement
             ), 8000, reserve=reserve)
             save(f"{channel}/deepseek-audit-correction-{edit_attempts}.md", reviewed.encode())
-            candidate, candidate_checks = check_text(reviewed, channel, history_text, final=True, strict=True)
+            candidate, candidate_checks = check_text(reviewed, channel, history_text, final=True, strict=True,
+                                                     standard_cinema=cinema_review_contract)
             if digest(reviewed) == digest(revised) or len(candidate["sections"]) != 6 or candidate_checks["issues"]:
                 save(f"{channel}/audit-correction-{edit_attempts}-qa.json", json_bytes(candidate_checks))
                 continue

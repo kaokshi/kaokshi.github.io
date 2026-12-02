@@ -17,7 +17,9 @@ PLAN = {"items": [{"channel": "legends", "count": 2}], "day": None, "instruction
 class OrderTests(unittest.TestCase):
     def test_scope_and_expiry(self):
         self.assertEqual(validate(json.dumps(ROW).encode(), NOW), ROW)
-        for override in ({"count": 3}, {"channel": "cinema"}, {"confirm": False}, {"expiresAt": NOW-1}):
+        cinema = {**ROW, "channel": "cinema"}
+        self.assertEqual(validate(json.dumps(cinema).encode(), NOW), cinema)
+        for override in ({"count": 3}, {"channel": "science"}, {"confirm": False}, {"expiresAt": NOW-1}):
             with self.assertRaises(CoreBlocked):
                 validate(json.dumps({**ROW, **override}).encode(), NOW)
 
@@ -43,6 +45,10 @@ class OrderTests(unittest.TestCase):
             raise AssertionError(path)
         self.assertEqual(propose(api, ROW), ("agent:"+ROW["id"], 0.1))
         self.assertEqual(calls.count("/api/core/agent/apply"), 1)
+        calls.clear()
+        with self.assertRaisesRegex(CoreBlocked, "proposal_not_confirmed"):
+            propose(api, {**ROW, "channel": "cinema"})
+        self.assertNotIn("/api/core/agent/apply", calls)
         calls.clear()
         def bad(path, body):
             result = api(path, body)

@@ -44,7 +44,8 @@ def deliver_transfer_documents(store, articles, job, token, owner, *, send=send_
         if (not word or manifest.get("article") != article["id"] or manifest.get("sha256") != digest(word)
                 or manifest.get("publication_authorized") is not False or manifest.get("images") not in (7, 8)):
             raise CoreBlocked("dzen_transfer_source_not_verified")
-        package = single_article_html(word, manifest["images"]) if single_file else transfer_zip(word, manifest["images"])
+        package = (single_article_html(word, manifest["images"], channel=match[1]) if single_file
+                   else transfer_zip(word, manifest["images"], channel=match[1]))
         store.immutable(dest+("article.html" if single_file else "dzen-transfer.zip"), package)
         store.immutable(dest+"manifest.json", json_bytes({"article": article["id"],
             "sha256": digest(package), "source_docx_sha256": digest(word), "images": manifest["images"],

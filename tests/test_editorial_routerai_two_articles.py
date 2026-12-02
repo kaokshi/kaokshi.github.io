@@ -9,6 +9,15 @@ from src.editorial_length import length_policy
 
 
 class TwoArticleTest(unittest.TestCase):
+    def test_new_cinema_order_uses_standard_limit_even_with_length_exception(self):
+        structural = {"chars_without_spaces": 6100, "issues": []}
+        with length_policy("v3"), patch.object(two, "structural_checks", side_effect=lambda *a: {
+                **structural, "issues": []}):
+            _, new = two.check_text("Синтетическое вступление.", "cinema", [], standard_cinema=True)
+            _, archived = two.check_text("Синтетическое вступление.", "cinema", [])
+        self.assertIn("article_length_exceeds_6000", new["issues"])
+        self.assertNotIn("article_length_exceeds_6000", archived["issues"])
+
     def test_pending_photo_is_only_a_private_fallback_after_verified_search(self):
         scene, cache = {"kind": "photo", "query": "synthetic photo"}, {}
         pending = [(b"synthetic-photo", {"rights_status": "rights_review_pending"})]

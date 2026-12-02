@@ -20,16 +20,26 @@ from src.editorial_zen_core import CoreBlocked
 from src.editorial_zen_control import control_guard
 from src.editorial_zen_transport import bridge_opener
 from src.editorial_memory import digest, json_bytes
+from src.editorial_routerai import credits
 
 REQUEST = "chat-order/request.json"
 ROOT = "https://zen-editorial-control.kvasrapr.workers.dev"
 ENDPOINT = ROOT + "/internal/zen-core/intake"
 CONTROL = ROOT + "/internal/zen-core/control"
 ROUTES = {"/api/core/jobs", "/api/core/models", "/api/core/agent", "/api/core/agent/chat", "/api/core/agent/apply"}
-QUESTION = ("Подготовь предложение отдельного приватного заказа: две новые оригинальные статьи "
+QUESTIONS = {"legends": ("Подготовь предложение отдельного приватного заказа: две новые оригинальные статьи "
             "для канала «Легенды тёмных улиц» (legends), без повторов прошлых тем. "
             "Только job с items [{channel: legends, count: 2}], day: null. "
-            "Не меняй расписание, лимиты и модели. Публикация запрещена.")
+            "Не меняй расписание, лимиты и модели. Публикация запрещена."),
+    "cinema": ("Предложи отдельный приватный заказ на два новых обзора для «Кадр за Кадром». "
+               "Только job с items [{channel: cinema, count: 2}], day: null. "
+               "В instructions сохрани требования: разные ранее не использованные фильмы от 1999 года, "
+               "приоритет новинкам, 3000–6000 знаков без пробелов, живой голос кинокритика, "
+               "конкретный разбор и аргументированная оценка без служебного фактчека. "
+               "Семь подлинных кадров по разделам, проверки и активная подписка. "
+               "При слабых источниках найти дополнительные или заменить фильм. "
+               "Не выбирай фильмы в этом предложении. Не меняй расписание, модели и бюджет. "
+               "Публикация и RSS запрещены.")}
 
 
 def validate(raw, now):
@@ -38,7 +48,8 @@ def validate(raw, now):
                                                   "channel", "count", "modelRevision", "modelHash"}
             or row["schema"] != "zen-core/chat-order-v1" or row["confirm"] is not True
             or not isinstance(row["id"], str) or not re.fullmatch(r"[a-f0-9-]{36}", row["id"])
-            or row["channel"] != "legends" or type(row["count"]) is not int or row["count"] != 2
+            or not isinstance(row["channel"], str) or row["channel"] not in QUESTIONS
+            or type(row["count"]) is not int or row["count"] != 2
             or type(row["modelRevision"]) is not int or row["modelRevision"] < 1
             or not isinstance(row["modelHash"], str) or not re.fullmatch(r"[a-f0-9]{64}", row["modelHash"])
             or type(row["issuedAt"]) is not int or type(row["expiresAt"]) is not int
@@ -69,8 +80,8 @@ def owner_request(token, owner, *, model_write=False):
     return call
 
 
-def exact_plan(plan):
-    return (isinstance(plan, dict) and plan.get("items") == [{"channel": "legends", "count": 2}]
+def exact_plan(plan, row):
+    return (isinstance(plan, dict) and plan.get("items") == [{"channel": row["channel"], "count": row["count"]}]
             and plan.get("day") is None and isinstance(plan.get("instructions"), str)
             and len(plan["instructions"]) <= 1000)
 
@@ -89,7 +100,7 @@ def propose(call, row):
     job_id = "agent:" + row["id"]
     existing = next((j for j in jobs.get("jobs", []) if j.get("id") == job_id), None)
     if existing is not None:
-        if not exact_plan(existing.get("plan")) or existing.get("publicationAuthorized") is not False:
+        if not exact_plan(existing.get("plan"), row) or existing.get("publicationAuthorized") is not False:
             raise CoreBlocked("chat_order_existing_job_mismatch")
         return job_id, None
     agent = call("/api/core/agent", {})
@@ -103,14 +114,15 @@ def propose(call, row):
         raise CoreBlocked("chat_order_agent_limit_mismatch")
     message = next((m for m in agent.get("messages", []) if m.get("id") == row["id"]), None)
     if message is None:
-        message = call("/api/core/agent/chat", {"id": row["id"], "text": QUESTION, "consent": True}).get("message")
+        message = call("/api/core/agent/chat", {"id": row["id"], "text": QUESTIONS[row["channel"]],
+                                                "consent": True}).get("message")
     if (not isinstance(message, dict) or message.get("id") != row["id"] or message.get("status") != "complete"
             or message.get("costVerified") is not True or type(message.get("cost")) not in (int, float)
             or not 0 <= message["cost"] <= agent["perCall"] or message.get("proposal") is not None
-            or not exact_plan(message.get("job"))):
+            or not exact_plan(message.get("job"), row)):
         raise CoreBlocked("chat_order_proposal_not_confirmed")
     job = call("/api/core/agent/apply", {"id": row["id"], "confirm": True}).get("job")
-    if (not isinstance(job, dict) or job.get("id") != job_id or not exact_plan(job.get("plan"))
+    if (not isinstance(job, dict) or job.get("id") != job_id or not exact_plan(job.get("plan"), row)
             or job.get("publicationAuthorized") is not False):
         raise CoreBlocked("chat_order_job_not_confirmed")
     return job_id, message.get("cost")
@@ -138,12 +150,17 @@ def process(store, secret, token, call, *, clock=lambda: int(time()*1000), submi
     core = CloudCore(store)
     if not core.store.read(STATE)[0]:
         raise CoreBlocked("chat_order_ledger_missing")
-    budget = core.access(lambda c: c.snapshot()["budget"])
+    budget = read_data(store, "get_budget", secret)["budget"]
     if budget["unsettledRequest"] or budget["overrun"] or budget["rollingOverrun"]:
         raise CoreBlocked("chat_order_budget_blocked")
     from decimal import Decimal
-    if Decimal(budget["mainRemainingRub"]) <= 0 or Decimal(budget["rollingRemainingRub"]) <= 0:
+    main = Decimal(budget["mainDailyRub"])
+    rolling = Decimal(budget["rollingCapRub"])
+    if (Decimal(budget["mainRemainingRub"]) <= max(Decimal(0), main - 300)
+            or Decimal(budget["rollingRemainingRub"]) <= max(Decimal(0), rolling - 9000)):
         raise CoreBlocked("chat_order_budget_blocked")
+    if credits(os.environ.get("ROUTERAI_API_KEY")) <= 0:
+        raise CoreBlocked("chat_order_routerai_balance_unavailable")
     target = core.access(lambda c: c.policy["future_order_models"])
     view = model_readiness(store, secret, target)
     if (not view["policyMatches"] or not view["catalogueVerified"]
@@ -152,7 +169,8 @@ def process(store, secret, token, call, *, clock=lambda: int(time()*1000), submi
         raise CoreBlocked("chat_order_models_not_synchronized")
     job_id, charge = propose(call, row)
     envelope = pull(ENDPOINT, secret, job_id)
-    if (envelope.get("intent", {}).get("mode") != "autonomous" or not exact_plan(envelope.get("intent", {}).get("plan"))
+    if (envelope.get("intent", {}).get("mode") != "autonomous"
+            or not exact_plan(envelope.get("intent", {}).get("plan"), row)
             or envelope.get("intent", {}).get("releaseAt") is not None
             or envelope.get("editorialSettings") != view["requested"] or envelope.get("stageIntent")):
         raise CoreBlocked("chat_order_intent_mismatch")
@@ -166,10 +184,11 @@ def process(store, secret, token, call, *, clock=lambda: int(time()*1000), submi
     if not token:
         raise CoreBlocked("chat_order_dispatch_disabled")
     store.write(prefix + "dispatch-claim.json", json_bytes({"requestSha256": digest(raw), "jobId": job_id}), None)
-    submit({"ref": "main", "inputs": {"pilot_job": job_id, "pilot_articles": "legends/1,legends/2",
-                                     "pilot_channel": "legends", "pilot_passes": "auto"}}, token)
+    channel = row["channel"]
+    submit({"ref": "main", "inputs": {"pilot_job": job_id, "pilot_articles": f"{channel}/1,{channel}/2",
+                                     "pilot_channel": channel, "pilot_passes": "auto"}}, token)
     result = {"status": "dispatch_accepted", "jobId": job_id, "requestSha256": digest(raw),
-              "channel": "legends", "count": 2, "modelRevision": row["modelRevision"],
+              "channel": channel, "count": row["count"], "modelRevision": row["modelRevision"],
               "chatChargeRub": charge, "publicationAuthorized": False, "rssEnabled": False}
     store.immutable(prefix + "receipt.json", json_bytes(result))
     return result
