@@ -796,6 +796,9 @@ def cinema_gallery_recovery(spend, checkpoints, article, title, film, registry, 
     if raw is None:
         accepted = {row["original_sha256"] for row in rows}
         cache, rankings = ({} if still_cache is None else still_cache), []
+        # Retry failed fetches on a later pass, but keep verified successes.
+        for key in [key for key, value in cache.items() if value is None]:
+            del cache[key]
         context = []
         for slot in sorted(failures):
             section = article["sections"][slot - 1] if slot else {"paragraphs": article["intro"]}
@@ -890,6 +893,8 @@ def illustrate(spend, save, report, channel, article, title, visual, scenes, ind
         image_failure(report, channel, "images", 0, None, "image_cover_skipped",
                       "restore_and_verify_cover")
     still_cache = {} if still_cache is None else still_cache
+    for key in [key for key, value in still_cache.items() if value is None]:
+        del still_cache[key]
     photo_cache = {} if photo_cache is None else photo_cache
     private_review = getattr(checkpoints, "private_photo_review", False) is True
     accepted_images = {}
@@ -1842,7 +1847,6 @@ def evaluate_channel(channel, spend, save, report, index, path, catalogue, prior
                                                     index, path, other_images, records, checkpoints=checkpoints,
                                                     photo_cache=photo_cache, repairs=cover_repair, repair_round=2)
     if failed and checkpoints and film and active_policy() != "v1":
-        cinema_cache = {key: value for key, value in cinema_cache.items() if value is not None}
         failures = {slot: report["image_attempt_failures"][slot] for slot in failed}
         report["stage"] = "cinema/cinema-image-repair"
         repairs = cinema_image_repair(spend, checkpoints, article, title, film, scenes, failures, reserve)
