@@ -837,18 +837,38 @@ def validate_cinema_gallery_selection(reply, context, candidates, scenes, regist
     return repairs, selected
 
 
+def cinema_attempted_still_hashes(checkpoints, slots):
+    """Exclude already attempted original pixels from a new recovery gallery."""
+    rejected = set()
+    for slot in slots:
+        prefixes = [f"image-{slot:02d}-attempt-{n}" for n in range(1, 6)]
+        prefixes += [f"image-{slot:02d}-repair-attempt-1"]
+        prefixes += [f"image-{slot:02d}-repair-2-attempt-{n}" for n in range(1, 4)]
+        prefixes += [f"image-{slot:02d}-repair-{n}-attempt-1" for n in (3, 4)]
+        for prefix in prefixes:
+            raw = checkpoints.read(f"cinema/attempts/{prefix}.json")
+            if raw is not None:
+                sha = json.loads(raw).get("original_sha256")
+                if not isinstance(sha, str) or not re.fullmatch(r"[a-f0-9]{64}", sha):
+                    raise UnsafeToTest("image_attempt_artifact_integrity_failed")
+                rejected.add(sha)
+    return rejected
+
+
 def cinema_gallery_recovery(spend, checkpoints, article, title, film, registry, scenes, failures, rows, reserve,
-                            *, operation="cinema-gallery-recovery", still_cache=None):
+                            *, operation="cinema-gallery-recovery", still_cache=None, exclude_attempted=False):
     """One bounded, immutable, pixel-grounded recovery after the existing brief-based attempts."""
     key = f"inputs/{operation}.json"
     registry_rows = {row["sha256"]: row for row in registered_stills(film, registry)}
     raw = checkpoints.read(key)
     if raw is None:
         accepted = {row["original_sha256"] for row in rows}
+        if exclude_attempted:
+            accepted.update(cinema_attempted_still_hashes(checkpoints, failures))
         cache, rankings = ({} if still_cache is None else still_cache), []
         # Retry failed fetches on a later pass, but keep verified successes.
-        for key in [key for key, value in cache.items() if value is None]:
-            del cache[key]
+        for cache_key in [cache_key for cache_key, value in cache.items() if value is None]:
+            del cache[cache_key]
         context, pools = [], []
         for slot in sorted(failures):
             section = article["sections"][slot - 1] if slot else {"paragraphs": article["intro"]}
@@ -952,7 +972,7 @@ def illustrate(spend, save, report, channel, article, title, visual, scenes, ind
     photo_cache = {} if photo_cache is None else photo_cache
     private_review = getattr(checkpoints, "private_photo_review", False) is True
     accepted_images = {}
-    if gallery_stills is not None and (not film or repair_round not in (3, 4) or repairs is None
+    if gallery_stills is not None and (not film or repair_round not in (3, 4, 5) or repairs is None
                                        or set(gallery_stills) != set(repairs)):
         raise UnsafeToTest("cinema_gallery_recovery_invalid")
     # Cinema resumes can have accepted slots after a missing slot. Load them
@@ -1019,7 +1039,7 @@ def illustrate(spend, save, report, channel, article, title, visual, scenes, ind
                 if substitute and substitute.brief:
                     scene["brief"] = substitute.brief
             prefix = f"image-{slot:02d}" + ("-repair" if repairs is not None else "")
-            if repair_round in (2, 3, 4):
+            if repair_round in (2, 3, 4, 5):
                 prefix += f"-{repair_round}"
             stage = f"{prefix}-attempt-{attempt}"
             report["stage"] = f"{channel}/{stage}"
@@ -2046,6 +2066,29 @@ def evaluate_channel(channel, spend, save, report, index, path, catalogue, prior
                     repair_round=4, gallery_stills=chosen_stills)
             elif gallery_error is not None:
                 raise gallery_error
+        # A single final gallery of previously untried pixels after both
+        # existing galleries fail. Its operation/checkpoints are distinct.
+        # This is not a reset of previous calls or a relaxation of image QA.
+        if (failed and checkpoints.mode == "autonomous"
+                and all(report["image_attempt_failures"][slot]["reason"] in
+                        CINEMA_GALLERY_RECOVERY_REASONS for slot in failed)):
+            failures = {slot: report["image_attempt_failures"][slot] for slot in failed}
+            combined = {film["qid"]: {"stills": registered_stills(film, film_registry)
+                                     + registered_stills(film, supplement)}}
+            operation = "cinema-fresh-gallery-recovery"
+            report["stage"] = f"cinema/{operation}"
+            try:
+                fresh_repairs, fresh_stills = cinema_gallery_recovery(
+                    spend, checkpoints, article, title, film, combined, scenes, failures, rows, reserve,
+                    operation=operation, still_cache=cinema_cache, exclude_attempted=True)
+            except UnsafeToTest as exc:
+                if str(exc) != "image_semantic_review_rejected":
+                    raise
+            else:
+                rows, previews, failed = illustrate(
+                    spend, save, report, channel, article, title, visual, scenes, index, path,
+                    other_images, records, checkpoints=checkpoints, film=film, film_registry=combined,
+                    repairs=fresh_repairs, repair_round=5, gallery_stills=fresh_stills, still_cache=cinema_cache)
     status["accepted_images"] = len(rows)
     if failed:
         causes = [report["image_attempt_failures"][slot] for slot in failed]
