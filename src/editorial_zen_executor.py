@@ -159,7 +159,7 @@ class MeteredRouter(Spend):
         self.image_prompt_price = (self.price("image", "prompt", "token") if use_seedream
                                    and "prompt" in self.prices[self.models["image"]]["pricing"] else 0)
         self.image_price = image_bound(self.image_quote, "", self.image_prompt_price) if use_seedream else 0
-        if use_seedream and self.image_price <= 0:
+        if use_seedream and self.image_quote <= 0:
             raise CoreBlocked("seedream_price_unverified")
 
     def chat_reasoning(self, stage, base_level, short_check):

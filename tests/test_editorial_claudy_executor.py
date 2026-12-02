@@ -441,6 +441,6 @@ class LegendsSeedreamTest(unittest.TestCase):
         return seen
 
     def test_only_new_legends_orders_use_seedream(self):
-        self.assertEqual(self.run_order("legends"), {"price": money("1.92"), "private": True})
+        self.assertEqual(self.run_order("legends"), {"price": money("2.88"), "private": True})
         self.assertEqual(self.run_order("science"), {"price": 0, "private": False})
         self.assertEqual(self.run_order("legends", legacy=True), {"price": 0, "private": False})
