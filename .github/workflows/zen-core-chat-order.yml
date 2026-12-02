@@ -1,9 +1,11 @@
 name: ZEN CORE scoped private chat order
 on:
   workflow_dispatch:
-  push:
-    branches: [main]
-    paths: ['.github/workflows/zen-core-chat-order.yml', 'telegram-control/chat_order.py']
+    inputs:
+      inspect_only:
+        description: Read the current request's saved chat attempt and confirmed cost without inference or dispatch.
+        type: boolean
+        default: false
 permissions:
   contents: read
   actions: write
@@ -32,4 +34,5 @@ jobs:
           TELEGRAM_OWNER_ID: ${{ secrets.TELEGRAM_OWNER_ID }}
           ROUTERAI_API_KEY: ${{ secrets.ROUTERAI_API_KEY }}
           ZEN_CHAT_DISPATCH_TOKEN: ${{ github.token }}
+          ZEN_CHAT_ORDER_INSPECT_ONLY: ${{ inputs.inspect_only == true }}
         run: python -u telegram-control/chat_order.py

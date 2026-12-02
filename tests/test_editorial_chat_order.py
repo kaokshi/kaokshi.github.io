@@ -4,7 +4,7 @@ from pathlib import Path
 import sys
 import unittest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "telegram-control"))
-from chat_order import validate, propose
+from chat_order import validate, propose, read_attempt
 from src.editorial_zen_core import CoreBlocked
 
 NOW = 1796130758000
@@ -75,3 +75,12 @@ class OrderTests(unittest.TestCase):
             raise AssertionError("Unexpected paid request")
         with self.assertRaisesRegex(CoreBlocked, "agent_limit_mismatch"):
             propose(api, ROW)
+
+    def test_read_only_attempt_reports_charge_and_shape_without_private_text(self):
+        def api(path, body):
+            self.assertEqual((path, body), ("/api/core/agent", {}))
+            return {"messages": [{"id": ROW["id"], "status": "failed", "cost": 0.55,
+                                  "costVerified": True, "reply": "synthetic private reply"}]}
+        self.assertEqual(read_attempt(api, ROW), {"status": "failed", "costRub": 0.55,
+                         "costVerified": True, "jobPresent": False, "exactPlan": False,
+                         "scheduleProposalPresent": False, "applied": False})
