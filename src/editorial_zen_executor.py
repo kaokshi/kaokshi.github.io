@@ -457,6 +457,26 @@ class Session:
                 self.core.access(
                     lambda c: c.register_title(self.article, self.channel, title), change=True)
 
+    def editorial_replay_state(self):
+        def read_state(core):
+            rows = core.db.execute(
+                "SELECT id, stage FROM spend WHERE article=? AND stage IN ('visual_plan','images','qa')",
+                (self.article,)).fetchall()
+            prose_locked = core.db.execute(
+                "SELECT 1 FROM prose WHERE article=?", (self.article,)).fetchone() is not None
+            attempts = set()
+            for request, stage in rows:
+                step = request.rsplit("/", 1)[-1].removesuffix(ROUTERAI_LENGTH_RETRY_SUFFIX)
+                match = re.fullmatch(r"audit-correction-([2-5])(?:-qa)?", step)
+                if match:
+                    attempts.add(int(match[1]))
+                elif stage != "visual_plan" or step != "editorial_and_image_plan":
+                    # The accepted prose or a downstream request pins the article
+                    # version even if the worker stopped before recording a pass.
+                    prose_locked = True
+            return attempts, prose_locked
+        return self.core.access(read_state)
+
     def closed_without_response(self, stage):
         """True only for a reserved paid call with no saved reply whose charge the
         owner already closed as bounded-uncertain. Such an operation is never resent."""

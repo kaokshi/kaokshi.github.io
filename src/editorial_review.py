@@ -2,6 +2,7 @@
 from collections import Counter
 from html.parser import HTMLParser
 import re
+from urllib.parse import urlsplit
 from threading import Lock
 
 from .editorial_ai_check import measure_text, threshold_review
@@ -188,7 +189,67 @@ def claim_anchored(claim, sources_text):
     return values <= numbers(sources_text) and all(" " + n + " " in corpus for n in names)
 
 
+LEGACY_FACT_CHECKER = "v1"
+CURRENT_FACT_CHECKER = "v2"
+
+# Classification fields on the distributor's own title page. Editorial reviews,
+# search snippets and the presence of the same number elsewhere cannot confirm them.
+RATING_AUTHORITIES = (
+    "paramount.com", "universalpictures.com", "warnerbros.com", "sonypictures.com",
+    "20thcenturystudios.com", "searchlightpictures.com", "disney.com",
+    "press.disney.co.uk", "a24films.com", "focusfeatures.com", "lionsgate.com",
+    "filmratings.com", "bbfc.co.uk",
+)
+SHORT_FACT_AUTHORITIES = RATING_AUTHORITIES + (
+    "nasa.gov", "noaa.gov", "usgs.gov", "esa.int", "si.edu", "whoi.edu",
+    "nsf.gov", "noirlab.edu", "nps.gov", "usda.gov", "metoffice.gov.uk", "bas.ac.uk", "eso.org",
+)
+RATING_VALUE = r"[A-Z0-9]+(?:[-+][A-Z0-9]+)*\+?"
+RATING_QUOTE = re.compile(rf"(?:Rated|Rating): (?P<value>{RATING_VALUE})", re.I)
+RATING_CLAIM = re.compile(
+    rf"(?:(?:с )?рейтинг(?:ом)?\s*[:—–]?\s+|(?:Rated|Rating): )(?P<value>{RATING_VALUE})",
+    re.I,
+)
+
+
+def short_fact_supported(claim, quote, evidence):
+    """Require a complete literal statement or an exact classification field."""
+    if evidence["status"] != "accessible":
+        return False
+    url = urlsplit(evidence["url"])
+    host = url.hostname or ""
+    if url.scheme != "https" or not any(host == d or host.endswith("." + d) for d in SHORT_FACT_AUTHORITIES):
+        return False
+    boundary = r"(?:^|[.!?]\s+|\n\s*)"
+    if claim == quote and re.search(boundary + re.escape(quote) + r"(?=$|\n|(?<=[.!?])\s)",
+                                    evidence["text"]):
+        return True
+    if not any(host == d or host.endswith("." + d) for d in RATING_AUTHORITIES):
+        return False
+    field = RATING_QUOTE.fullmatch(quote)
+    statement = RATING_CLAIM.fullmatch(claim.rstrip("."))
+    if not field or not statement or field["value"].casefold() != statement["value"].casefold():
+        return False
+    # The source extractor flattens fields. Require a field boundary and the
+    # entire code, including its suffix, instead of matching a substring.
+    return bool(re.search(rf"{boundary}{re.escape(quote)}"
+                          r"(?=$|\s+[A-Z][\w ]{0,30}:|[.!?](?:\s|$)|\n)",
+                          evidence["text"]))
+
+
 def fact_evidence(text, audit, records):
+    return fact_evidence_for_version(CURRENT_FACT_CHECKER, text, audit, records)
+
+
+def fact_evidence_for_version(version, text, audit, records):
+    if version not in {LEGACY_FACT_CHECKER, "v2"}:
+        raise ValueError("fact_checker_version_unknown")
+    return _fact_evidence_v1(text, audit, records, allow_short=version == "v2")
+
+
+def _fact_evidence_v1(text, audit, records, *, allow_short):
+    # Keep the original result, including legacy finding strings, byte-for-byte
+    # compatible with prompts paid before the checker was versioned.
     verified = []
     issues = []
     corpus = "\n".join(row["text"] for row in records if isinstance(row, dict)
@@ -204,22 +265,28 @@ def fact_evidence(text, audit, records):
             raw_quote = row["quote"]
             # A fact can span separate lines of a source (e.g. year and director in a
             # structured record): accept up to three verbatim excerpts of the same source.
+            short = False
             if isinstance(raw_quote, list):
                 quotes = [item.strip() for item in raw_quote]
-                if not 1 <= len(quotes) <= 3 or any(len(item) < 12 for item in quotes):
+                if not 1 <= len(quotes) <= 3:
+                    raise ValueError
+                short = len(quotes) == 1 and len(quotes[0]) < 12 and allow_short
+                if not short and any(len(item) < 12 for item in quotes):
                     raise ValueError
                 quote = " … ".join(quotes)
             else:
                 quotes = [raw_quote.strip()]
                 quote = quotes[0]
-                if len(quote) < 18:
+                short = len(quote) < 18
+                if short and not allow_short:
                     raise ValueError
-            quoted = (evidence["status"] == "accessible"
+            quoted = (not short and evidence["status"] == "accessible"
                       and all(quote_found(item, evidence["text"]) for item in quotes)
                       and numbers(claim) <= set().union(numbers(evidence["text"]),
                                                         *(numbers(item) for item in quotes)))
             ok = (len(claim) > 10 and claim in text and row.get("verdict") == "supported"
-                  and (quoted or claim_anchored(claim, corpus)))
+                  and (short_fact_supported(claim, quote, evidence) if short
+                       else quoted or claim_anchored(claim, corpus)))
         except (KeyError, IndexError, TypeError, AttributeError, ValueError):
             claim, ok = str(row)[:100], False
         if ok:
