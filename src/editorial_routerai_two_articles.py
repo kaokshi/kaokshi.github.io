@@ -1462,6 +1462,69 @@ def cinema_options_with_headroom(options, registry, private_read):
     return preferred or options
 
 
+CINEMA_SOURCE_REPLACEMENT = "inputs/cinema-source-replacement.json"
+CINEMA_SOURCE_BLOCKERS = {"cinema_review_source_depth_missing", "film_independent_source_unavailable"}
+
+
+def cinema_evidence_with_replacement(spend, checkpoints, plan, options, registry, verify,
+                                     history_titles, reserve, *, enabled):
+    """One source-verified alternative before drafting; never change a paid draft."""
+    raw = checkpoints.read(CINEMA_SOURCE_REPLACEMENT)
+    original = digest(json_bytes(plan))
+    if raw is None:
+        try:
+            return plan, checkpoints.cinema_evidence(plan, registry, verify)
+        except Blocked as exc:
+            if (not enabled or str(exc) not in CINEMA_SOURCE_BLOCKERS
+                    or checkpoints.mode != "autonomous" or checkpoints.next_stage != "plan"
+                    or any(checkpoints.read(name) is not None for name in (
+                        "inputs/cinema-evidence.json", "requests/draft.json",
+                        "requests/draft.generation.json"))):
+                raise
+            candidates = checkpoints.cinema_unused_options([
+                option for option in options if option["qid"] != plan["qid"]])
+            # Bound unpaid source lookups as well as paid correction attempts.
+            for option in candidates[:3]:
+                candidate = {"film_title": option["title"], "original_title": option["original_title"],
+                             "year": option["year"], "qid": option["qid"], "format": "review",
+                             "spoilers": False, "sources": option.get("reviewSources", [])}
+                try:
+                    evidence = verify(candidate, registry)
+                except Blocked:
+                    continue
+                raw = json_bytes({"original": original, "reason": str(exc),
+                                  "option": option, "evidence": evidence})
+                checkpoints.save(CINEMA_SOURCE_REPLACEMENT, raw)
+                break
+            if raw is None:
+                raise
+    frozen = json.loads(raw)
+    if (frozen["original"] != original or frozen["reason"] not in CINEMA_SOURCE_BLOCKERS
+            or frozen["option"] not in options or frozen["option"]["qid"] == plan["qid"]):
+        raise UnsafeToTest("cinema_source_replacement_checkpoint_invalid")
+    option = frozen["option"]
+    correction = spend.chat("cinema", "film-source-plan-correction", "brain", (
+        "Исходный фильм не прошёл проверку независимых источников. "
+        "Составь новое редакционное задание только для указанного проверенного фильма. "
+        "Обзор без спойлеров, вступление и шесть разделов. "
+        "Верни JSON с title, assignment, film_title, original_title, year, qid, "
+        "format=review, spoilers=false, sources. Не добавляй неподтверждённых сведений. "
+        f"Фильм: {json.dumps(option, ensure_ascii=False)}. "
+        f"Указания владельца: {checkpoints.instructions}"
+    ), 2000, reserve=reserve)
+    replacement = resolve_cinema_plan(object_response(correction), [option])
+    if replacement.get("format") != "review" or replacement.get("spoilers") is not False:
+        raise UnsafeToTest("cinema_source_replacement_plan_invalid")
+    if topic_duplicate_reason("cinema", field(replacement, "title", 180), history_titles):
+        raise UnsafeToTest("duplicate_topic")
+    field(replacement, "assignment", ASSIGNMENT_MAX)
+    # The independent source verifier already approved this exact film in
+    # spoiler-free review mode. Register its identity through the normal gate.
+    evidence = checkpoints.cinema_evidence(replacement, registry,
+                                          lambda *_: frozen["evidence"])
+    return replacement, evidence
+
+
 def evaluate_channel(channel, spend, save, report, index, path, catalogue, prior, resume, *, checkpoints=None):
     name = CHANNELS[channel]
     strict_title_contract = pinned_title_contract(checkpoints)
@@ -1556,7 +1619,11 @@ def evaluate_channel(channel, spend, save, report, index, path, catalogue, prior
     if channel == "cinema":
         plan = resolve_cinema_plan(plan, film_options)
         existing_film = {"original_title": plan["original_title"], "year": plan["year"]}
-        replacements = checkpoints.cinema_correction_options(existing_film, film_options)
+        # Once a source alternative has been frozen, do not introduce a new
+        # duplicate-film correction for the abandoned original plan on replay.
+        replacements = (None if checkpoints.read(CINEMA_SOURCE_REPLACEMENT) is not None
+                        and checkpoints.read("inputs/cinema-correction-options.json") is None
+                        else checkpoints.cinema_correction_options(existing_film, film_options))
         if replacements is not None:
             alternatives = json.dumps(replacements, ensure_ascii=False)
             replacement = spend.chat(channel, "film-plan-correction", "brain", (
@@ -1583,7 +1650,12 @@ def evaluate_channel(channel, spend, save, report, index, path, catalogue, prior
             def source_verifier(plan, registry):
                 return film_evidence(plan, registry, require_review_sources=cinema_source_contract)
         report["stage"] = channel + "/source_evidence"
-        verified = checkpoints.cinema_evidence(plan, film_registry, source_verifier)
+        plan, verified = cinema_evidence_with_replacement(
+            spend, checkpoints, plan, film_options, film_registry, source_verifier,
+            history_titles, reserve, enabled=bool(cinema_source_contract))
+        title = field(plan, "title", 180)
+        assignment = field(plan, "assignment", ASSIGNMENT_MAX)
+        title_requirement = title_contract_instruction(title, strict_title_contract)
         film, records = verified["film"], verified["records"]
         mode = (f"Фильм {film['original_title']} ({film['year']}). Формат {verified['format']}. "
                 f"Спойлеры разрешены: {verified['spoilers']}. Соблюдай доступную глубину доказательств. "
