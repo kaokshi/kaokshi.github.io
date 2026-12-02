@@ -12,7 +12,7 @@ from .editorial_http import NoRedirect
 from .editorial_zen_chat_mailbox import UUID, encode, bridge_read, read_data
 from .editorial_zen_cloud import GitHubStore, STATE
 from .editorial_zen_control import control_guard
-from .editorial_zen_core import Core, CoreBlocked
+from .editorial_zen_core import Core, CoreBlocked, SCOPED_PILOT_MAIN_CEILING
 from .editorial_zen_dispatch import select_stage
 from .editorial_zen_recovery import release_blocked_stage, recovery_status, cinema_scoped_release_reason
 from .editorial_seedream_billing import reconcile_saved_image
@@ -118,7 +118,7 @@ def preflight(store, row, secret, *, bridge=bridge_read, guard_factory=control_g
             raise CoreBlocked("resume_executor_unavailable")
         # In-memory planning only; the actual runner retains every execution gate.
         core.policy["execution_enabled"] = True
-        core.main = min(Decimal(main) / 100, Decimal(300))
+        core.main = min(Decimal(main) / 100, SCOPED_PILOT_MAIN_CEILING)
         core.rolling_cap = core.main * 30
         if finance:
             account = bridge(secret, "account")
