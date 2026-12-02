@@ -387,15 +387,32 @@ class ExecutorTest(unittest.TestCase):
         with self.assertRaisesRegex(CoreBlocked, "unknown_routerai_operation"):
             classify("image-05-repair-2-attempt-4-qas", "brain")
 
+    def test_creator_recovery_excludes_previous_gallery_and_attempts(self):
+        from src.editorial_routerai_two_articles import creator_unused_stills
+
+        attempted, previously_sent, unused = "a" * 64, "b" * 64, "c" * 64
+        film = {"qid": "Q1", "original_title": "Fixture", "year": 2024}
+        stills = [{**film, "sha256": sha, "source_page": "fixture", "asset_url": "fixture",
+                   "scene": "fixture", "source_type": "official_press"} for sha in
+                  (attempted, previously_sent, unused)]
+        checkpoint = Session(self.cloud, self.article)
+        checkpoint.save("cinema/attempts/image-06-attempt-1.json",
+                        json.dumps({"original_sha256": attempted}).encode())
+        checkpoint.save("inputs/cinema-fresh-gallery-recovery.json",
+                        json.dumps({"candidates": [previously_sent]}).encode())
+        self.assertEqual(creator_unused_stills(checkpoint, film, {"Q1": {"stills": stills}}),
+                         {"Q1": {"stills": [stills[2]]}})
+
     def test_gallery_recovery_is_a_bounded_metered_image_stage(self):
         for operation in ("cinema-gallery-recovery", "image-05-repair-3-attempt-1-qas",
                           "image-05-repair-3-attempt-1-scene-review",
                           "image-05-repair-3-attempt-1-qas-length-retry",
                           "cinema-press-gallery-recovery", "image-05-repair-4-attempt-1-qas",
-                          "cinema-fresh-gallery-recovery", "image-05-repair-5-attempt-1-qas"):
+                          "cinema-fresh-gallery-recovery", "image-05-repair-5-attempt-1-qas",
+                          "cinema-unused-gallery-recovery", "image-05-repair-6-attempt-1-qas"):
             self.assertEqual(classify(operation, "brain"), ("images", "required_check", None))
         for operation in ("image-05-repair-3-attempt-2-qas", "image-05-repair-4-attempt-2-qas",
-                          "image-05-repair-5-attempt-2-qas", "image-05-repair-6-attempt-1-qas"):
+                          "image-05-repair-5-attempt-2-qas", "image-05-repair-7-attempt-1-qas"):
             with self.assertRaisesRegex(CoreBlocked, "unknown_routerai_operation"):
                 classify(operation, "brain")
         with self.assertRaisesRegex(CoreBlocked, "unknown_routerai_operation"):
