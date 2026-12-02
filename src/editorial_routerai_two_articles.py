@@ -791,6 +791,25 @@ def cinema_image_repair(spend, checkpoints, article, title, film, scenes, failur
     return repaired
 
 
+def cinema_gallery_response(text):
+    """Recover a single intact fenced JSON object without altering model output."""
+    try:
+        return object_response(text)
+    except UnsafeToTest as exc:
+        if str(exc) != "editorial_json_invalid":
+            raise
+        # Reject ambiguous responses, including additional code fences or
+        # JSON-like content outside the one explicit JSON block.
+        blocks = list(re.finditer(r"(?m)^\x60{3}json[ \t]*\r?\n([\s\S]*?)^\x60{3}[ \t]*\r?$", text))
+        if len(blocks) != 1:
+            raise
+        block = blocks[0]
+        outside = text[:block.start()] + text[block.end():]
+        if any(marker in outside for marker in ("\x60\x60\x60", "{", "}", "[", "]")):
+            raise
+        return object_response(block.group(1))
+
+
 def validate_cinema_gallery_selection(reply, context, candidates, scenes, registry_rows):
     """Require one distinct, provenance-bound candidate and literal text anchor per slot."""
     expected = {entry["slot"]: entry["text"] for entry in context}
@@ -868,7 +887,7 @@ def cinema_gallery_recovery(spend, checkpoints, article, title, film, registry, 
             or not 1 <= len(frozen["candidates"]) <= 16
             or any(sha not in registry_rows for sha in frozen["candidates"])):
         raise UnsafeToTest("image_semantic_review_rejected")
-    reply = object_response(spend.chat("cinema", operation, "brain", (
+    reply = cinema_gallery_response(spend.chat("cinema", operation, "brain", (
         "Выбери только реальные кадры из приложенной проверенной галереи этого фильма. "
         "Каждый контактный лист содержит до восьми кадров в порядке слева направо, сверху вниз, "
         "четыре в строке. Нумерация с 0, второй лист начинается с 8. "
