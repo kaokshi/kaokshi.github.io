@@ -170,6 +170,18 @@ class TwoArticleTest(unittest.TestCase):
                 two.pinned_title_contract(checkpoint)
         checkpoint.save.assert_not_called()
 
+    def test_cinema_source_contract_keeps_paid_plan_replays_unchanged(self):
+        state = {}
+        checkpoint = Mock()
+        checkpoint.read.side_effect = state.get
+        checkpoint.save.side_effect = state.__setitem__
+        self.assertTrue(two.pinned_cinema_source_contract(checkpoint))
+        state["requests/plan.json"] = b"synthetic response"
+        self.assertTrue(two.pinned_cinema_source_contract(checkpoint))
+        checkpoint.save.assert_called_once()
+        del state["inputs/cinema-review-source-contract.json"]
+        self.assertFalse(two.pinned_cinema_source_contract(checkpoint))
+
     def test_new_unresolved_editorial_issues_never_deferred(self):
         with length_policy("v3"):
             self.assertFalse(two.may_defer_editorial_issues(True, [], ["title mismatch"], 5))

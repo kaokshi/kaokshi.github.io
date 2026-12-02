@@ -1251,7 +1251,7 @@ def cinema_key(film):
     return f"{film['original_title']} ({film['year']})"
 
 
-from .editorial_cinema import FORMATS as CINEMA_FORMATS  # noqa: E402
+from .editorial_cinema import FORMATS as CINEMA_FORMATS, review_source_urls  # noqa: E402
 
 
 def resolve_cinema_plan(plan, options):
@@ -1311,6 +1311,21 @@ def title_contract_instruction(title, enabled):
             "Не добавляй недоказанных фактов. Заголовок в тело статьи не вставляй.\n")
 
 
+def pinned_cinema_source_contract(checkpoints):
+    name = "inputs/cinema-review-source-contract.json"
+    expected = json_bytes({"schema": "zen-core/cinema-review-source-v1"})
+    prior = checkpoints.read(name)
+    if prior is not None:
+        if prior != expected:
+            raise UnsafeToTest("cinema_review_source_contract_invalid")
+        return True
+    if any(checkpoints.read(path) is not None for path in (
+            "requests/plan.json", "requests/plan.generation.json", "inputs/cinema-evidence.json")):
+        return False
+    checkpoints.save(name, expected)
+    return True
+
+
 def recover_science_title(spend, article, title, audit, findings, history_titles, cover, reserve):
     """Recheck a title-only correction after the original body and images passed."""
     body = canonical(article)
@@ -1361,6 +1376,7 @@ def evaluate_channel(channel, spend, save, report, index, path, catalogue, prior
     name = CHANNELS[channel]
     strict_title_contract = pinned_title_contract(checkpoints)
     cinema_review_contract = channel == "cinema" and strict_title_contract
+    cinema_source_contract = cinema_review_contract and pinned_cinema_source_contract(checkpoints)
     film = None
     film_registry = {}
     other_images = 7 if channel == "legends" and checkpoints is None else 0
@@ -1394,6 +1410,19 @@ def evaluate_channel(channel, spend, save, report, index, path, catalogue, prior
                 "Год переиздания не заменяет оригинальный. При нехватке кадров выбери другой допустимый фильм. "
                 "Укажи film_title, original_title, year, qid, format, spoilers и sources. "
                 "Приложи проверяемые URL студий или независимых источников о выбранной версии фильма.")
+        if cinema_source_contract:
+            mode += (" Включи в sources текстовый пресс-кит, синопсис студии или содержательную "
+                     "рецензию с описанием сцен. Галерея, постер и список титров не заменяют эти источники. "
+                     "При прочих равных выбирай фильм с готовыми ссылками reviewSources.")
+            manifest = "inputs/cinema-review-options.json"
+            frozen = checkpoints.read(manifest)
+            if frozen is None:
+                for option in film_options:
+                    if urls := review_source_urls(option):
+                        option["reviewSources"] = urls
+                checkpoints.save(manifest, json_bytes(film_options))
+            else:
+                film_options = json.loads(frozen)
     if channel == "science" and not resume:
         # Only offer topics with an implemented, source-backed schematic template.
         with_diagrams = [row for row in catalogue
@@ -1409,15 +1438,21 @@ def evaluate_channel(channel, spend, save, report, index, path, catalogue, prior
             raise UnsafeToTest("science_topic_without_verified_diagram_template")
     options = json.dumps([{"title": row["title"], "angle": row["angle"]} for row in catalogue],
                          ensure_ascii=False) if channel == "science" else json.dumps(film_options, ensure_ascii=False)
+    plan_schema = ('Верни JSON {"title":"заголовок","assignment":"задание и план",'
+                   '"source_topic":"точное название из каталога или пустая строка для мистики"}. ')
+    if cinema_source_contract:
+        plan_schema = ('Верни JSON {"title":"заголовок","assignment":"план",'
+                       '"film_title":"title из каталога","original_title":"original_title из каталога",'
+                       '"year":2025,"qid":"qid из каталога","format":"review",'
+                       '"spoilers":false,"sources":["URL"]}. ')
     raw_plan = resume["plan"] if resume else spend.chat(channel, "plan", "brain", (
         f"Канал «{name}». {mode} Выбери оригинальную тему. Выпусти постановку для Claude "
         "с коротким вступлением, планом ровно шести разделов и требованиями к сюжету или "
         "объяснению. Не повторяй темы из архива. "
-        'Верни JSON {"title":"заголовок","assignment":"задание и план",'
-        '"source_topic":"точное название из каталога или пустая строка для мистики"}. '
+        + plan_schema +
         f"Каталог {options}. Недавние темы {history_titles[-15:]}"
         + (f" Указания владельца: {checkpoints.instructions}" if checkpoints else "")
-    ), 1200, reserve=reserve)
+    ), 2000 if cinema_source_contract else 1200, reserve=reserve)
     save(f"{channel}/qwen-plan.json", json_bytes({"output": raw_plan, "sha256": digest(raw_plan)}))
     plan = object_response(raw_plan)
     if channel == "cinema":
@@ -1445,7 +1480,12 @@ def evaluate_channel(channel, spend, save, report, index, path, catalogue, prior
         raise UnsafeToTest("duplicate_topic")
     records = []
     if channel == "cinema":
-        verified = checkpoints.cinema_evidence(plan, film_registry, film_evidence)
+        source_verifier = film_evidence
+        if cinema_source_contract:
+            def source_verifier(plan, registry):
+                return film_evidence(plan, registry, require_review_sources=True)
+        report["stage"] = channel + "/source_evidence"
+        verified = checkpoints.cinema_evidence(plan, film_registry, source_verifier)
         film, records = verified["film"], verified["records"]
         mode = (f"Фильм {film['original_title']} ({film['year']}). Формат {verified['format']}. "
                 f"Спойлеры разрешены: {verified['spoilers']}. Соблюдай доступную глубину доказательств. "
@@ -1479,11 +1519,17 @@ def evaluate_channel(channel, spend, save, report, index, path, catalogue, prior
             raise UnsafeToTest("science_primary_sources_unavailable")
     if checkpoints:
         checkpoints.pass_stage("plan")
-    evidence = source_context(records)
+    evidence = ("\n\n".join(f"S{i} {row['url']}\n{row['text'][:6000]}"
+                            for i, row in enumerate(records[:3], 1))
+                if cinema_source_contract else source_context(records))
     rules = f"{policy_strict_rules() if checkpoints else policy_rules()} Ровно шесть разделов. Упомяни «{name}» в финальном призыве. {mode}"
     facts = ("Подтверждай утверждения только предоставленными первичными материалами. "
              "Не вставляй URL в текст и не добавляй непроверяемых чисел.\n" + evidence
              if records else "Поддерживай рамку художественного вымысла.")
+    if cinema_source_contract:
+        facts = ("Для событий фильма используй данные предоставленных студийных материалов и проверяемые "
+                 "описания сцен в редакционных источниках. Не заимствуй их оценки и формулировки. "
+                 "Не вставляй URL и не раскрывай развязку для обзора без спойлеров.\n" + evidence)
     report["stage"] = channel + "/draft"
     draft = resume["draft"] if resume else spend.chat(channel, "draft", "draft", (
         f"Напиши полную самостоятельную статью. {rules}\nТема: {title}\n"
@@ -1553,6 +1599,9 @@ def evaluate_channel(channel, spend, save, report, index, path, catalogue, prior
                   "как часть вымышленного сюжета. Укажи реальные внутренние противоречия, если "
                   "они есть. Источники для вымышленных событий не требуются, claims всегда []. "
                   "В визуальной инструкции зафиксируй постоянные признаки героев и локаций.")
+    if cinema_source_contract:
+        verify = verify.replace("англоязычного ПЕРВИЧНОГО ИСТОЧНИКА", "предоставленного англоязычного ИСТОЧНИКА")
+        verify += " Не выдавай авторскую оценку другого критика за факт или за наблюдение автора статьи."
     audit_sources = ("\n\n".join(f"S{i} {row['url']}\n{row['text'][:6500]}"
                                   for i, row in enumerate(records, 1)) if records else facts)
     def audit_text(candidate, operation):
