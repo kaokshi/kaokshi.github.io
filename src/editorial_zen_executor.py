@@ -56,7 +56,7 @@ def classify(step, role):
         step = step.removesuffix(ROUTERAI_LENGTH_RETRY_SUFFIX)
     if {"plan": "brain", "draft": "draft", "edit": "edit"}.get(step) == role:
         return step, "new_article" if step != "edit" else "required_correction", None
-    if step == "film-plan-correction" and role == "brain":
+    if step in {"film-plan-correction", "film-source-plan-correction"} and role == "brain":
         return "plan", "required_correction", None
     if re.fullmatch(r"edit-correction-[2-5]", step) and role == "edit":
         return "edit", "required_correction", None
@@ -558,6 +558,10 @@ class Session:
         if registry:
             self.save(key, json_bytes(registry))
         return registry
+
+    def cinema_unused_options(self, options):
+        used = self.core.access(lambda c: c.title_history(self.article, "cinema"))
+        return [row for row in options if not topic_duplicate_reason("cinema", cinema_key(row), used)]
 
     def cinema_correction_options(self, film, options):
         key = "inputs/cinema-correction-options.json"
