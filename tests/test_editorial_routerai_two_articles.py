@@ -1,11 +1,8 @@
 """Synthetic offline checks for the private editorial evaluation."""
 import base64
 from decimal import Decimal
-from io import BytesIO
 import unittest
 from unittest.mock import Mock, patch
-
-from PIL import Image
 
 from src import editorial_routerai_two_articles as two
 from src.editorial_length import length_policy
@@ -361,14 +358,7 @@ class TwoArticleTest(unittest.TestCase):
                                       [{"kind": "illustration"}], {0: {}}, [], 0)
 
     def test_seedream_assignment_skips_low_contrast_before_freezing_the_gallery(self):
-        low_contrast = Image.new("RGB", (480, 480), "gray")
-        distinct = low_contrast.copy()
-        distinct.paste("white", (240, 0, 480, 480))
-        samples = []
-        for image in (low_contrast, distinct):
-            buffer = BytesIO()
-            image.save(buffer, format="JPEG")
-            samples.append(buffer.getvalue())
+        low_contrast, distinct = b"synthetic low contrast image", b"synthetic distinct image"
         stored = {}
         checkpoint, spend = Mock(), Mock()
         checkpoint.read.side_effect = stored.get
@@ -376,17 +366,20 @@ class TwoArticleTest(unittest.TestCase):
         bad = "legends/attempts/image-00-seedream-recovery-attempt-1"
         good = "legends/attempts/image-01-seedream-recovery-attempt-1"
         metadata = {"kind": "illustration", "model": two.MODELS["image"], "ai_generated": True}
-        artifacts = {bad + ".jpeg": (samples[0], metadata), good + ".jpeg": (samples[1], metadata)}
+        artifacts = {bad + ".jpeg": (low_contrast, metadata), good + ".jpeg": (distinct, metadata)}
         checkpoint.read_attempt_asset.side_effect = lambda name, _: artifacts.get(name)
         article = {"intro": ["Synthetic cover anchor."], "sections": []}
         reply = {"images": [{"slot": 0, "candidate": 0, "subject": "Synthetic scene",
                              "brief": "Synthetic scene description", "anchor": "Synthetic cover anchor"}]}
         spend.chat.return_value = two.json_bytes(reply).decode()
-        _, assets = two.assign_saved_seedream(spend, checkpoint, article, "Synthetic title",
-                                             [{"kind": "illustration"}] * 2, {0: {}}, [], 0)
+        with (patch.object(two, "decode_candidate", side_effect=[ValueError("image_low_contrast"), (distinct, 25)]),
+              patch.object(two, "thumbnail", return_value="synthetic thumbnail"),
+              patch.object(two, "contact_sheet", return_value="synthetic contact sheet")):
+            _, assets = two.assign_saved_seedream(spend, checkpoint, article, "Synthetic title",
+                                                 [{"kind": "illustration"}] * 2, {0: {}}, [], 0)
         gallery = two.json.loads(stored["inputs/legends-seedream-assignment.json"])
-        self.assertEqual(gallery["candidates"], [{"sha": two.digest(samples[1]), "path": good, "slots": [1]}])
-        self.assertEqual(assets, {0: (samples[1], metadata)})
+        self.assertEqual(gallery["candidates"], [{"sha": two.digest(distinct), "path": good, "slots": [1]}])
+        self.assertEqual(assets, {0: (distinct, metadata)})
 
     def test_archived_diagram_repair_requires_a_verified_source_and_exact_slot_anchor(self):
         article = {"intro": ["Synthetic anchor for the cover."], "sections": []}
