@@ -305,6 +305,11 @@ class TwoArticleTest(unittest.TestCase):
             self.assertEqual(images[0][1]["rights_status"], "license_metadata_verified")
 
     def test_archived_nps_detail_requires_the_approved_macro_subject(self):
+        from src.editorial_zen_executor import classify
+
+        for review in ("qas", "scene-review"):
+            self.assertEqual(classify(f"image-02-nps-detail-recovery-attempt-1-{review}", "brain"),
+                             ("images", "required_check", None))
         checkpoint = Mock()
         checkpoint.read.return_value = None
         source = [{"url": two.CAVE_SOURCE, "status": "accessible"}]
