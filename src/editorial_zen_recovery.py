@@ -44,6 +44,23 @@ def archived_photo_release_reason(plan, article, stage, reason):
                      and article == "agent:733d32d2-8818-4686-bf8c-69ff8e62172d/science/1")))
 
 
+def archived_science_visual_release_reason(plan, article, stage, reason):
+    return (plan.get("lengthPolicy", "v1") == "v1" and stage == "qa"
+            and article.split("/")[1:2] == ["science"] and reason == "article_visual_review_rejected")
+
+
+def release_archived_science_visual(core, article):
+    """Owner-confirmed replay of completed legacy image sets, not new orders."""
+    plan, stage = core.article_work(article)
+    state = recovery_status(core, article)
+    reason = "article_visual_review_rejected"
+    if (not archived_science_visual_release_reason(plan, article, stage, reason)
+            or state.get("reason") != reason
+            or state.get("acceptedImageSlots") != list(range(7))):
+        raise CoreBlocked("recovery_reason_not_releasable")
+    return release_blocked_stage(core, article, "qa", reason, confirm=True)
+
+
 def recovery_status(core, article):
     plan, stage = core.article_work(article)
     if stage is None:
@@ -61,7 +78,8 @@ def recovery_status(core, article):
     reason = result.get("reason")
     if (reason not in TRANSIENT and reason not in OWNER_ONLY
             and not cinema_scoped_release_reason(article, stage, reason)
-            and not archived_photo_release_reason(plan, article, stage, reason)):
+            and not archived_photo_release_reason(plan, article, stage, reason)
+            and not archived_science_visual_release_reason(plan, article, stage, reason)):
         return {**base, "status": "blocked", "reason": reason or "unknown_failure_requires_review"}
     return {**base, "status": "recheck_required", "reason": reason}
 
@@ -144,7 +162,8 @@ def release_blocked_stage(core, article, stage, reason, *, confirm=False):
     if (reason not in OWNER_RELEASE and reason not in OWNER_FORCE_RELEASE
             and not cinema_scoped_release_reason(article, stage, reason)):
         plan, _ = core.article_work(article)
-        if not archived_photo_release_reason(plan, article, stage, reason):
+        if (not archived_photo_release_reason(plan, article, stage, reason)
+                and not archived_science_visual_release_reason(plan, article, stage, reason)):
             raise CoreBlocked("recovery_reason_not_releasable")
     if reason == "routerai_http_429":
         # Explicit owner release is limited to the exact gallery whose

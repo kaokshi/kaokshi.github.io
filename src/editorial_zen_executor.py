@@ -23,7 +23,7 @@ from .editorial_review import qa, sources
 from .editorial_no_repeat import topic_duplicate_reason
 from .editorial_routerai import UnsafeToTest, call, credits
 from .editorial_routerai_two_articles import (ARCHIVED_DIAGRAM_ROUND, ARCHIVED_PHOTO_ROUND, MODELS, ROOT,
-                                              SCIENCE_SOURCE_EDITOR, SCIENCE_SOURCE_EDITOR_FINAL,
+                                              SCIENCE_ORDERED_VISUAL_REVIEW, SCIENCE_SOURCE_EDITOR, SCIENCE_SOURCE_EDITOR_FINAL,
                                               SCIENCE_SOURCE_REVIEW, SCIENCE_SOURCE_REVIEW_FINAL,
                                               SCIENCE_SOURCE_SECOND_OPINION, SEEDREAM_ASSIGNMENT,
                                               SYSTEM, ROUTERAI_LENGTH_RETRY_SUFFIX, Spend, chat_payload, cinema_key, evaluate_channel, json_bytes,
@@ -68,7 +68,7 @@ def classify(step, role):
         return "visual_plan", "required_correction", None
     if (step in {"editorial_and_image_plan", "image-plan-correction"} or re.fullmatch(r"audit-correction-[2-5]-qa", step)) and role == "brain":
         return "visual_plan", "required_check", None
-    if step == "article_visual_review" and role == "brain":
+    if (step, role) in {("article_visual_review", "brain"), (SCIENCE_ORDERED_VISUAL_REVIEW, "draft")}:
         return "qa", "required_check", None
     if step == "science-plan-photo-recovery" and role == "brain":
         return "visual_plan", "required_check", None

@@ -2,7 +2,7 @@ import json
 import unittest
 from contextlib import closing
 
-from src.editorial_zen_chat_resume import REQUEST, RECEIPTS, CLAIMS, RETRY_SCHEMA, LEGENDS_RETRY_SCHEMA, VISUAL_RETRY_SCHEMA, SEEDREAM_RECOVERY_SCHEMA, validate, preflight, process
+from src.editorial_zen_chat_resume import REQUEST, RECEIPTS, CLAIMS, RETRY_SCHEMA, LEGENDS_RETRY_SCHEMA, VISUAL_RETRY_SCHEMA, SEEDREAM_RECOVERY_SCHEMA, SCIENCE_REVIEW_SCHEMA, validate, preflight, process
 from src.editorial_plan_contract import LEGENDS_ASSIGNMENT_MAX, LEGENDS_PLAN_REASON, LEGENDS_VISUAL_REASON, STYLE_MAX, verify_paid_legends_plan
 from src.editorial_zen_cloud import CloudCore
 from src.editorial_zen_chat_mailbox import encode
@@ -268,6 +268,43 @@ class ChatResumeTest(unittest.TestCase):
         payload = preflight(store, row, "", bridge=bridge, guard_factory=guard)
         self.assertEqual(payload["inputs"]["release_stages"], "cinema/1:images:routerai_http_429")
         self.assertEqual(store.data[STATE], ledger)
+
+    def test_archived_science_visual_retry_keeps_images_and_requires_legacy_scope(self):
+        row = request(schema=SCIENCE_REVIEW_SCHEMA, command="retry_archived_science_visual",
+                      articles=["science/1"])
+        self.assertEqual(validate(encode(row)), row)
+        for articles in (["legends/1"], ["science/1", "science/2", "science/3"]):
+            with self.assertRaises(CoreBlocked):
+                validate(encode({**row, "articles": articles}))
+        core = Core(":memory:", checkpoint=fixture_ledger())
+        with closing(core.db):
+            article = JOB + "/science/1"
+            for stage in ("plan", "draft", "edit", "visual_plan", "images"):
+                core.stage_result(article, stage, {"status": "passed"})
+            core.stage_result(article, "qa", {"status": "blocked",
+                                              "reason": "article_visual_review_rejected"})
+            with core.db:
+                for slot in range(7):
+                    core.db.execute("INSERT INTO images VALUES (?,?,?)", (article, slot, "{}"))
+            guard = lambda *a: lambda *b: 0
+            with self.assertRaises(CoreBlocked):
+                preflight(Store(row, core.db.serialize()), row, "", bridge=bridge, guard_factory=guard)
+            with core.db:
+                intent = json.loads(core.db.execute("SELECT intent FROM jobs WHERE id=?", (JOB,)).fetchone()[0])
+                intent["lengthPolicy"] = "v1"
+                core.db.execute("UPDATE jobs SET intent=? WHERE id=?", (json.dumps(intent), JOB))
+            ledger = core.db.serialize()
+            store = Store(row, ledger)
+            payload = preflight(store, row, "", bridge=bridge, guard_factory=guard)
+            self.assertEqual(payload["inputs"]["release_stages"],
+                             "science/1:qa:article_visual_review_rejected")
+            self.assertEqual(payload["inputs"]["resume_ledger_revision"], REV)
+            self.assertEqual(payload["inputs"]["pilot_passes"], "auto")
+            self.assertEqual(store.data[STATE], ledger)
+            with core.db:
+                core.db.execute("DELETE FROM images WHERE article=? AND slot=6", (article,))
+            with self.assertRaisesRegex(CoreBlocked, "recovery_reason_not_releasable"):
+                preflight(Store(row, core.db.serialize()), row, "", bridge=bridge, guard_factory=guard)
 
     def test_scoped_paid_legends_replay(self):
         row = request(schema=LEGENDS_RETRY_SCHEMA, command="replay_legends_plan",

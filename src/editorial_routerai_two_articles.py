@@ -340,9 +340,11 @@ def thumbnail(image, max_side=384):
     return "data:image/jpeg;base64," + base64.b64encode(buffer.getvalue()).decode()
 
 
-def check_text(raw, channel, history, final=False, *, strict=False, standard_cinema=False):
+def check_text(raw, channel, history, final=False, *, strict=False, standard_cinema=False, reader_headings=False):
     article = parse_article(raw)
     checks = structural_checks(article, history)
+    if reader_headings:
+        checks["issues"].extend(editorial_review.working_heading_issues(article))
     if (standard_cinema or (strict and active_policy() == "v1")) and checks["chars_without_spaces"] > 6000 and not any(
             issue.startswith("article_length:") for issue in checks["issues"]):
         checks["issues"].append("article_length_exceeds_6000")
@@ -1362,6 +1364,7 @@ SCIENCE_SOURCE_REVIEW = "science-source-asset-review"
 SCIENCE_SOURCE_EDITOR_FINAL = "science-source-asset-editor-final"
 SCIENCE_SOURCE_REVIEW_FINAL = "science-source-asset-review-final"
 SCIENCE_SOURCE_SECOND_OPINION = "source-second-opinion"
+SCIENCE_ORDERED_VISUAL_REVIEW = "science-ordered-visual-review"
 
 
 def science_source_second_opinion(spend, checkpoints, stage, scene, text, metadata, raw, verdict, reserve):
@@ -1982,17 +1985,57 @@ def illustrate(spend, save, report, channel, article, title, visual, scenes, ind
     return rows, previews, failed
 
 
-def contact_sheet(previews):
-    from PIL import Image
+def contact_sheet(previews, *, numbered=False):
+    from PIL import Image, ImageDraw
 
     sheet = Image.new("RGB", (768, 512), "white")
     for slot, preview in enumerate(previews):
         image = Image.open(io.BytesIO(base64.b64decode(preview.split(",", 1)[1])))
-        image.thumbnail((192, 256))
-        sheet.paste(image, ((slot % 4) * 192, (slot // 4) * 256))
+        image.thumbnail((192, 238 if numbered else 256))
+        x, y = (slot % 4) * 192, (slot // 4) * 256
+        sheet.paste(image, (x, y + 18 if numbered else y))
+        if numbered:
+            ImageDraw.Draw(sheet).text((x + 5, y + 3), f"Slot {slot}", fill="black")
     buffer = io.BytesIO()
     sheet.save(buffer, format="JPEG", quality=82)
     return "data:image/jpeg;base64," + base64.b64encode(buffer.getvalue()).decode()
+
+
+def science_ordered_visual_review(spend, article, title, rows, previews, reserve):
+    expected = list(range(len(article["sections"]) + 1))
+    if (len(rows) != len(expected) or len(previews) != len(expected)
+            or any(row.get("file") != f"image-{slot:02d}.jpg" or row.get("section") != max(1, slot)
+                   for slot, row in zip(expected, rows))
+            or len({row.get("sha256") for row in rows}) != len(rows)
+            or any(row.get("rights_status") not in {"license_metadata_verified", "original_programmatic_graphic"}
+                   for row in rows)):
+        return {"passed": False, "reason": "invalid_ordered_review_assets"}
+    sections = [{"heading": title, "paragraphs": article["intro"]}, *article["sections"]]
+    context = [{"slot": slot, "heading": section["heading"], "text": " ".join(section["paragraphs"]),
+                "kind": row["kind"], "scene": row["scene"]}
+               for slot, section, row in zip(expected, sections, rows)]
+    try:
+        result = object_response(spend.chat("science", SCIENCE_ORDERED_VISUAL_REVIEW, "draft", (
+            "Проверь весь набор иллюстраций в уже заданном порядке. На каждом изображении контактного "
+            "листа напечатан номер Slot. Сопоставляй его только с записью с тем же номером. Slot 0 — обложка, "
+            "а номера 1 и выше — разделы. Для каждой пары проверь соответствие видимого содержания заголовку "
+            "и тексту, отсутствие повторов и читаемость. Выбери лучшую обложку в рамках всей статьи. "
+            "Фотографии и схемы допустимы в одной статье. Не засчитывай сцену, если изображение "
+            "лишь похоже по стилю или показывает тему другого раздела. "
+            'Верни JSON {"passed":boolean,"best_cover_slot":число,"issues":[строки],'
+            '"matches":[{"slot":0,"match":boolean,"evidence":"конкретная видимая связь или дефект"}]}. '
+            f"Пары: {json.dumps(context, ensure_ascii=False)}"
+        ), 1500, pictures=(contact_sheet(previews, numbered=True),), reserve=reserve))
+    except UnsafeToTest as exc:
+        return {"passed": False, "reason": safe_reason(exc)}
+    matches = result.get("matches")
+    result["passed"] = (result.get("passed") is True and result.get("issues") == []
+                        and type(result.get("best_cover_slot")) is int and result["best_cover_slot"] == 0
+                        and isinstance(matches, list) and len(matches) == len(expected)
+                        and all(isinstance(row, dict) and type(row.get("slot")) is int and row.get("match") is True
+                                and isinstance(row.get("evidence"), str) and row["evidence"].strip() for row in matches)
+                        and {row["slot"] for row in matches} == set(expected))
+    return result
 
 
 def render(article, title, cover, pictures, records, *, private_preview=False, channel=None):
@@ -2117,6 +2160,27 @@ def apply_editorial_patches(text, reply):
         cursor = end
     updated.append(text[cursor:])
     return "".join(updated)
+
+
+def pinned_reader_heading_contract(checkpoints):
+    """Pin new prose instructions before any paid text operation."""
+    if checkpoints is None or active_policy() != "v3":
+        return False
+    key = "inputs/reader-heading-contract.json"
+    contract = json_bytes({"schema": "zen-core/reader-heading-v1"})
+    saved = checkpoints.read(key)
+    if saved is not None:
+        if saved != contract:
+            raise UnsafeToTest("reader_heading_contract_invalid")
+        return True
+    # Match the existing versioned editorial contracts: an old paid plan
+    # or draft must replay with exactly its historical instructions.
+    if any(checkpoints.read(f"requests/{stage}{suffix}") is not None
+           for stage in ("plan", "draft", "edit", "editorial_and_image_plan")
+           for suffix in (".json", ".generation.json", ".claudy-before.json")):
+        return False
+    checkpoints.save(key, contract)
+    return True
 
 
 def pinned_title_contract(checkpoints):
@@ -2300,6 +2364,7 @@ def cinema_evidence_with_replacement(spend, checkpoints, plan, options, registry
 
 def evaluate_channel(channel, spend, save, report, index, path, catalogue, prior, resume, *, checkpoints=None):
     name = CHANNELS[channel]
+    reader_headings = bool(not resume and pinned_reader_heading_contract(checkpoints))
     strict_title_contract = pinned_title_contract(checkpoints)
     patch_contract = bool(checkpoints and not resume and pinned_editorial_patch_contract(checkpoints))
     cinema_review_contract = channel == "cinema" and strict_title_contract
@@ -2478,6 +2543,8 @@ def evaluate_channel(channel, spend, save, report, index, path, catalogue, prior
         facts = ("Для событий фильма используй данные предоставленных студийных материалов и проверяемые "
                  "описания сцен в редакционных источниках. Не заимствуй их оценки и формулировки. "
                  "Не вставляй URL и не раскрывай развязку для обзора без спойлеров.\n" + evidence)
+    if reader_headings:
+        rules += editorial_review.READER_HEADING_RULE
     if cinema_source_contract >= 2:
         rules += " В тексте оставь только заголовки и абзацы. Не вставляй обозначения будущих иллюстраций."
     report["stage"] = channel + "/draft"
@@ -2487,7 +2554,7 @@ def evaluate_channel(channel, spend, save, report, index, path, catalogue, prior
     ), 3600, reserve=reserve)
     save(f"{channel}/claude-draft.md", draft.encode())
     _, draft_checks = check_text(draft, channel, history_text, strict=bool(checkpoints),
-                                 standard_cinema=cinema_review_contract)
+                                 standard_cinema=cinema_review_contract, reader_headings=reader_headings)
     save(f"{channel}/claude-qa.json", json_bytes(draft_checks))
     if checkpoints:
         checkpoints.pass_stage("draft")
@@ -2501,7 +2568,7 @@ def evaluate_channel(channel, spend, save, report, index, path, catalogue, prior
     save(f"{channel}/deepseek-edited.md", revised.encode())
     report["stage"] = channel + "/text_qa"
     article, checks = check_text(revised, channel, history_text, final=True, strict=bool(checkpoints),
-                                 standard_cinema=cinema_review_contract)
+                                 standard_cinema=cinema_review_contract, reader_headings=reader_headings)
     if len(article["sections"]) != 6:
         checks["issues"].append("requires_exactly_six_sections")
     edit_attempts = 1
@@ -2526,7 +2593,7 @@ def evaluate_channel(channel, spend, save, report, index, path, catalogue, prior
                     continue
             save(f"{channel}/deepseek-correction-{attempt}.md", candidate.encode())
             candidate_article, candidate_checks = check_text(candidate, channel, history_text, final=True,
-                                                             strict=True, standard_cinema=cinema_review_contract)
+                                                             strict=True, standard_cinema=cinema_review_contract, reader_headings=reader_headings)
             if len(candidate_article["sections"]) != 6:
                 candidate_checks["issues"].append("requires_exactly_six_sections")
             save(f"{channel}/deepseek-correction-{attempt}-qa.json", json_bytes(candidate_checks))
@@ -2663,7 +2730,7 @@ def evaluate_channel(channel, spend, save, report, index, path, catalogue, prior
                     continue
             save(f"{channel}/deepseek-audit-correction-{edit_attempts}.md", reviewed.encode())
             candidate, candidate_checks = check_text(reviewed, channel, history_text, final=True, strict=True,
-                                                     standard_cinema=cinema_review_contract)
+                                                     standard_cinema=cinema_review_contract, reader_headings=reader_headings)
             if digest(reviewed) == digest(revised) or len(candidate["sections"]) != 6 or candidate_checks["issues"]:
                 save(f"{channel}/audit-correction-{edit_attempts}-qa.json", json_bytes(candidate_checks))
                 continue
@@ -3054,15 +3121,29 @@ def evaluate_channel(channel, spend, save, report, index, path, catalogue, prior
     ), 1000, pictures=(contact_sheet(previews),), reserve=other_images * spend.image_price))
     good = (review.get("passed") is True and review.get("issues") == []
             and type(review.get("best_cover_slot")) is int and review["best_cover_slot"] == 0)
+    ordered_review = None
+    models = getattr(spend, "models", MODELS)
+    reviewer = models.get("draft", "")
+    if (not good and checkpoints and channel == "science" and active_policy() == "v1"
+            and review.get("passed") is False and type(review.get("best_cover_slot")) is int
+            and review["best_cover_slot"] == 0 and reviewer.startswith(("anthropic/claude-", "google/gemini-"))
+            and reviewer != models.get("visual_plan", models.get("brain"))):
+        report["stage"] = channel + "/" + SCIENCE_ORDERED_VISUAL_REVIEW
+        ordered_review = science_ordered_visual_review(
+            spend, article, title, rows, previews, other_images * spend.image_price)
+        good = ordered_review["passed"]
     if active_policy() != "v1" and not good and isinstance(review.get("issues"), list):
         # Owner decision 2026-11-29: every image already passed its own check; the
         # whole-set review is advisory for new orders and is kept in image-qa.json.
         good = True
     status["image_qa"] = "passed" if good else "failed"
-    save(f"{channel}/image-qa.json", json_bytes({"status": status["image_qa"], "qwen": review,
-                                                "accepted_images": rows}))
+    image_report = {"status": status["image_qa"], "qwen": review, "accepted_images": rows}
+    if ordered_review is not None:
+        image_report["ordered_review"] = ordered_review
+    save(f"{channel}/image-qa.json", json_bytes(image_report))
     if not good:
-        status["blocker"] = {"stage": report["stage"], "reason": "article_visual_review_rejected",
+        status["blocker"] = {"stage": report["stage"], "reason": ("article_ordered_visual_review_rejected"
+                             if ordered_review is not None else "article_visual_review_rejected"),
                              "model": getattr(spend, "last_call", {}).get("model"), "attempt": 1,
                              "recommended_action": "review_contact_sheet_findings"}
         return
