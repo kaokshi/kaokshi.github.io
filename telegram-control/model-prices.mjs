@@ -18,7 +18,8 @@ export function verifiedCatalogue(defaults,snapshot,now=Date.now()){
   if(!fresh)return unverified;
   if(counts.get(base.id)!==1)return {...unverified,available:false};
   const row=rows.find(x=>x?.id===base.id);
-  const fields=base.capability==="image"?{image_output:"image"}:base.capability==="text"?{prompt:"token",completion:"token"}:null;
+  const fields=base.id==="openai/gpt-image-2.5-sunburst"?{image_output:"token",prompt:"token"}
+   :base.capability==="image"?{image_output:"image"}:base.capability==="text"?{prompt:"token",completion:"token"}:null;
   if(!fields)return {...unverified,available:false};
   const pricing={};
   for(const [key,unit] of Object.entries(fields)){

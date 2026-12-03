@@ -21,7 +21,7 @@ from .editorial_length import DEFAULT_POLICY, length_policy
 from .editorial_http import Blocked
 from .editorial_review import qa, sources
 from .editorial_no_repeat import topic_duplicate_reason
-from .editorial_routerai import UnsafeToTest, call, credits
+from .editorial_routerai import SUNBURST, WRITE_MODELS, UnsafeToTest, call, credits
 from .editorial_routerai_two_articles import (ARCHIVED_DIAGRAM_ROUND, ARCHIVED_PHOTO_ROUND, MODELS, ROOT,
                                               SCIENCE_ORDERED_VISUAL_REVIEW, SCIENCE_SOURCE_EDITOR, SCIENCE_SOURCE_EDITOR_FINAL,
                                               SCIENCE_SOURCE_REVIEW, SCIENCE_SOURCE_REVIEW_FINAL,
@@ -142,16 +142,15 @@ class MeteredRouter(Spend):
         spec = getattr(session, "plan", {}).get("editorialSettings")
         if spec is not None:
             from .editorial_zen_core import validate_editorial_settings
-            from .editorial_routerai import WRITE_MODELS
             checked = validate_editorial_settings(spec)
             selected = checked["models"]["value"]
             self.reasoning = {**checked["reasoning"], "brain": checked["reasoning"]["plan"]}
             # The visual plan and the image stage use their own pinned models;
             # a distinct visual model is allowed as long as the transport allows it.
-            if selected["images"] != MODELS["image"]:
+            if selected["images"] not in WRITE_MODELS["/images"]:
                 raise CoreBlocked("unsupported_pinned_model_route")
             self.models.update(brain=selected["plan"], draft=selected["draft"], edit=selected["edit"],
-                                visual_plan=selected["visual_plan"])
+                                visual_plan=selected["visual_plan"], image=selected["images"])
             if "providers" in checked:
                 pinned = checked["providers"]
                 self.providers = {role: "claudy" for role, name in (("brain", "plan"), ("draft", "draft"),
@@ -177,7 +176,21 @@ class MeteredRouter(Spend):
                 self.prices[row["id"]] = row
         if not required <= self.prices.keys():
             raise CoreBlocked("required_model_missing_in_catalog")
-        self.image_quote = self.price("image", "image_output", "image") if use_seedream else 0
+        image_model = self.models["image"]
+        self.image_quote = 0
+        if use_seedream:
+            if image_model == SUNBURST:
+                row = self.prices[image_model]
+                if ("16:9" not in row.get("supported_aspect_ratios", [])
+                        or "1K" not in row.get("supported_image_sizes", [])
+                        or "medium" not in row.get("supported_qualities", [])):
+                    raise CoreBlocked("sunburst_image_settings_unavailable")
+                # 1K medium used about 280 output tokens in the private benchmark.
+                # Reserve 1,800 (the documented 1K high square reference), plus the
+                # existing billing margin and a bound for the actual prompt.
+                self.image_quote = 1800 * self.price("image", "image_output", "token")
+            else:
+                self.image_quote = self.price("image", "image_output", "image")
         self.image_prompt_price = (self.price("image", "prompt", "token") if use_seedream
                                    and "prompt" in self.prices[self.models["image"]]["pricing"] else 0)
         self.image_price = image_bound(self.image_quote, "", self.image_prompt_price) if use_seedream else 0
@@ -362,6 +375,8 @@ class MeteredRouter(Spend):
 
     def request(self, channel, stage, role, path, payload, bound, *, reserve=0, retain_image=None):
         if role == "image":
+            if self.models["image"] == SUNBURST:
+                payload = {**payload, "aspect_ratio": "16:9", "quality": "medium"}
             if not self.image_price:
                 raise CoreBlocked("paid_image_generation_disabled")
             bound = max(bound, image_bound(self.image_quote, payload["prompt"], self.image_prompt_price))
@@ -380,7 +395,12 @@ class MeteredRouter(Spend):
                 raise Pause("pilot_paid_call_deadline")
             self.session.permit(phase)
             if role == "image":
-                verify_seed_route(self.token, self.transport)
+                if self.models["image"] == SUNBURST:
+                    route = self.transport("/models/" + SUNBURST + "/endpoints", self.token).get("data", {})
+                    if not any(row.get("provider_name") == "OpenAI" for row in route.get("endpoints", [])):
+                        raise CoreBlocked("sunburst_route_unverified")
+                else:
+                    verify_seed_route(self.token, self.transport)
             if self.balance(self.token) < bound + reserve:
                 raise CoreBlocked("routerai_balance_insufficient")
             self.session.core.access(
@@ -739,9 +759,12 @@ class Session:
         self.save(key, json_bytes({"legacyPhotoPlan": legacy}))
         return legacy
 
+    def pinned_image_model(self):
+        return self.plan.get("editorialSettings", {}).get("models", {}).get("value", {}).get("images", MODELS["image"])
+
     def require_seedream_artifact(self, row):
         if self.seedream_only and not (row.get("kind") == "illustration"
-                                      and row.get("model") == MODELS["image"]
+                                      and row.get("model") == self.pinned_image_model()
                                       and row.get("ai_generated") is True):
             raise CoreBlocked("legends_seedream_illustration_required")
 
@@ -832,7 +855,7 @@ class Session:
             del checks["rights"]
             checks["generated_image_provenance"] = all(
                 row.get("source") == "RouterAI" and row.get("rights_status") == "rights_review_pending"
-                if row.get("model") == MODELS["image"] else
+                if row.get("model") in WRITE_MODELS["/images"] else
                 (row.get("rights_status") in {"license_metadata_verified", "original_programmatic_graphic"}
                  or private_review and private_photo_provenance(row))
                 for row in rows)
@@ -841,8 +864,8 @@ class Session:
             checks["photo_provenance"] = all(private_photo_provenance(row) for row in pending_photos)
             checks["other_image_rights"] = all(
                 row.get("rights_status") in {"license_metadata_verified", "original_programmatic_graphic"}
-                or row in pending_photos or (row.get("model") == MODELS["image"]
-                                             and (seed_verified or self.seedream_private))
+                or row in pending_photos or (row.get("model") in WRITE_MODELS["/images"]
+                                             and (self.seedream_private or (seed_verified and row.get("model") == MODELS["image"])))
                 for row in rows)
         statuses = {key: "passed" if ok else "blocked" for key, ok in checks.items()}
         if not all(checks.values()):
@@ -873,7 +896,8 @@ def execute(core, article, token, *, target=None, transport=call, balance=credit
                                     and session.plan.get("lengthPolicy") in {"v2", "v3"})
     if image_policy not in {"licensed_photos", "seedream"}:
         raise CoreBlocked("invalid_image_sources")
-    if image_policy == "seedream" and not seed_rights_verified(core.store):
+    if image_policy == "seedream" and (session.pinned_image_model() != MODELS["image"]
+                                       or not seed_rights_verified(core.store)):
         raise CoreBlocked("seedream_commercial_terms_unverified")
     channels = image_config.get("seedream_channels", [])
     if not isinstance(channels, list) or any(c not in ("legends", "science") for c in channels):
@@ -881,7 +905,8 @@ def execute(core, article, token, *, target=None, transport=call, balance=credit
     session.seedream_only = session.channel == "legends"
     session.seedream_private = image_policy != "seedream" and (
         session.seedream_only or (session.channel in channels and session.plan.get("lengthPolicy") in {"v2", "v3"}))
-    if session.seedream_only and session.plan.get("lengthPolicy", DEFAULT_POLICY) == "v1":
+    if (session.seedream_only and session.pinned_image_model() == MODELS["image"]
+            and session.plan.get("lengthPolicy", DEFAULT_POLICY) == "v1"):
         session.legacy_seedream_recovery = session.pin_legacy_legends_images()
     router = MeteredRouter(session, token, transport=transport, balance=balance,
                            use_seedream=image_policy == "seedream" or session.seedream_private,

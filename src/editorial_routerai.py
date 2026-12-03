@@ -10,6 +10,7 @@ from urllib.request import Request, build_opener
 from .editorial_http import NoRedirect
 
 BASE = "https://routerai.ru/api/v1"
+SUNBURST = "openai/gpt-image-2.5-sunburst"
 MODELS = {
     "brain": "qwen/qwen3.6-plus",
     "draft": "anthropic/claude-sonnet-5.5",
@@ -26,10 +27,10 @@ TEXT_CANDIDATES = {
     "anthropic/claude-opus-5.5",
     "deepseek/deepseek-v4-pro-0813",
 }
-READ_PATHS = {"/models", "/credits", "/models/" + MODELS["image"] + "/endpoints"}
+READ_PATHS = {"/models", "/credits", "/models/" + MODELS["image"] + "/endpoints", "/models/" + SUNBURST + "/endpoints"}
 WRITE_MODELS = {
     "/chat/completions": set(TEXT_CANDIDATES),
-    "/images": {MODELS["image"]},
+    "/images": {MODELS["image"], SUNBURST},
 }
 
 

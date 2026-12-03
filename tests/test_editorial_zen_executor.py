@@ -509,6 +509,47 @@ class ExecutorTest(unittest.TestCase):
     def plan(self, router, message="fixture"):
         return router.request("legends", "plan", "brain", "/chat/completions", {"prompt": message}, 2)
 
+    def test_sunburst_generation_is_pinned_metered_and_replayed(self):
+        from src.editorial_routerai import SUNBURST
+        from src.editorial_zen_core import settings_canonical
+
+        models = {"plan": MODELS["brain"], "draft": MODELS["draft"], "edit": MODELS["edit"],
+                  "visual_plan": MODELS["brain"], "images": SUNBURST}
+        reasoning = {role: "off" for role in models}
+        import hashlib
+        settings = {"models": {"revision": 7, "value": models,
+                               "hash": hashlib.sha256(settings_canonical(models, reasoning).encode()).hexdigest()},
+                    "reasoning": reasoning}
+        intent = {**self.intent, "id": "sunburst-fixture", "editorialSettings": settings}
+        self.cloud.access(lambda c: c.submit(intent), change=True)
+        article = "sunburst-fixture/legends/1"
+        for stage in ("plan", "draft", "edit", "visual_plan"):
+            self.cloud.access(lambda core: core.stage_result(article, stage, {"status": "passed"}), change=True)
+
+        def transport(path, token, payload=None, **kwargs):
+            if path == "/models":
+                rows = self.transport(path, token)["data"]
+                rows.append({"id": SUNBURST, "pricing": {"image_output": "0.0032", "prompt": "0.0005"},
+                             "pricing_units": {"image_output": "token", "prompt": "token"},
+                             "supported_aspect_ratios": ["16:9"], "supported_image_sizes": ["1K"],
+                             "supported_qualities": ["medium"]})
+                return {"data": rows}
+            if path.endswith("/endpoints"):
+                return {"data": {"endpoints": [{"provider_name": "OpenAI"}]}}
+            self.calls.append((path, payload))
+            return {"usage": {"cost": "0.94"}, "data": [{"b64_json": "Zml4dHVyZQ=="}]}
+
+        retained = []
+        for _ in range(2):
+            session = Session(CloudCore(self.store), article)
+            router = MeteredRouter(session, "fixture", transport=transport, balance=lambda _: 100)
+            router.generate("legends", "image-00-attempt-1", "fixture", 0, retained.append)
+        self.assertEqual(self.calls, [("/images", {
+            "model": SUNBURST, "prompt": "fixture", "n": 1, "aspect_ratio": "16:9",
+            "resolution": "1K", "output_format": "jpeg", "quality": "medium"})])
+        self.assertEqual(retained, [b"fixture", b"fixture"])
+        self.assertEqual(self.cloud.access(lambda c: c.snapshot())["budget"]["meteredRub"], "0.94")
+
     def test_account_hold_closes_after_settlement_and_recovers_lost_close(self):
         events = []
         def account(action, job_id, operation, outcome=None):

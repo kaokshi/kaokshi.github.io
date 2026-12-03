@@ -12,7 +12,7 @@ from urllib.request import Request
 from .editorial_zen_transport import bridge_opener
 from .editorial_zen_cloud import GitHubStore, STATE
 from .editorial_zen_core import Core, CoreBlocked, validate_editorial_settings
-from .editorial_routerai import call as routerai_read
+from .editorial_routerai import SUNBURST, call as routerai_read
 
 REQUEST = "chat-control/request.json"
 RECEIPTS = "chat-control/receipts/"
@@ -122,12 +122,17 @@ def model_readiness(store, secret, target, *, bridge=bridge_read, provider=route
                         catalogue[model] = {"available": False, "priceVerified": False}
                         continue
                     row = matches[0]
-                    fields = {"image_output": "image"} if model == target["images"] else {"prompt": "token", "completion": "token"}
+                    if model == SUNBURST:
+                        fields = {"image_output": "token", "prompt": "token"}
+                    elif model == target["images"]:
+                        fields = {"image_output": "image"}
+                    else:
+                        fields = {"prompt": "token", "completion": "token"}
                     verified = True
                     for k, unit in fields.items():
                         try:
                             value = Decimal(str(row["pricing"][k]))
-                            if not value.is_finite() or value < 0 or (unit == "image" and value <= 0) or row["pricing_units"][k] != unit:
+                            if not value.is_finite() or value < 0 or (k == "image_output" and value <= 0) or row["pricing_units"][k] != unit:
                                 verified = False
                         except (KeyError, TypeError, ArithmeticError, ValueError):
                             verified = False

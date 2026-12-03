@@ -48,13 +48,13 @@ test("Gemini can be selected in a new verified revision without changing revisio
  assert.equal(old.models.revision,0);
 });
 
-test("every role lists the text candidates and the image role only the image model", () => {
+test("every role lists the text candidates and the image role only image models", () => {
  const plan = ROLES.find(r => r.id === "plan");
  assert.ok(plan.candidates.includes("anthropic/claude-opus-5.5"));
  assert.ok(plan.candidates.includes("anthropic/claude-haiku-5.5"));
  assert.ok(plan.candidates.includes("qwen/qwen3.6-plus"));
  const images = ROLES.find(r => r.id === "images");
- assert.deepEqual(images.candidates, ["bytedance-seed/seedream-5-0-flash"]);
+ assert.deepEqual(images.candidates, ["bytedance-seed/seedream-5-0-flash", "openai/gpt-image-2.5-sunburst"]);
 });
 
 test("the owner may pick a different Claude model for a text role", () => {

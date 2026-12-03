@@ -15,7 +15,7 @@
     "draft": "google/gemini-3.5-flash",
     "edit": "anthropic/claude-sonnet-5.5",
     "visual_plan": "anthropic/claude-sonnet-5.5",
-    "images": "bytedance-seed/seedream-5-0-flash"
+    "images": "openai/gpt-image-2.5-sunburst"
   },
   "execution_enabled": false,
   "publication_enabled": false,
