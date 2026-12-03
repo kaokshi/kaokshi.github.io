@@ -1,6 +1,11 @@
 name: Publish editorial website
 on:
   workflow_dispatch:
+    inputs:
+      verify_dzen_site:
+        description: Deploy the owner-provided site verification file only
+        type: boolean
+        default: false
   push:
     branches: [main]
     paths:
@@ -20,7 +25,30 @@ concurrency:
   group: pages
   cancel-in-progress: false
 jobs:
+  verification:
+    if: github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && inputs.verify_dzen_site == true
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Reconstruct and compare the last deployed site
+        run: python scripts/zen_site_verification.py
+      - uses: actions/configure-pages@v5
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: verification-site
+      - uses: actions/deploy-pages@v4
+        id: deployment
   build-and-deploy:
+    if: github.event_name != 'workflow_dispatch' || inputs.verify_dzen_site != true
     runs-on: ubuntu-latest
     environment:
       name: github-pages
