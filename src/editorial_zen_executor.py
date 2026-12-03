@@ -24,7 +24,8 @@ from .editorial_no_repeat import topic_duplicate_reason
 from .editorial_routerai import UnsafeToTest, call, credits
 from .editorial_routerai_two_articles import (ARCHIVED_DIAGRAM_ROUND, ARCHIVED_PHOTO_ROUND, MODELS, ROOT,
                                               SCIENCE_SOURCE_EDITOR, SCIENCE_SOURCE_EDITOR_FINAL,
-                                              SCIENCE_SOURCE_REVIEW, SCIENCE_SOURCE_REVIEW_FINAL, SEEDREAM_ASSIGNMENT,
+                                              SCIENCE_SOURCE_REVIEW, SCIENCE_SOURCE_REVIEW_FINAL,
+                                              SCIENCE_SOURCE_SECOND_OPINION, SEEDREAM_ASSIGNMENT,
                                               SYSTEM, ROUTERAI_LENGTH_RETRY_SUFFIX, Spend, chat_payload, cinema_key, evaluate_channel, json_bytes,
                                               money, safe_reason, usage_details)
 from .editorial_zen_cloud import CloudCore, GitHubStore
@@ -81,6 +82,9 @@ def classify(step, role):
     gallery_rounds = "".join(map(str, CINEMA_GALLERY_ROUNDS))
     if role == "brain" and (step in {SCIENCE_SOURCE_EDITOR, SCIENCE_SOURCE_EDITOR_FINAL} or re.fullmatch(
             rf"image-\d{{2}}-(?:{SCIENCE_SOURCE_REVIEW}|{SCIENCE_SOURCE_REVIEW_FINAL})-attempt-1-(qas|scene-review)", step)):
+        return "images", "required_check", None
+    if role == "draft" and re.fullmatch(
+            rf"image-\d{{2}}-(?:{SCIENCE_SOURCE_REVIEW}|{SCIENCE_SOURCE_REVIEW_FINAL})-attempt-1-{SCIENCE_SOURCE_SECOND_OPINION}", step):
         return "images", "required_check", None
     if role == "brain" and (step == SEEDREAM_ASSIGNMENT or
                             re.fullmatch(r"image-\d{2}-(?:seedream-assignment|nps(?:-detail)?-recovery)-attempt-1-(qas|scene-review)", step)):

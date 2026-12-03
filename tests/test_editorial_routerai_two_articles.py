@@ -9,6 +9,38 @@ from src.editorial_length import length_policy
 
 
 class TwoArticleTest(unittest.TestCase):
+    def test_science_second_opinion_requires_source_quotes_and_every_objection_resolved(self):
+        from src.editorial_zen_executor import classify
+
+        stage = f"image-05-{two.SCIENCE_SOURCE_REVIEW_FINAL}-attempt-1"
+        operation = f"{stage}-{two.SCIENCE_SOURCE_SECOND_OPINION}"
+        self.assertEqual(classify(operation, "draft"), ("images", "required_check", None))
+        raw = b"synthetic pinned image"
+        text = "Exact article description."
+        source_text = "Exact source description."
+        verdict = {"passed": False, "issues": ["First defect", "Second defect"]}
+        saved = {"sha256": two.digest(raw), "text": text, "issues": verdict["issues"],
+                 "source": {"text": source_text}}
+        checkpoint, spend = Mock(), Mock()
+        checkpoint.read.return_value = two.json_bytes(saved)
+        spend.models = two.MODELS
+        metadata = {"rights_status": "license_metadata_verified", "ai_generated": False}
+        result = {"passed": True, "evidence": "Visible feature", "anchor": text, "source_quote": source_text,
+                  "findings": [{"index": 0, "blocking": False, "evidence": "Shown on left"},
+                               {"index": 1, "blocking": False, "evidence": "Visible label"}]}
+        spend.chat.side_effect = lambda *a, **k: two.json_bytes(result).decode()
+        with patch.object(two, "decode_candidate", return_value=(None, 0)), patch.object(two, "thumbnail"):
+            self.assertTrue(two.science_source_second_opinion(
+                spend, checkpoint, stage, {}, text, metadata, raw, verdict, 0)["passed"])
+            result["findings"][1]["blocking"] = True
+            self.assertFalse(two.science_source_second_opinion(
+                spend, checkpoint, stage, {}, text, metadata, raw, verdict, 0)["passed"])
+            result["findings"][1]["blocking"] = False
+            result["source_quote"] = "Fabricated source quotation."
+            self.assertFalse(two.science_source_second_opinion(
+                spend, checkpoint, stage, {}, text, metadata, raw, verdict, 0)["passed"])
+        checkpoint.save.assert_not_called()
+
     def test_editor_applies_only_unique_non_overlapping_excerpts(self):
         text = "Untouched introduction. Synthetic error A. Keep this paragraph. Synthetic error B."
         rows = [{"before": "Synthetic error B.", "after": "Synthetic correction B."},
