@@ -715,20 +715,35 @@ def archived_diagram_repair(spend, checkpoints, article, scenes, failures, recor
         raise UnsafeToTest("science_image_repair_plan_invalid")
     repairs, selected = {}, set()
     for row in rows:
-        if not isinstance(row, dict) or type(row.get("slot")) is not int:
-            raise UnsafeToTest("science_image_repair_plan_invalid")
-        slot = row["slot"]
-        entry = frozen["slots"].get(str(slot))
-        template = field(row, "template", 80)
-        anchor = field(row, "anchor", 350)
-        contract = template_contract(template)
-        if (entry is None or slot in repairs or template not in frozen["templates"] or template in selected
-                or template == entry["original"] or anchor not in entry["text"]
-                or contract is None or not evidence_available(contract, records)):
-            raise UnsafeToTest("science_image_repair_plan_invalid")
-        repairs[slot] = {"section": max(1, slot), "kind": "diagram", "anchor": anchor, "template": template,
-                         "subject": field(row, "subject", SUBJECT_MAX), "brief": field(row, "brief", BRIEF_MAX)}
-        selected.add(template)
+        try:
+            if not isinstance(row, dict) or type(row.get("slot")) is not int:
+                continue
+            slot = row["slot"]
+            entry = frozen["slots"].get(str(slot))
+            template = field(row, "template", 80)
+            if template not in frozen["templates"]:
+                aliases = [key for key, value in frozen["templates"].items() if value == template]
+                template = aliases[0] if len(aliases) == 1 else None
+            anchor = field(row, "anchor", 350)
+            contract = template_contract(template)
+            if (entry is None or slot in repairs or template in selected or template == entry["original"]
+                    or contract is None or not evidence_available(contract, records)):
+                continue
+            if anchor not in entry["text"]:
+                # Preserve the actual, exact source span when only the initial
+                # capitalization differs. A different sentence still fails.
+                variants = {anchor[0].lower() + anchor[1:], anchor[0].upper() + anchor[1:]}
+                matches = [value for value in variants if entry["text"].count(value) == 1]
+                if len(matches) != 1:
+                    continue
+                anchor = matches[0]
+            repairs[slot] = {"section": max(1, slot), "kind": "diagram", "anchor": anchor, "template": template,
+                             "subject": field(row, "subject", SUBJECT_MAX), "brief": field(row, "brief", BRIEF_MAX)}
+            selected.add(template)
+        except UnsafeToTest:
+            continue
+    if rows and not repairs:
+        raise UnsafeToTest("science_image_repair_plan_invalid")
     return repairs
 
 
@@ -1045,6 +1060,83 @@ def cinema_gallery_recovery(spend, checkpoints, article, title, film, registry, 
                                              allow_partial=frozen.get("allow_partial") is True)
 
 
+SEEDREAM_ASSIGNMENT = "legends-seedream-assignment"
+
+
+def assign_saved_seedream(spend, checkpoints, article, title, scenes, failures, rows, reserve):
+    """Offer previously generated pixels to different sections without further generation."""
+    key = f"inputs/{SEEDREAM_ASSIGNMENT}.json"
+    raw = checkpoints.read(key)
+    if raw is None:
+        accepted = {row["original_sha256"] for row in rows}
+        candidates, previews = {}, []
+        for slot in range(len(scenes)):
+            for attempt in range(1, 4):
+                stage = f"image-{slot:02d}-seedream-recovery-attempt-{attempt}"
+                path = f"legends/attempts/{stage}"
+                saved = checkpoints.read_attempt_asset(path + ".jpeg", path + ".json")
+                if saved is None:
+                    continue
+                image, metadata = saved
+                checkpoints.require_seedream_artifact(metadata)
+                sha = digest(image)
+                if sha in accepted:
+                    continue
+                if sha not in candidates:
+                    candidates[sha] = {"sha": sha, "path": path, "slots": []}
+                    previews.append(thumbnail(decode_candidate(image)[0]))
+                candidates[sha]["slots"].append(slot)
+        if not candidates or not any(
+                any(slot not in row["slots"] for slot in failures) for row in candidates.values()):
+            return {}, {}
+        context = [{"slot": slot, "text": " ".join(
+                    article["sections"][slot - 1]["paragraphs"] if slot else article["intro"])}
+                   for slot in sorted(failures)]
+        raw = json_bytes({"context": context, "candidates": list(candidates.values()),
+                          "pictures": [contact_sheet(previews[i:i + 8]) for i in range(0, len(previews), 8)]})
+        checkpoints.save(key, raw)
+    frozen = json.loads(raw)
+    candidates = frozen["candidates"]
+    hashes = [row["sha"] for row in candidates]
+    registry = {row["sha"]: row for row in candidates}
+    reply = cinema_gallery_response(spend.chat("legends", SEEDREAM_ASSIGNMENT, "brain", (
+        "Проверь уже сгенерированные иллюстрации для мистической истории. "
+        "Подбери другой раздел только там, где кадр явно соответствует самому тексту. "
+        "При противоречии или отсутствии ключевой детали верни candidate:null. "
+        "На контактных листах по восемь изображений слева направо, по четыре в строке. "
+        "Нумерация с 0; каждый следующий лист продолжает нумерацию. "
+        "Массив slots рядом с кандидатом перечисляет разделы, где он уже проверялся. "
+        "Не предлагай этот же кадр этим разделам и не дублируй кадры. "
+        "Верни JSON {\"images\":[{\"slot\":1,\"candidate\":0,\"subject\":\"видимый предмет\","
+        "\"brief\":\"наблюдаемая сцена\",\"anchor\":\"дословная цитата из раздела\"}]}. "
+        f"Заголовок: {title}. Разделы: {frozen['context']}. "
+        f"Слоты прежней проверки для каждого кандидата: {[row['slots'] for row in candidates]}."
+    ), 2500, pictures=tuple(frozen["pictures"]), reserve=reserve))
+    if (isinstance(reply.get("images"), list) and len(reply["images"]) == len(frozen["context"])
+            and {row["slot"] for row in reply["images"]
+                 if isinstance(row, dict) and type(row.get("slot")) is int}
+                == {row["slot"] for row in frozen["context"]}
+            and all(isinstance(row, dict) and "candidate" in row and row["candidate"] is None
+                    for row in reply["images"])):
+        return {}, {}
+    repairs, selected = validate_cinema_gallery_selection(
+        reply, frozen["context"], hashes, scenes, registry, allow_partial=True)
+    assets = {}
+    for slot, selected_row in selected.items():
+        if slot in selected_row["slots"]:
+            raise UnsafeToTest("image_semantic_review_rejected")
+        path = selected_row["path"]
+        saved = checkpoints.read_attempt_asset(path + ".jpeg", path + ".json")
+        if saved is None:
+            raise UnsafeToTest("image_attempt_artifact_integrity_failed")
+        image, metadata = saved
+        checkpoints.require_seedream_artifact(metadata)
+        if digest(image) != selected_row["sha"]:
+            raise UnsafeToTest("image_attempt_artifact_integrity_failed")
+        assets[slot] = (image, metadata)
+    return repairs, assets
+
+
 def cinema_press_supplement(checkpoints, film, registry):
     from .editorial_cinema_press import searchlight_stills
 
@@ -1076,7 +1168,7 @@ CINEMA_GALLERY_RECOVERY_REASONS = {
 }
 
 
-def illustrate(spend, save, report, channel, article, title, visual, scenes, index, path, reserve_next, records, *, skip_cover=False, prior_section_attempt=False, checkpoints=None, film=None, film_registry=None, photo_cache=None, repairs=None, repair_round=1, gallery_stills=None, still_cache=None, seedream_recovery=False):
+def illustrate(spend, save, report, channel, article, title, visual, scenes, index, path, reserve_next, records, *, skip_cover=False, prior_section_attempt=False, checkpoints=None, film=None, film_registry=None, photo_cache=None, repairs=None, repair_round=1, gallery_stills=None, still_cache=None, seedream_recovery=False, assigned_seedream=None):
     rows, previews = [], []
     report["image_attempt_failures"] = {}
     failed = [0] if skip_cover else []
@@ -1108,7 +1200,8 @@ def illustrate(spend, save, report, channel, article, title, visual, scenes, ind
         # Validate all preserved checkpoints before making any paid request.
         missing = [slot for slot in range(len(scenes))
                    if slot not in accepted_images and slot not in repairs]
-        if missing and gallery_stills is None and repair_round != ARCHIVED_DIAGRAM_ROUND:
+        if (missing and gallery_stills is None and assigned_seedream is None
+                and repair_round != ARCHIVED_DIAGRAM_ROUND):
             report["stage"] = f"{channel}/image-repair-checkpoint"
             for slot in missing:
                 image_failure(report, channel, "image-repair-checkpoint", slot, None,
@@ -1163,6 +1256,8 @@ def illustrate(spend, save, report, channel, article, title, visual, scenes, ind
             prefix = f"image-{slot:02d}" + ("-repair" if repairs is not None else "")
             if seedream_recovery:
                 prefix += "-seedream-recovery"
+            if assigned_seedream is not None:
+                prefix = f"image-{slot:02d}-seedream-assignment"
             if repair_round in (2, ARCHIVED_PHOTO_ROUND, ARCHIVED_DIAGRAM_ROUND) or repair_round in CINEMA_GALLERY_ROUNDS:
                 prefix += f"-{repair_round}"
             stage = f"{prefix}-attempt-{attempt}"
@@ -1170,7 +1265,10 @@ def illustrate(spend, save, report, channel, article, title, visual, scenes, ind
             issues, pixels, captions, preview, row = [], {}, "", None, None
             extension = {"illustration": "jpeg", "photo": "source", "diagram": "png"}[scene["kind"]]
             filename = f"{channel}/attempts/{stage}.{extension}"
-            if scene["kind"] == "illustration":
+            if assigned_seedream is not None:
+                raw, metadata = assigned_seedream[slot]
+                save(filename, raw)
+            elif scene["kind"] == "illustration":
                 retained = []
                 def retain(raw):
                     save(filename, raw)
@@ -2280,7 +2378,19 @@ def evaluate_channel(channel, spend, save, report, index, path, catalogue, prior
     cinema_cache = {} if film else None
     studio_replay = (checkpoints and film and getattr(checkpoints, "article", None) == CREATOR_RECOVERY_ARTICLE
                      and checkpoints.read(f"requests/{CREATOR_STUDIO_GALLERY}.json") is not None)
-    if studio_replay:
+    diagram_replay = (checkpoints and channel == "science" and active_policy() == "v1"
+                      and checkpoints.read("requests/archived-diagram-repair.json") is not None)
+    if diagram_replay:
+        report["stage"] = channel + "/archived-diagram-repair"
+        diagrams = archived_diagram_repair(spend, checkpoints, article, scenes, {}, records, reserve)
+        if not diagrams:
+            raise UnsafeToTest("science_image_repair_plan_invalid")
+        rows, previews, failed = illustrate(
+            spend, save, report, channel, article, title, visual, scenes, index, path,
+            other_images, records, checkpoints=checkpoints, repairs=diagrams,
+            repair_round=ARCHIVED_DIAGRAM_ROUND)
+        studio_failures = None
+    elif studio_replay:
         # Resume at the paid gallery instead of rechecking earlier, rejected stills.
         frozen = checkpoints.read(f"inputs/{CREATOR_STUDIO_GALLERY}.json")
         if frozen is None:
@@ -2295,8 +2405,16 @@ def evaluate_channel(channel, spend, save, report, index, path, catalogue, prior
                                             checkpoints=checkpoints, film=film, film_registry=film_registry,
                                             photo_cache=photo_cache, still_cache=cinema_cache,
                                             seedream_recovery=legacy_seedream)
+    if failed and legacy_seedream:
+        failures = {slot: report["image_attempt_failures"][slot] for slot in failed}
+        report["stage"] = channel + "/" + SEEDREAM_ASSIGNMENT
+        repairs, assigned = assign_saved_seedream(spend, checkpoints, article, title, scenes, failures, rows, reserve)
+        if assigned:
+            rows, previews, failed = illustrate(
+                spend, save, report, channel, article, title, visual, scenes, index, path,
+                other_images, records, checkpoints=checkpoints, repairs=repairs, assigned_seedream=assigned)
     if (failed and checkpoints and channel in {"science", "legends"} and active_policy() == "v1"
-            and not skip_cover and not seedream_only):
+            and not skip_cover and not seedream_only and not diagram_replay):
         failures = {slot: report["image_attempt_failures"][slot] for slot in failed}
         report["stage"] = channel + "/archived-photo-repair"
         repairs = science_image_repair(spend, checkpoints, article, visual, scenes, failures, reserve,

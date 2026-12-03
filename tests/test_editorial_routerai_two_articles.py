@@ -286,6 +286,45 @@ class TwoArticleTest(unittest.TestCase):
             ("image-01-attempt-1-retry-check-length-retry", 712, {"enabled": False}, Decimal(712)),
         ])
 
+    def test_archived_diagram_repair_accepts_unique_titles_and_keeps_literal_case(self):
+        article = {"intro": ["Synthetic anchor for the cover."], "sections": []}
+        scenes = [{"kind": "photo"}]
+        spend, checkpoint = Mock(), Mock()
+        checkpoint.read.return_value = None
+        row = {"slot": 0, "template": "Kinetic deflection · before and after",
+               "subject": "Synthetic subject", "brief": "Synthetic explanatory diagram",
+               "anchor": "synthetic anchor"}
+        records = [{"url": two.ASTEROID_SOURCE, "status": "accessible", "text": "dart dimorphos deflect"}]
+        spend.chat.return_value = two.json_bytes({"images": [row]}).decode()
+        result = two.archived_diagram_repair(spend, checkpoint, article, scenes, {0: {}}, records, 0)
+        self.assertEqual(result[0]["template"], "asteroid-kinetic-deflection")
+        self.assertEqual(result[0]["anchor"], "Synthetic anchor")
+
+    def test_seedream_assignment_will_not_recheck_the_same_pixels_for_the_same_slot(self):
+        from src.editorial_zen_executor import classify, MODELS
+
+        image = b"synthetic pixels"
+        candidate = {"sha": two.digest(image), "path": "legends/attempts/synthetic", "slots": [1]}
+        stored = {"context": [{"slot": 0, "text": "Synthetic intro anchor."}],
+                  "candidates": [candidate], "pictures": []}
+        checkpoint, spend = Mock(), Mock()
+        checkpoint.read.side_effect = lambda _: two.json_bytes(stored)
+        metadata = {"kind": "illustration", "model": MODELS["image"], "ai_generated": True}
+        checkpoint.read_attempt_asset.return_value = (image, metadata)
+        reply = {"images": [{"slot": 0, "candidate": 0, "subject": "Synthetic scene",
+                             "brief": "Synthetic scene description", "anchor": "Synthetic intro anchor"}]}
+        spend.chat.return_value = two.json_bytes(reply).decode()
+        result, assets = two.assign_saved_seedream(spend, checkpoint, {}, "Synthetic title",
+                                                   [{"kind": "illustration"}], {0: {}}, [], 0)
+        self.assertEqual(set(result), {0})
+        self.assertEqual(assets, {0: (image, metadata)})
+        self.assertEqual(classify("image-00-seedream-assignment-attempt-1-qas", "brain"),
+                         ("images", "required_check", None))
+        candidate["slots"] = [0]
+        with self.assertRaisesRegex(two.UnsafeToTest, "image_semantic_review_rejected"):
+            two.assign_saved_seedream(spend, checkpoint, {}, "Synthetic title",
+                                      [{"kind": "illustration"}], {0: {}}, [], 0)
+
     def test_archived_diagram_repair_requires_a_verified_source_and_exact_slot_anchor(self):
         article = {"intro": ["Synthetic anchor for the cover."], "sections": []}
         scenes = [{"kind": "photo"}]
