@@ -35,7 +35,8 @@ def cinema_scoped_release_reason(article, stage, reason):
 def archived_photo_release_reason(plan, article, stage, reason):
     return (plan.get("lengthPolicy", "v1") == "v1" and stage == "images"
             and article.split("/")[1:2] in (["science"], ["legends"])
-            and reason in {"verified_photo_unavailable", "image_semantic_review_rejected",
+            and reason in {"verified_photo_unavailable", "verified_replacement_photo_unavailable",
+                           "image_semantic_review_rejected", "image_duplicate",
                            "diagram_template_or_evidence_unavailable", "image_local_check_failed"})
 
 
