@@ -100,7 +100,7 @@ def classify(step, role):
                                     CREATOR_STUDIO_GALLERY} or
                              re.fullmatch(rf"image-\d{{2}}-repair(?:-attempt-1|-2-attempt-[1-3]|-[{gallery_rounds}]-attempt-1|-{ARCHIVED_PHOTO_ROUND}-attempt-[1-3]|-{ARCHIVED_DIAGRAM_ROUND}-attempt-1)-(qas|scene-review)", step)):
         return "images", "required_check", None
-    image = re.fullmatch(r"image-(\d{2})(?:-seedream-recovery)?-attempt-([1-5])(?:-(qas|scene-review|correction|retry-check|revised-brief|revised-brief-check))?", step)
+    image = re.fullmatch(r"image-(\d{2})(?:-seedream-recovery)?-attempt-([1-5])(?:-(qas|features-qas|scene-review|correction|retry-check|revised-brief|revised-brief-check))?", step)
     if image and role == "image" and not image[3]:
         return "images", "missing_image" if image[2] == "1" else "image_correction", int(image[1])
     if image and role == "brain" and image[3]:
@@ -387,7 +387,7 @@ class MeteredRouter(Spend):
             return 1
         return int(value)
 
-    def image_slots(self, slots, worker):
+    def image_slots(self, slots, worker, *, workers=3):
         batch = SimpleNamespace(id=uuid4().hex, pending={}, lock=Lock(), stopped=Event())
 
         def run(slot):
@@ -395,6 +395,8 @@ class MeteredRouter(Spend):
             router.report = {"calls": []}
             router.image_batch = batch
             try:
+                if batch.stopped.is_set():
+                    raise Pause("image_batch_stopped")
                 return worker(router, slot)
             except Exception:
                 batch.stopped.set()
@@ -404,8 +406,20 @@ class MeteredRouter(Spend):
                 # Spend.chat annotates its last entry.
                 with batch.lock:
                     self.report["calls"].extend(router.report["calls"])
-        with ThreadPoolExecutor(max_workers=len(slots)) as pool:
-            return list(pool.map(run, slots))
+        if not slots:
+            return []
+        with ThreadPoolExecutor(max_workers=min(workers, len(slots))) as pool:
+            futures = [pool.submit(run, slot) for slot in slots]
+            # Do not let a sibling's fail-closed Pause hide the underlying error.
+            results, pause = [], None
+            for future in futures:
+                try:
+                    results.append(future.result())
+                except Pause as exc:
+                    pause = exc
+            if pause is not None:
+                raise pause
+            return results
 
     def request(self, channel, stage, role, path, payload, bound, *, reserve=0, retain_image=None):
         if role == "image":

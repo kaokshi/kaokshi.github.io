@@ -30,9 +30,12 @@ class TwoArticleTest(unittest.TestCase):
         self.assertFalse(two.pinned_legends_shot_requirements(checkpoint))
         checkpoint.save.assert_not_called()
         stored.clear()
-        self.assertTrue(two.pinned_legends_shot_requirements(checkpoint))
+        self.assertEqual(two.pinned_legends_shot_requirements(checkpoint), 2)
         stored["requests/editorial_and_image_plan.json"] = b"new response"
-        self.assertTrue(two.pinned_legends_shot_requirements(checkpoint))
+        self.assertEqual(two.pinned_legends_shot_requirements(checkpoint), 2)
+        checkpoint.save.assert_called_once()
+        stored["inputs/legends-shot-requirements-v1.json"] = two.json_bytes({"version": 1})
+        self.assertEqual(two.pinned_legends_shot_requirements(checkpoint), 1)
         checkpoint.save.assert_called_once()
 
     def test_working_heading_labels_are_not_reader_facing_content(self):
