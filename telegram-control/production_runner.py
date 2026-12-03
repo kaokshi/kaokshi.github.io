@@ -205,8 +205,8 @@ def chat_cinema_releases(core, raw, revision, job_scope, channel, article_scope,
     A changed ledger, mode, account hold or different reason aborts the whole
     request. No paid calls, finance changes or passed QA are created here.
     """
-    if (not re.fullmatch(r"[a-f0-9]{40}", revision) or channel not in ("cinema", "legends")
-            or not job_scope or not article_scope or not 1 <= len(article_scope) <= (2 if channel == "legends" else 3)):
+    if (not re.fullmatch(r"[a-f0-9]{40}", revision) or channel not in ("cinema", "legends", "science")
+            or not job_scope or not article_scope or not 1 <= len(article_scope) <= (3 if channel == "cinema" else 2)):
         raise CoreBlocked("invalid_chat_cinema_release")
     if channel == "legends" and raw == "seedream:reconcile_saved_image":
         return chat_seedream_recovery(core, revision, job_scope, article_scope, guard=guard, account=account)
@@ -215,6 +215,8 @@ def chat_cinema_releases(core, raw, revision, job_scope, channel, article_scope,
         visual_expected = {a.split("/", 1)[1] + ":visual_plan:" + LEGENDS_VISUAL_REASON for a in article_scope}
         visual_replay = bool(raw) and set(raw.split(",")) == visual_expected
         expected = visual_expected if visual_replay else {a.split("/", 1)[1] + ":plan:" + LEGENDS_PLAN_REASON for a in article_scope}
+    elif channel == "science":
+        expected = {a.split("/", 1)[1] + ":qa:article_visual_review_rejected" for a in article_scope}
     else:
         expected = set()
         cinema_reasons = {}
@@ -253,9 +255,13 @@ def chat_cinema_releases(core, raw, revision, job_scope, channel, article_scope,
         for article in sorted(article_scope):
             if not article.startswith(job_scope + "/" + channel + "/"):
                 raise CoreBlocked("invalid_chat_cinema_release")
-            result = (release_paid_legends_visual(core.store, c, article) if visual_replay else
-                      release_paid_legends_plan(core.store, c, article) if channel == "legends" else
-                      release_blocked_stage(c, article, "images", cinema_reasons[article], confirm=True))
+            if channel == "science":
+                from src.editorial_zen_recovery import release_archived_science_visual
+                result = release_archived_science_visual(c, article)
+            else:
+                result = (release_paid_legends_visual(core.store, c, article) if visual_replay else
+                          release_paid_legends_plan(core.store, c, article) if channel == "legends" else
+                          release_blocked_stage(c, article, "images", cinema_reasons[article], confirm=True))
             done.append({"article": article.split("/", 1)[1], "stage": result["stage"],
                          "releasedReason": result["releasedReason"]})
         return done
