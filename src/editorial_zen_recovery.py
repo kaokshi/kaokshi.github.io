@@ -32,6 +32,13 @@ def cinema_scoped_release_reason(article, stage, reason):
                  or cinema_duplicate_recovery(article, stage, reason)))
 
 
+def archived_photo_release_reason(plan, article, stage, reason):
+    return (plan.get("lengthPolicy", "v1") == "v1" and stage == "images"
+            and article.split("/")[1:2] in (["science"], ["legends"])
+            and reason in {"verified_photo_unavailable", "image_semantic_review_rejected",
+                           "diagram_template_or_evidence_unavailable", "image_local_check_failed"})
+
+
 def recovery_status(core, article):
     plan, stage = core.article_work(article)
     if stage is None:
@@ -47,7 +54,9 @@ def recovery_status(core, article):
     if result.get("status") not in ("failed", "blocked"):
         return {**base, "status": "ready", "reason": None}
     reason = result.get("reason")
-    if reason not in TRANSIENT and reason not in OWNER_ONLY and not cinema_scoped_release_reason(article, stage, reason):
+    if (reason not in TRANSIENT and reason not in OWNER_ONLY
+            and not cinema_scoped_release_reason(article, stage, reason)
+            and not archived_photo_release_reason(plan, article, stage, reason)):
         return {**base, "status": "blocked", "reason": reason or "unknown_failure_requires_review"}
     return {**base, "status": "recheck_required", "reason": reason}
 
@@ -127,8 +136,11 @@ def release_blocked_stage(core, article, stage, reason, *, confirm=False):
     """
     if confirm is not True:
         raise CoreBlocked("explicit_release_confirmation_required")
-    if reason not in OWNER_RELEASE and reason not in OWNER_FORCE_RELEASE and not cinema_scoped_release_reason(article, stage, reason):
-        raise CoreBlocked("recovery_reason_not_releasable")
+    if (reason not in OWNER_RELEASE and reason not in OWNER_FORCE_RELEASE
+            and not cinema_scoped_release_reason(article, stage, reason)):
+        plan, _ = core.article_work(article)
+        if not archived_photo_release_reason(plan, article, stage, reason):
+            raise CoreBlocked("recovery_reason_not_releasable")
     if reason == "routerai_http_429":
         # Explicit owner release is limited to the exact gallery whose
         # uncertain charge was already retained in the ledger.

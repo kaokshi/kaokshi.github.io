@@ -467,10 +467,11 @@ class ExecutorTest(unittest.TestCase):
                           "cinema-press-gallery-recovery", "image-05-repair-4-attempt-1-qas",
                           "cinema-fresh-gallery-recovery", "image-05-repair-5-attempt-1-qas",
                           "cinema-unused-gallery-recovery", "image-05-repair-6-attempt-1-qas",
-                          "cinema-creator-studio-gallery", "image-05-repair-7-attempt-1-qas"):
+                          "cinema-creator-studio-gallery", "image-05-repair-7-attempt-1-qas",
+                          "archived-photo-repair", "image-05-repair-8-attempt-3-qas"):
             self.assertEqual(classify(operation, "brain"), ("images", "required_check", None))
         for operation in ("image-05-repair-3-attempt-2-qas", "image-05-repair-4-attempt-2-qas",
-                          "image-05-repair-5-attempt-2-qas", "image-05-repair-8-attempt-1-qas"):
+                          "image-05-repair-5-attempt-2-qas", "image-05-repair-8-attempt-4-qas", "image-05-repair-9-attempt-1-qas"):
             with self.assertRaisesRegex(CoreBlocked, "unknown_routerai_operation"):
                 classify(operation, "brain")
         with self.assertRaisesRegex(CoreBlocked, "unknown_routerai_operation"):
