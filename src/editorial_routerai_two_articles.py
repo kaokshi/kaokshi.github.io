@@ -1304,11 +1304,14 @@ def archived_nps_photos(checkpoints, scenes, failures, records, accepted, *, det
 
 SCIENCE_SOURCE_EDITOR = "science-source-asset-editor"
 SCIENCE_SOURCE_REVIEW = "science-source-asset-review"
+SCIENCE_SOURCE_EDITOR_FINAL = "science-source-asset-editor-final"
+SCIENCE_SOURCE_REVIEW_FINAL = "science-source-asset-review-final"
 
 
-def science_source_asset_edit(spend, checkpoints, article, scenes, failures, records, accepted, reserve):
+def science_source_asset_edit(spend, checkpoints, article, scenes, failures, records, accepted, reserve, *, final=False):
     """Let the editor write a brief for verified, previously untried source assets."""
-    key = f"inputs/{SCIENCE_SOURCE_EDITOR}.json"
+    operation = SCIENCE_SOURCE_EDITOR_FINAL if final else SCIENCE_SOURCE_EDITOR
+    key = f"inputs/{operation}.json"
     frozen = checkpoints.read(key)
     if frozen is None:
         catalogue = json.loads((ROOT / "config/editorial_science_recovery_assets.json").read_text())
@@ -1318,6 +1321,7 @@ def science_source_asset_edit(spend, checkpoints, article, scenes, failures, rec
         for slot in sorted(failures):
             subject = words(scenes[slot]["subject"])
             options = [row for row in catalogue if row["evidence"] in evidence
+                       and (2 if final else 1) in row.get("rounds", (1,))
                        and set(row["subject_terms"]).issubset(subject) and row["sha256"] not in used]
             if len(options) != 1:
                 continue
@@ -1326,21 +1330,36 @@ def science_source_asset_edit(spend, checkpoints, article, scenes, failures, rec
                         for suffix, count in (("", 3), ("-repair-8", 3), ("-repair-9", 1),
                                               ("-nps-recovery", 1), ("-nps-detail-recovery", 1))
                         for n in range(1, count + 1)]
+            if final:
+                previous.append(f"image-{slot:02d}-{SCIENCE_SOURCE_REVIEW}-attempt-1")
             hashes = {json.loads(raw)["original_sha256"] for stage in previous
                       if (raw := checkpoints.read(f"science/attempts/{stage}.json")) is not None}
             if row["sha256"] in hashes:
                 continue
             try:
-                image = request(row["original_asset_url"], ("nps.gov", "upload.wikimedia.org"),
+                image = request(row["original_asset_url"], ("nps.gov", "upload.wikimedia.org", "nasa.gov"),
                                 timeout=12, limit=8_000_000)
+                if "source_frame" in row:
+                    from PIL import Image
+
+                    if digest(image) != row["original_asset_sha256"]:
+                        continue
+                    frame_bytes = io.BytesIO()
+                    with Image.open(io.BytesIO(image)) as animation:
+                        animation.seek(row["source_frame"])
+                        animation.convert("RGB").save(frame_bytes, format="PNG")
+                    image = frame_bytes.getvalue()
                 if digest(image) != row["sha256"]:
                     continue
                 preview = thumbnail(decode_candidate(image)[0])
-            except (Blocked, OSError, ValueError):
+            except (Blocked, EOFError, OSError, ValueError):
                 continue
             checkpoints.save(f"inputs/science-source-asset-{row['sha256']}.bin", image)
             text = article["sections"][slot - 1]["paragraphs"] if slot else article["intro"]
             candidates.append({"slot": slot, "text": " ".join(text), "asset": row})
+            anchor = scenes[slot].get("anchor")
+            if final and anchor and anchor in candidates[-1]["text"]:
+                candidates[-1]["anchor"] = anchor
             pictures.append(preview)
             used.add(row["sha256"])
         if not candidates:
@@ -1351,7 +1370,16 @@ def science_source_asset_edit(spend, checkpoints, article, scenes, failures, rec
     candidates = frozen["candidates"]
     context = [{"slot": row["slot"], "text": row["text"], "source_title": row["asset"]["title"],
                 "kind": row["asset"]["kind"]} for row in candidates]
-    reply = object_response(spend.chat("science", SCIENCE_SOURCE_EDITOR, "brain", (
+    guidance = ""
+    if final:
+        for item, candidate in zip(context, candidates):
+            if candidate.get("anchor"):
+                item["approved_anchor"] = candidate["anchor"]
+        guidance = ("Возвращай числовое значение slot из записи, а не порядковый номер вложения. "
+                    "Копируй approved_anchor дословно, если оно подходит; иначе процитируй text этой записи. "
+                    "Подписывай художественную визуализацию и кадр схемы как таковые. "
+                    "Укажи только видимые элементы; не описывай цвет, свет, масштаб или данные, которых нет. ")
+    reply = object_response(spend.chat("science", operation, "brain", (
         "Отредактируй визуальные задания только там, где новый проверенный материал подходит к смыслу раздела. "
         "Изображения приложены по порядку списка. Опиши конкретный наблюдаемый объект и сцену. "
         "Выбери дословную цитату из данного раздела. Схема, общий план или архивный кадр допустимы, "
@@ -1359,7 +1387,7 @@ def science_source_asset_edit(spend, checkpoints, article, scenes, failures, rec
         "Материалы не доказывают то, что на них не показано. Если связи нет, пропусти пункт. "
         'Ответ JSON {"images":[{"slot":0,"subject":"видимый объект","brief":"что видно",'
         '"anchor":"дословная цитата"}]}. '
-        f"Материалы и разделы: {json.dumps(context, ensure_ascii=False)}"
+        f"{guidance}Материалы и разделы: {json.dumps(context, ensure_ascii=False)}"
     ), 2500, pictures=tuple(frozen["pictures"]), reserve=reserve))
     rows = reply.get("images")
     if not isinstance(rows, list) or len(rows) > len(candidates):
@@ -1388,15 +1416,17 @@ def science_source_asset_edit(spend, checkpoints, article, scenes, failures, rec
             slot = candidate["slot"]
         if slot not in failures or slot in repairs:
             continue
-        meta = {k: v for k, v in candidate["asset"].items() if k not in {"evidence", "subject_terms", "sha256"}}
+        meta = {k: v for k, v in candidate["asset"].items()
+                if k not in {"evidence", "subject_terms", "sha256", "rounds"}}
         sha = candidate["asset"]["sha256"]
         image = checkpoints.read(f"inputs/science-source-asset-{sha}.bin")
         if image is None or digest(image) != sha:
             raise UnsafeToTest("image_attempt_artifact_integrity_failed")
         repairs[slot] = {"kind": meta["kind"], "section": max(1, slot), "subject": subject,
                          "brief": brief, "anchor": anchor}
+        label = meta.get("label", "Схема" if meta["kind"] == "diagram" else "Фотография")
         assets[slot] = (image, {**meta, "rights_status": "license_metadata_verified", "ai_generated": False,
-                                "label": "Схема" if meta["kind"] == "diagram" else "Фотография"})
+                                "label": label})
     return repairs, assets
 
 
@@ -2841,14 +2871,18 @@ def evaluate_channel(channel, spend, save, report, index, path, catalogue, prior
                     other_images, records, checkpoints=checkpoints, repairs=repairs, assigned_assets=assets,
                     asset_recovery=operation)
     if failed and diagram_replay:
-        report["stage"] = channel + "/" + SCIENCE_SOURCE_EDITOR
-        repairs, assets = science_source_asset_edit(
-            spend, checkpoints, article, scenes, failed, records, rows, reserve)
-        if assets:
-            rows, previews, failed = illustrate(
-                spend, save, report, channel, article, title, visual, scenes, index, path,
-                other_images, records, checkpoints=checkpoints, repairs=repairs, assigned_assets=assets,
-                asset_recovery=SCIENCE_SOURCE_REVIEW)
+        for editor, review, final in ((SCIENCE_SOURCE_EDITOR, SCIENCE_SOURCE_REVIEW, False),
+                                     (SCIENCE_SOURCE_EDITOR_FINAL, SCIENCE_SOURCE_REVIEW_FINAL, True)):
+            if not failed:
+                break
+            report["stage"] = channel + "/" + editor
+            repairs, assets = science_source_asset_edit(
+                spend, checkpoints, article, scenes, failed, records, rows, reserve, final=final)
+            if assets:
+                rows, previews, failed = illustrate(
+                    spend, save, report, channel, article, title, visual, scenes, index, path,
+                    other_images, records, checkpoints=checkpoints, repairs=repairs, assigned_assets=assets,
+                    asset_recovery=review)
     status["accepted_images"] = len(rows)
     if failed:
         causes = [report["image_attempt_failures"][slot] for slot in failed]

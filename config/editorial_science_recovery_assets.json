@@ -15,6 +15,7 @@
   {
     "evidence": "https://www.nps.gov/subjects/caves/speleothems.htm",
     "subject_terms": ["calcite", "stalactite"],
+    "rounds": [1, 2],
     "title": "Stalactite drop from the ceiling of the Hallour cave showing growing crystals",
     "kind": "photo",
     "source": "Wikimedia Commons",
@@ -41,6 +42,7 @@
   {
     "evidence": "https://www.nps.gov/subjects/caves/speleothems.htm",
     "subject_terms": ["speleothem", "classification"],
+    "rounds": [1, 2],
     "title": "Speleothems in Lehman Cave (GeoDIL 541)",
     "kind": "photo",
     "source": "Geoscience Digital Image Library",
@@ -89,5 +91,64 @@
     "license": "Public domain (NASA)",
     "license_url": "https://commons.wikimedia.org/wiki/File:High-Resolution_Didymos_and_Dimorphos_-_North_Up.png#Licensing",
     "sha256": "e0665a691ee7c79fac5bfcbd8b9b8107de6b906c233a68fd5e4be171bbaddf2a"
+  },
+  {
+    "evidence": "https://www.nps.gov/subjects/caves/speleothems.htm",
+    "subject_terms": ["aquifer", "scale"],
+    "rounds": [2],
+    "title": "Groundwater flow paths by depth and travel time, USGS Circular 1139, Figure 3",
+    "kind": "diagram",
+    "source": "U.S. Geological Survey",
+    "source_page": "https://commons.wikimedia.org/wiki/File:Groundwater_flow.svg",
+    "original_asset_url": "https://upload.wikimedia.org/wikipedia/commons/thumb/c/c7/Groundwater_flow.svg/960px-Groundwater_flow.svg.png",
+    "creator": "T.C. Winter, J.W. Harvey, O.L. Franke, and W.M. Alley / USGS",
+    "license": "Public domain (USGS)",
+    "license_url": "https://www.usgs.gov/information-policies-and-instructions/copyrights-and-credits",
+    "sha256": "10d457697cf4f47b2715849095a865c13eb4d96bb1bb698f53ae43656a510494"
+  },
+  {
+    "evidence": "https://science.nasa.gov/solar-system/asteroids/",
+    "subject_terms": ["asteroid", "belt"],
+    "rounds": [2],
+    "title": "Artist's concept of the main-belt asteroid Psyche",
+    "kind": "diagram",
+    "label": "Художественная визуализация",
+    "source": "NASA",
+    "source_page": "https://commons.wikimedia.org/wiki/File:PSYCHE_(Asteroid).jpg",
+    "original_asset_url": "https://upload.wikimedia.org/wikipedia/commons/9/9e/PSYCHE_%28Asteroid%29.jpg",
+    "creator": "NASA/JPL-Caltech/ASU",
+    "license": "Public domain (NASA)",
+    "license_url": "https://commons.wikimedia.org/wiki/File:PSYCHE_(Asteroid).jpg#Licensing",
+    "sha256": "f0277636edca9bb16b1db3cabeeb97b8308b6cf782ca05864c7a0ae554c40b9a"
+  },
+  {
+    "evidence": "https://www.esa.int/Space_Safety/Planetary_Defence",
+    "subject_terms": ["telescope", "observatory"],
+    "rounds": [2],
+    "title": "Telescope at the Catalina Sky Survey, Mount Lemmon Observatory",
+    "kind": "photo",
+    "source": "Wikimedia Commons",
+    "source_page": "https://commons.wikimedia.org/wiki/File:Telescope_at_the_Catalina_Sky_Survey.jpg",
+    "original_asset_url": "https://upload.wikimedia.org/wikipedia/commons/e/ed/Telescope_at_the_Catalina_Sky_Survey.jpg",
+    "creator": "Daniel Oberhaus",
+    "license": "CC BY-SA 4.0",
+    "license_url": "https://creativecommons.org/licenses/by-sa/4.0/",
+    "sha256": "d1a11ecaff679d12a55ed8ab053cf9441ee146a0f5da6dd755d1d199bb81b5e3"
+  },
+  {
+    "evidence": "https://www.esa.int/Space_Safety/Planetary_Defence",
+    "subject_terms": ["binary", "asteroid", "eclipse"],
+    "rounds": [2],
+    "title": "NASA's animation of mutual eclipses and the brightness of Didymos and Dimorphos, frame 8",
+    "kind": "diagram",
+    "source": "NASA",
+    "source_page": "https://www.nasa.gov/solar-system/nasa-dart-imagery-shows-changed-orbit-of-target-asteroid/",
+    "original_asset_url": "https://www.nasa.gov/wp-content/uploads/2022/10/4-1_didymos-lightcurve-demo-1.gif",
+    "original_asset_sha256": "ec4b74a2498808310c51838b369a270256c6eb12c929aa8d8b1666504a992dbe",
+    "source_frame": 8,
+    "creator": "NASA/APL/UMD",
+    "license": "Public domain (NASA)",
+    "license_url": "https://commons.wikimedia.org/wiki/File:This_animation_showing_a_highly_magnified_view_of_how_Dimorphos%E2%80%99_orbit_around_Didymos_is_seen_from_Earth.gif#Licensing",
+    "sha256": "9252ceef058972ff069ab752df2a0777e00b308ff99e142e9b6cb7f0d96a2d24"
   }
 ]

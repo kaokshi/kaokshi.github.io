@@ -327,8 +327,11 @@ class TwoArticleTest(unittest.TestCase):
         from src.editorial_zen_executor import classify
 
         self.assertEqual(classify(two.SCIENCE_SOURCE_EDITOR, "brain"), ("images", "required_check", None))
+        self.assertEqual(classify(two.SCIENCE_SOURCE_EDITOR_FINAL, "brain"), ("images", "required_check", None))
         for review in ("qas", "scene-review"):
             self.assertEqual(classify(f"image-00-{two.SCIENCE_SOURCE_REVIEW}-attempt-1-{review}", "brain"),
+                             ("images", "required_check", None))
+            self.assertEqual(classify(f"image-00-{two.SCIENCE_SOURCE_REVIEW_FINAL}-attempt-1-{review}", "brain"),
                              ("images", "required_check", None))
         raw = b"synthetic diagram"
         sha = two.digest(raw)
