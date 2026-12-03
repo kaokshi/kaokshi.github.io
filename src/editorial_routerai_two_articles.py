@@ -1169,6 +1169,59 @@ def assign_saved_seedream(spend, checkpoints, article, title, scenes, failures, 
     return repairs, assets
 
 
+NPS_ARCHIVED_PHOTOS = {
+    "column": ("ORCA-grand-column-NPS-photo.jpg", "National Park Service",
+               "ca98922c0e39e4b03ddcfa37b734a648add9e10f703ae67985122dbd7e3c8ad4"),
+    "stalactite": ("CAVE-stalactites-NPS-by-Ronal-C-Kerbo.jpg", "NPS photo by Ronal C. Kerbo",
+                   "ca5d6860f05a6c45b61e6097200b64b9d28875fb7d553902a3c220e9bc6215c4"),
+}
+
+
+def archived_nps_photos(checkpoints, scenes, failures, records, accepted):
+    if not any(row["url"] == CAVE_SOURCE and row["status"] == "accessible" for row in records):
+        return {}, {}
+    used = {row["original_sha256"] for row in accepted}
+    repairs, assets = {}, {}
+    for slot in failures:
+        scene = scenes[slot]
+        if scene["kind"] != "photo":
+            continue
+        options = [kind for kind in NPS_ARCHIVED_PHOTOS if kind in words(scene["subject"])]
+        if len(options) != 1:
+            continue
+        name, credit, sha = NPS_ARCHIVED_PHOTOS[options[0]]
+        old = [f"image-{slot:02d}-attempt-{n}" for n in range(1, 4)]
+        old += [f"image-{slot:02d}-repair-8-attempt-{n}" for n in range(1, 4)]
+        for stage in old:
+            prior = checkpoints.read(f"science/attempts/{stage}.json")
+            if prior is not None:
+                used.add(json.loads(prior)["original_sha256"])
+        if sha in used:
+            continue
+        url = f"https://www.nps.gov/subjects/caves/images/{name}"
+        cache = f"inputs/nps-photo-{sha}.jpg"
+        raw = checkpoints.read(cache)
+        if raw is None:
+            try:
+                raw = request(url, ("nps.gov",), timeout=12, limit=8_000_000)
+            except Blocked:
+                continue
+            if digest(raw) != sha:
+                continue
+            checkpoints.save(cache, raw)
+        if digest(raw) != sha:
+            raise UnsafeToTest("image_attempt_artifact_integrity_failed")
+        repairs[slot] = scene
+        assets[slot] = (raw, {"kind": "photo", "source": "National Park Service",
+                              "source_page": CAVE_SOURCE, "original_asset_url": url,
+                              "creator": credit, "license": "Public domain (NPS)",
+                              "license_url": "https://www.nps.gov/aboutus/disclaimer.htm",
+                              "rights_status": "license_metadata_verified", "ai_generated": False,
+                              "label": "Фотография"})
+        used.add(sha)
+    return repairs, assets
+
+
 def cinema_press_supplement(checkpoints, film, registry):
     from .editorial_cinema_press import searchlight_stills
 
@@ -1200,7 +1253,7 @@ CINEMA_GALLERY_RECOVERY_REASONS = {
 }
 
 
-def illustrate(spend, save, report, channel, article, title, visual, scenes, index, path, reserve_next, records, *, skip_cover=False, prior_section_attempt=False, checkpoints=None, film=None, film_registry=None, photo_cache=None, repairs=None, repair_round=1, gallery_stills=None, still_cache=None, seedream_recovery=False, assigned_seedream=None):
+def illustrate(spend, save, report, channel, article, title, visual, scenes, index, path, reserve_next, records, *, skip_cover=False, prior_section_attempt=False, checkpoints=None, film=None, film_registry=None, photo_cache=None, repairs=None, repair_round=1, gallery_stills=None, still_cache=None, seedream_recovery=False, assigned_assets=None, asset_recovery=None):
     rows, previews = [], []
     report["image_attempt_failures"] = {}
     failed = [0] if skip_cover else []
@@ -1232,7 +1285,7 @@ def illustrate(spend, save, report, channel, article, title, visual, scenes, ind
         # Validate all preserved checkpoints before making any paid request.
         missing = [slot for slot in range(len(scenes))
                    if slot not in accepted_images and slot not in repairs]
-        if (missing and gallery_stills is None and assigned_seedream is None
+        if (missing and gallery_stills is None and assigned_assets is None
                 and repair_round != ARCHIVED_DIAGRAM_ROUND):
             report["stage"] = f"{channel}/image-repair-checkpoint"
             for slot in missing:
@@ -1288,8 +1341,8 @@ def illustrate(spend, save, report, channel, article, title, visual, scenes, ind
             prefix = f"image-{slot:02d}" + ("-repair" if repairs is not None else "")
             if seedream_recovery:
                 prefix += "-seedream-recovery"
-            if assigned_seedream is not None:
-                prefix = f"image-{slot:02d}-seedream-assignment"
+            if assigned_assets is not None:
+                prefix = f"image-{slot:02d}-{asset_recovery}"
             if repair_round in (2, ARCHIVED_PHOTO_ROUND, ARCHIVED_DIAGRAM_ROUND) or repair_round in CINEMA_GALLERY_ROUNDS:
                 prefix += f"-{repair_round}"
             stage = f"{prefix}-attempt-{attempt}"
@@ -1297,8 +1350,8 @@ def illustrate(spend, save, report, channel, article, title, visual, scenes, ind
             issues, pixels, captions, preview, row = [], {}, "", None, None
             extension = {"illustration": "jpeg", "photo": "source", "diagram": "png"}[scene["kind"]]
             filename = f"{channel}/attempts/{stage}.{extension}"
-            if assigned_seedream is not None:
-                raw, metadata = assigned_seedream[slot]
+            if assigned_assets is not None:
+                raw, metadata = assigned_assets[slot]
                 save(filename, raw)
             elif scene["kind"] == "illustration":
                 retained = []
@@ -2449,7 +2502,8 @@ def evaluate_channel(channel, spend, save, report, index, path, catalogue, prior
         if assigned:
             rows, previews, failed = illustrate(
                 spend, save, report, channel, article, title, visual, scenes, index, path,
-                other_images, records, checkpoints=checkpoints, repairs=repairs, assigned_seedream=assigned)
+                other_images, records, checkpoints=checkpoints, repairs=repairs, assigned_assets=assigned,
+                asset_recovery="seedream-assignment")
     if (failed and checkpoints and channel in {"science", "legends"} and active_policy() == "v1"
             and not skip_cover and not seedream_only and not diagram_replay):
         failures = {slot: report["image_attempt_failures"][slot] for slot in failed}
@@ -2582,6 +2636,13 @@ def evaluate_channel(channel, spend, save, report, index, path, catalogue, prior
             spend, save, report, channel, article, title, visual, scenes, index, path,
             other_images, records, checkpoints=checkpoints, film=film, film_registry=studio,
             repairs=studio_repairs, repair_round=7, gallery_stills=studio_stills, still_cache=cinema_cache)
+    if failed and diagram_replay:
+        repairs, assets = archived_nps_photos(checkpoints, scenes, failed, records, rows)
+        if assets:
+            rows, previews, failed = illustrate(
+                spend, save, report, channel, article, title, visual, scenes, index, path,
+                other_images, records, checkpoints=checkpoints, repairs=repairs, assigned_assets=assets,
+                asset_recovery="nps-recovery")
     status["accepted_images"] = len(rows)
     if failed:
         causes = [report["image_attempt_failures"][slot] for slot in failed]

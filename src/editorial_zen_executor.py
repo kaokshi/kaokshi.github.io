@@ -72,7 +72,7 @@ def classify(step, role):
         return "qa", "required_check", None
     gallery_rounds = "".join(map(str, CINEMA_GALLERY_ROUNDS))
     if role == "brain" and (step == SEEDREAM_ASSIGNMENT or
-                            re.fullmatch(r"image-\d{2}-seedream-assignment-attempt-1-(qas|scene-review)", step)):
+                            re.fullmatch(r"image-\d{2}-(?:seedream-assignment|nps-recovery)-attempt-1-(qas|scene-review)", step)):
         return "images", "required_check", None
     if role == "brain" and (step in {"science-image-repair", "science-cover-repair",
                                     "cinema-image-repair", "cinema-image-repair-final", "cinema-gallery-recovery",
