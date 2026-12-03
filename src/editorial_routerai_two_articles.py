@@ -1076,7 +1076,7 @@ CINEMA_GALLERY_RECOVERY_REASONS = {
 }
 
 
-def illustrate(spend, save, report, channel, article, title, visual, scenes, index, path, reserve_next, records, *, skip_cover=False, prior_section_attempt=False, checkpoints=None, film=None, film_registry=None, photo_cache=None, repairs=None, repair_round=1, gallery_stills=None, still_cache=None):
+def illustrate(spend, save, report, channel, article, title, visual, scenes, index, path, reserve_next, records, *, skip_cover=False, prior_section_attempt=False, checkpoints=None, film=None, film_registry=None, photo_cache=None, repairs=None, repair_round=1, gallery_stills=None, still_cache=None, seedream_recovery=False):
     rows, previews = [], []
     report["image_attempt_failures"] = {}
     failed = [0] if skip_cover else []
@@ -1095,7 +1095,7 @@ def illustrate(spend, save, report, channel, article, title, visual, scenes, ind
     # Cinema resumes can have accepted slots after a missing slot. Load them
     # before ranking any candidates, just as in partial repairs. Otherwise an
     # earlier missing slot can reuse a frame already accepted for a later section.
-    preload_accepted = repairs is not None or (film is not None and checkpoints is not None)
+    preload_accepted = repairs is not None or seedream_recovery or (film is not None and checkpoints is not None)
     if preload_accepted:
         for slot in range(len(scenes)):
             if slot == 0 and skip_cover:
@@ -1161,6 +1161,8 @@ def illustrate(spend, save, report, channel, article, title, visual, scenes, ind
                 if substitute and substitute.brief:
                     scene["brief"] = substitute.brief
             prefix = f"image-{slot:02d}" + ("-repair" if repairs is not None else "")
+            if seedream_recovery:
+                prefix += "-seedream-recovery"
             if repair_round in (2, ARCHIVED_PHOTO_ROUND, ARCHIVED_DIAGRAM_ROUND) or repair_round in CINEMA_GALLERY_ROUNDS:
                 prefix += f"-{repair_round}"
             stage = f"{prefix}-attempt-{attempt}"
@@ -1772,7 +1774,9 @@ def evaluate_channel(channel, spend, save, report, index, path, catalogue, prior
     film = None
     film_registry = {}
     other_images = 7 if channel == "legends" and checkpoints is None else 0
-    licensed_photos = bool(checkpoints and spend.image_price == 0 and channel != "cinema")
+    seedream_only = channel == "legends" and getattr(checkpoints, "seedream_only", False) is True
+    legacy_seedream = seedream_only and checkpoints.legacy_seedream_recovery
+    licensed_photos = bool(checkpoints and channel != "cinema" and (legacy_seedream or spend.image_price == 0))
     skip_cover = bool(resume and resume.get("failed_cover"))
     reserve = (other_images + (0 if channel == "cinema" else 7 - skip_cover)) * spend.image_price
     history_titles, history_text = prior
@@ -2266,6 +2270,10 @@ def evaluate_channel(channel, spend, save, report, index, path, catalogue, prior
         checkpoints.approve_visual_plan(canonical(article))
     if checkpoints:
         checkpoints.permit("images")
+    if seedream_only:
+        # Past photo plans still replay exactly; use their approved scene briefs
+        # only as inputs to a separate, newly metered generation stage.
+        scenes = [{**scene, "kind": "illustration"} for scene in scenes]
     status["image_qa"] = "running"
     # Reuse verified film assets and scores within this execution only. Never
     # persist a ranking or change a saved paid-request fingerprint.
@@ -2285,8 +2293,10 @@ def evaluate_channel(channel, spend, save, report, index, path, catalogue, prior
                                             index, path, other_images, records, skip_cover=skip_cover,
                                             prior_section_attempt=bool(resume and resume.get("lost_image")),
                                             checkpoints=checkpoints, film=film, film_registry=film_registry,
-                                            photo_cache=photo_cache, still_cache=cinema_cache)
-    if failed and checkpoints and channel in {"science", "legends"} and active_policy() == "v1" and not skip_cover:
+                                            photo_cache=photo_cache, still_cache=cinema_cache,
+                                            seedream_recovery=legacy_seedream)
+    if (failed and checkpoints and channel in {"science", "legends"} and active_policy() == "v1"
+            and not skip_cover and not seedream_only):
         failures = {slot: report["image_attempt_failures"][slot] for slot in failed}
         report["stage"] = channel + "/archived-photo-repair"
         repairs = science_image_repair(spend, checkpoints, article, visual, scenes, failures, reserve,

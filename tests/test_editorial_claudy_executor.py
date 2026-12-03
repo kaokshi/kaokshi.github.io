@@ -407,8 +407,8 @@ class OwnerBudgetTest(unittest.TestCase):
 
 
 class LegendsSeedreamTest(unittest.TestCase):
-    """Owner decision 2026-11-29: new legends orders generate illustrations with Seedream."""
-    def run_order(self, channel, legacy=False):
+    """Legends use Seedream. Paid photo-plan inputs keep their historical format."""
+    def run_order(self, channel, legacy=False, paid_plan=False):
         from unittest.mock import patch
         from src.editorial_zen_executor import execute
         from src.editorial_zen_core import CoreBlocked as Blocked
@@ -424,6 +424,9 @@ class LegendsSeedreamTest(unittest.TestCase):
                 with c.db:
                     c.db.execute("UPDATE jobs SET intent=? WHERE id='seed'", (json.dumps(intent),))
             cloud.access(downgrade, change=True)
+        if paid_plan:
+            from src.editorial_zen_executor import Session
+            Session(cloud, f"seed/{channel}/1").save("requests/plan.json", b"fixture")
         seen = {}
 
         def transport(path, _, payload=None, **kwargs):
@@ -431,7 +434,9 @@ class LegendsSeedreamTest(unittest.TestCase):
                               "pricing": {"image_output": "1.92"}} for m in set(MODELS.values())]}
 
         def pipeline(channel, router, *args, **kwargs):
-            seen.update(price=router.image_price, private=kwargs["checkpoints"].seedream_private)
+            session = kwargs["checkpoints"]
+            seen.update(price=router.image_price, private=session.seedream_private,
+                        only=session.seedream_only, archived=session.legacy_seedream_recovery)
             raise Blocked("synthetic_stop")
 
         with patch("src.editorial_archive.archive", return_value=({"legends": [], "science": [], "cinema": []}, [], [])):
@@ -440,7 +445,10 @@ class LegendsSeedreamTest(unittest.TestCase):
                         pipeline=pipeline, guard=lambda *_: 0, account=lambda *a, **k: None)
         return seen
 
-    def test_only_new_legends_orders_use_seedream(self):
-        self.assertEqual(self.run_order("legends"), {"price": money("2.88"), "private": True})
-        self.assertEqual(self.run_order("science"), {"price": 0, "private": False})
-        self.assertEqual(self.run_order("legends", legacy=True), {"price": 0, "private": False})
+    def test_legends_require_seedream_with_a_separate_route_for_paid_photo_plans(self):
+        seed = {"price": money("2.88"), "private": True, "only": True, "archived": False}
+        self.assertEqual(self.run_order("legends"), seed)
+        self.assertEqual(self.run_order("science"),
+                         {"price": 0, "private": False, "only": False, "archived": False})
+        self.assertEqual(self.run_order("legends", legacy=True), seed)
+        self.assertEqual(self.run_order("legends", legacy=True, paid_plan=True), {**seed, "archived": True})
