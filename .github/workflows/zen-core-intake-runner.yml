@@ -123,6 +123,7 @@ jobs:
           ZEN_CORE_PILOT_ARTICLES: ${{ github.ref == 'refs/heads/main' && inputs.pilot_articles || '' }}
           ZEN_CORE_PILOT_PASSES: ${{ inputs.pilot_passes || 'auto' }}
           ZEN_CORE_CHANNEL: ${{ matrix.channel }}
+          ZEN_CORE_IMAGE_WORKERS: ${{ inputs.pilot_job != '' && matrix.channel != '' && inputs.image_workers || '1' }}
           ZEN_CORE_WAIVE_LANE: ${{ github.ref == 'refs/heads/main' && inputs.pilot_job != '' && contains(format(',{0},', inputs.waive_lanes), format(',{0},', matrix.channel)) && matrix.channel || '' }}
           ZEN_CORE_RELEASE: ${{ github.ref == 'refs/heads/main' && inputs.pilot_job != '' && inputs.release_stages || '' }}
           ZEN_CORE_RESUME_LEDGER_REVISION: ${{ github.ref == 'refs/heads/main' && inputs.resume_ledger_revision || '' }}
