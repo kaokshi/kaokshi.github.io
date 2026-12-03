@@ -48,7 +48,7 @@ def synchronize(core, endpoint, secret, *, transport=exchange):
     settings = validate_editorial_settings(envelope.get("settings"))
     spec = settings["models"]
     selected = spec["value"]
-    if (selected["images"] != MODELS["image"]
+    if (selected["images"] not in WRITE_MODELS["/images"]
             or any(selected[r] not in WRITE_MODELS["/chat/completions"]
                    for r in ("plan", "draft", "edit", "visual_plan"))):
         raise CoreBlocked("unsupported_pinned_model_route")

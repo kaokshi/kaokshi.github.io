@@ -1,0 +1,31 @@
+name: Confirmed Sunburst cutover and single private legends order
+on:
+  workflow_dispatch:
+    inputs:
+      confirm:
+        required: true
+        type: boolean
+        default: false
+permissions:
+  contents: read
+  actions: write
+concurrency:
+  group: zen-core-scoped-chat-order
+  cancel-in-progress: false
+jobs:
+  order:
+    if: github.repository == 'kaokshi/kaokshi.github.io' && github.ref == 'refs/heads/main' && inputs.confirm && github.run_attempt == 1
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - env:
+          EDITORIAL_PRIVATE_TOKEN: ${{ secrets.EDITORIAL_PRIVATE_TOKEN }}
+          ZEN_CORE_INTAKE_SECRET: ${{ secrets.ZEN_CORE_INTAKE_SECRET }}
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_OWNER_ID: ${{ secrets.TELEGRAM_OWNER_ID }}
+          ROUTERAI_API_KEY: ${{ secrets.ROUTERAI_API_KEY }}
+          ZEN_CHAT_DISPATCH_TOKEN: ${{ github.token }}
+        run: python -u telegram-control/image_model_cutover.py

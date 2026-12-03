@@ -27,9 +27,9 @@ ROOT = "https://zen-editorial-control.kvasrapr.workers.dev"
 ENDPOINT = ROOT + "/internal/zen-core/intake"
 CONTROL = ROOT + "/internal/zen-core/control"
 ROUTES = {"/api/core/jobs", "/api/core/models", "/api/core/agent", "/api/core/agent/chat", "/api/core/agent/apply"}
-QUESTIONS = {"legends": ("Подготовь предложение отдельного приватного заказа: две новые оригинальные статьи "
+QUESTIONS = {"legends": ("Подготовь предложение отдельного приватного заказа: {articles} "
             "для канала «Легенды тёмных улиц» (legends), без повторов прошлых тем. "
-            "Только job с items [{channel: legends, count: 2}], day: null. "
+            "Только job с items [{{channel: legends, count: {count}}}], day: null. "
             "Не меняй расписание, лимиты и модели. Публикация запрещена."),
     "cinema": ("Предложи отдельный приватный заказ на {reviews} для «Кадр за Кадром». "
                "Только job с items [{{channel: cinema, count: {count}}}], day: null. "
@@ -50,7 +50,7 @@ def validate(raw, now):
             or not isinstance(row["id"], str) or not re.fullmatch(r"[a-f0-9-]{36}", row["id"])
             or not isinstance(row["channel"], str) or row["channel"] not in QUESTIONS
             or type(row["count"]) is not int or not (
-                row["count"] == 2 or (row["channel"] == "cinema" and row["count"] == 1))
+                row["count"] in (1, 2))
             or type(row["modelRevision"]) is not int or row["modelRevision"] < 1
             or not isinstance(row["modelHash"], str) or not re.fullmatch(r"[a-f0-9]{64}", row["modelHash"])
             or type(row["issuedAt"]) is not int or type(row["expiresAt"]) is not int
@@ -136,6 +136,9 @@ def propose(call, row):
         if row["channel"] == "cinema":
             reviews = "два новых обзора" if row["count"] == 2 else "один новый обзор"
             question = question.format(count=row["count"], reviews=reviews)
+        else:
+            articles = "одну новую оригинальную статью" if row["count"] == 1 else "две новые оригинальные статьи"
+            question = question.format(count=row["count"], articles=articles)
         message = call("/api/core/agent/chat", {"id": row["id"], "text": question,
                                                 "consent": True}).get("message")
     if (not isinstance(message, dict) or message.get("id") != row["id"] or message.get("status") != "complete"
@@ -150,8 +153,8 @@ def propose(call, row):
     return job_id, message.get("cost")
 
 
-def process(store, secret, token, call, *, clock=lambda: int(time()*1000), submit=dispatch):
-    raw, _ = store.read(REQUEST)
+def process(store, secret, token, call, *, clock=lambda: int(time()*1000), submit=dispatch, request_path=REQUEST):
+    raw, _ = store.read(request_path)
     if raw is None:
         return {"status": "idle"}
     row = validate(raw, clock())

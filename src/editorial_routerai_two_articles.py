@@ -1640,7 +1640,8 @@ def illustrate(spend, save, report, channel, article, title, visual, scenes, ind
                     retained.append(raw)
                 spend.generate(channel, stage, prompt, reserve, retain)
                 raw = retained[0]
-                metadata = {"kind": "illustration", "source": "RouterAI", "model": MODELS["image"],
+                model = spend.models["image"] if hasattr(spend, "models") else MODELS["image"]
+                metadata = {"kind": "illustration", "source": "RouterAI", "model": model,
                             "label": "ИИ-иллюстрация", "ai_generated": True,
                             "rights_status": "rights_review_pending"}
             else:

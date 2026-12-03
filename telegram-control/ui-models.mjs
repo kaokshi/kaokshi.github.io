@@ -105,7 +105,10 @@ async function renderModelPolicy(root){
   const parts=[];
   if(pricing.prompt)parts.push("ввод "+money2(Number(pricing.prompt.value)*1000)+"/тыс. токенов");
   if(pricing.completion)parts.push("вывод "+money2(Number(pricing.completion.value)*1000)+"/тыс. токенов");
-  if(pricing.image_output)parts.push("изображение "+money2(pricing.image_output.value));
+  const imageRate=pricing.image_output;
+  if(imageRate)parts.push(imageRate.unit==="token"
+   ?"вывод изображения "+money2(Number(imageRate.value)*1000)+"/тыс. токенов"
+   :"изображение "+money2(imageRate.value));
   line.textContent=modelName(model.id)+": "+(parts.join(" · ")||"тариф не указан");
  }
  const future=e("article",null,prices);future.className="mode-panel";

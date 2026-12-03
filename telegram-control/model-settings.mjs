@@ -16,6 +16,7 @@ export const CANDIDATE_MODELS=Object.freeze([
  {id:"anthropic/claude-opus-5.5",capability:"text",label:"Claude Opus 5.5"},
  {id:"deepseek/deepseek-v4-pro-0813",capability:"text",label:"DeepSeek V4 Pro"},
  {id:"bytedance-seed/seedream-5-0-flash",capability:"image",label:"Seedream 5.0 Flash"},
+ {id:"openai/gpt-image-2.5-sunburst",capability:"image",label:"GPT Image 2.5 Sunburst"},
 ]);
 const DEFAULT_REASONING=Object.freeze({plan:"off",draft:"low",edit:"low",visual_plan:"low",images:"off"});
 export const ROLES=STAGES.filter(s=>s.model).map(s=>({id:s.id,role:s.role,capability:s.id==="images"?"image":"text",defaultModel:s.model,defaultReasoning:DEFAULT_REASONING[s.id]??"off",candidates:CANDIDATE_MODELS.filter(m=>m.capability===(s.id==="images"?"image":"text")).map(m=>m.id)}));
