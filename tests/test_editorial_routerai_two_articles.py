@@ -257,6 +257,23 @@ class TwoArticleTest(unittest.TestCase):
             ("image-01-attempt-1-retry-check-length-retry", 712, {"enabled": False}, Decimal(712)),
         ])
 
+    def test_archived_diagram_repair_requires_a_verified_source_and_exact_slot_anchor(self):
+        article = {"intro": ["Synthetic anchor for the cover."], "sections": []}
+        scenes = [{"kind": "photo"}]
+        spend, checkpoint = Mock(), Mock()
+        checkpoint.read.return_value = None
+        row = {"slot": 0, "template": "cave-speleothem-types", "subject": "Synthetic subject",
+               "brief": "Synthetic explanatory diagram", "anchor": "Synthetic anchor"}
+        self.assertEqual(two.archived_diagram_repair(spend, checkpoint, article, scenes, {0: {}}, [], 0), {})
+        spend.chat.assert_not_called()
+        records = [{"url": two.CAVE_SOURCE, "status": "accessible", "text": "stalactites stalagmites columns"}]
+        spend.chat.return_value = two.json_bytes({"images": [row]}).decode()
+        result = two.archived_diagram_repair(spend, checkpoint, article, scenes, {0: {}}, records, 0)
+        self.assertEqual(result[0]["template"], row["template"])
+        spend.chat.return_value = two.json_bytes({"images": [{**row, "template": "asteroid-observations"}]}).decode()
+        with self.assertRaisesRegex(two.UnsafeToTest, "science_image_repair_plan_invalid"):
+            two.archived_diagram_repair(spend, checkpoint, article, scenes, {0: {}}, records, 0)
+
     def test_archived_photo_repair_requires_exact_anchor_and_preserves_old_scene(self):
         article = {"intro": ["Synthetic cover anchor."],
                    "sections": [{"paragraphs": ["Synthetic section anchor."]}]}

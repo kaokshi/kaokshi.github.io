@@ -16,8 +16,8 @@ from types import SimpleNamespace
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
-from .editorial_routerai_diagrams import (ASTEROID_SOURCE, CAVE_SOURCE, COMET_SOURCE, render_diagram,
-                                          scene_diagram_replacement, template_contract)
+from .editorial_routerai_diagrams import (ASTEROID_SOURCE, CAVE_SOURCE, COMET_SOURCE, TEMPLATES, evidence_available,
+                                          render_diagram, scene_diagram_replacement, template_contract)
 from .editorial_images import ImageIndex, commons_photos, decode_candidate, duplicate_reason, warm_visual_matcher
 from .editorial_cinema import (CINEMA_GALLERY_ROUNDS, CREATOR_RECOVERY_ARTICLE, CREATOR_STUDIO_GALLERY,
                                MIN_RELEASE_YEAR, PREFERRED_RELEASE_YEARS, eligible_year,
@@ -685,6 +685,51 @@ def image_failure(report, channel, stage, slot, attempt, reason, action, model=N
 
 
 ARCHIVED_PHOTO_ROUND = 8
+ARCHIVED_DIAGRAM_ROUND = 9
+
+
+def archived_diagram_repair(spend, checkpoints, article, scenes, failures, records, reserve):
+    operation = "archived-diagram-repair"
+    key = f"inputs/{operation}.json"
+    raw = checkpoints.read(key)
+    if raw is None:
+        templates = {key: item.title or item.brief or list(item.labels)
+                     for key, item in TEMPLATES.items() if evidence_available(item, records)}
+        if not templates:
+            return {}
+        slots = {str(slot): {"text": " ".join(article["sections"][slot - 1]["paragraphs"] if slot else article["intro"]),
+                             "original": scenes[slot].get("template")} for slot in sorted(failures)}
+        raw = json_bytes({"templates": templates, "slots": slots})
+        checkpoints.save(key, raw)
+    frozen = json.loads(raw)
+    reply = object_response(spend.chat("science", operation, "brain", (
+        "Для незакрытых иллюстраций подбери готовые научные схемы из списка. "
+        "Схема должна показывать тему именно своего раздела. Если точной схемы нет, пропусти этот слот. "
+        "Один шаблон можно использовать один раз. Не повторяй исходную схему original. "
+        "Верни только JSON с массивом images, в каждой записи slot (число), template (идентификатор), "
+        "subject, brief и anchor (дословная цитата из текста). Используй только перечисленные шаблоны. "
+        f"Каталог и тексты: {raw.decode()}"
+    ), 2000, reserve=reserve))
+    rows = reply.get("images")
+    if not isinstance(rows, list) or len(rows) > len(frozen["slots"]):
+        raise UnsafeToTest("science_image_repair_plan_invalid")
+    repairs, selected = {}, set()
+    for row in rows:
+        if not isinstance(row, dict) or type(row.get("slot")) is not int:
+            raise UnsafeToTest("science_image_repair_plan_invalid")
+        slot = row["slot"]
+        entry = frozen["slots"].get(str(slot))
+        template = field(row, "template", 80)
+        anchor = field(row, "anchor", 350)
+        contract = template_contract(template)
+        if (entry is None or slot in repairs or template not in frozen["templates"] or template in selected
+                or template == entry["original"] or anchor not in entry["text"]
+                or contract is None or not evidence_available(contract, records)):
+            raise UnsafeToTest("science_image_repair_plan_invalid")
+        repairs[slot] = {"section": max(1, slot), "kind": "diagram", "anchor": anchor, "template": template,
+                         "subject": field(row, "subject", SUBJECT_MAX), "brief": field(row, "brief", BRIEF_MAX)}
+        selected.add(template)
+    return repairs
 
 
 def science_image_repair(spend, checkpoints, article, visual, scenes, failures, reserve, *, title=None,
@@ -1063,7 +1108,7 @@ def illustrate(spend, save, report, channel, article, title, visual, scenes, ind
         # Validate all preserved checkpoints before making any paid request.
         missing = [slot for slot in range(len(scenes))
                    if slot not in accepted_images and slot not in repairs]
-        if missing and gallery_stills is None:
+        if missing and gallery_stills is None and repair_round != ARCHIVED_DIAGRAM_ROUND:
             report["stage"] = f"{channel}/image-repair-checkpoint"
             for slot in missing:
                 image_failure(report, channel, "image-repair-checkpoint", slot, None,
@@ -1083,7 +1128,7 @@ def illustrate(spend, save, report, channel, article, title, visual, scenes, ind
                 continue
         if repairs is not None:
             if slot not in repairs:
-                image_failure(report, channel, "cinema-gallery-selection", slot, None,
+                image_failure(report, channel, "image-repair-selection", slot, None,
                               "image_semantic_review_rejected", "find_verified_stills_from_same_film")
                 failed.append(slot)
                 continue
@@ -1116,7 +1161,7 @@ def illustrate(spend, save, report, channel, article, title, visual, scenes, ind
                 if substitute and substitute.brief:
                     scene["brief"] = substitute.brief
             prefix = f"image-{slot:02d}" + ("-repair" if repairs is not None else "")
-            if repair_round in (2, ARCHIVED_PHOTO_ROUND) or repair_round in CINEMA_GALLERY_ROUNDS:
+            if repair_round in (2, ARCHIVED_PHOTO_ROUND, ARCHIVED_DIAGRAM_ROUND) or repair_round in CINEMA_GALLERY_ROUNDS:
                 prefix += f"-{repair_round}"
             stage = f"{prefix}-attempt-{attempt}"
             report["stage"] = f"{channel}/{stage}"
@@ -1166,7 +1211,13 @@ def illustrate(spend, save, report, channel, article, title, visual, scenes, ind
                         continue
                 else:
                     try:
-                        if repairs is None:
+                        if repair_round == ARCHIVED_DIAGRAM_ROUND:
+                            raw, metadata = render_diagram(scene["template"], records)
+                            for number in range(1, 4):
+                                previous = checkpoints.read(f"{channel}/attempts/image-{slot:02d}-attempt-{number}.json")
+                                if previous is not None and json.loads(previous)["original_sha256"] == digest(raw):
+                                    raise UnsafeToTest("image_duplicate")
+                        elif repairs is None:
                             if private_review:
                                 raw, metadata = science_asset(scene, records, attempt - 1, photo_cache,
                                                               private_review=True)
@@ -2172,6 +2223,15 @@ def evaluate_channel(channel, spend, save, report, index, path, catalogue, prior
             spend, save, report, channel, article, title, visual, scenes, index, path,
             other_images, records, checkpoints=checkpoints, photo_cache=photo_cache,
             repairs=repairs, repair_round=ARCHIVED_PHOTO_ROUND)
+        if failed and channel == "science":
+            failures = {slot: report["image_attempt_failures"][slot] for slot in failed}
+            report["stage"] = channel + "/archived-diagram-repair"
+            diagrams = archived_diagram_repair(spend, checkpoints, article, scenes, failures, records, reserve)
+            if diagrams:
+                rows, previews, failed = illustrate(
+                    spend, save, report, channel, article, title, visual, scenes, index, path,
+                    other_images, records, checkpoints=checkpoints, repairs=diagrams,
+                    repair_round=ARCHIVED_DIAGRAM_ROUND)
     if failed and checkpoints and channel == "science" and active_policy() != "v1" and not skip_cover:
         failures = {slot: report["image_attempt_failures"][slot] for slot in failed}
         report["stage"] = "science/science-image-repair"
