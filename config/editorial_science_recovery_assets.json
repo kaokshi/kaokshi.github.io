@@ -1,0 +1,93 @@
+[
+  {
+    "evidence": "https://www.nps.gov/subjects/caves/speleothems.htm",
+    "subject_terms": ["cave", "column"],
+    "title": "Crystal Cave, interior formations, columns in first corridor",
+    "kind": "photo",
+    "source": "National Park Service",
+    "source_page": "https://npgallery.nps.gov/SEKI/AssetDetail/2707db07-b703-48b7-b4e3-bf83964d3c01",
+    "original_asset_url": "https://npgallery.nps.gov/SEKI/GetAsset/2707db07-b703-48b7-b4e3-bf83964d3c01/proxyhires.jpg",
+    "creator": "Sam Pusateri / National Park Service",
+    "license": "Public domain (NPS)",
+    "license_url": "https://www.nps.gov/aboutus/disclaimer.htm",
+    "sha256": "aa11a6c81667ca5f642752b7542657e89be1551a762b5167dfba1b0500dc01c0"
+  },
+  {
+    "evidence": "https://www.nps.gov/subjects/caves/speleothems.htm",
+    "subject_terms": ["calcite", "stalactite"],
+    "title": "Stalactite drop from the ceiling of the Hallour cave showing growing crystals",
+    "kind": "photo",
+    "source": "Wikimedia Commons",
+    "source_page": "https://commons.wikimedia.org/wiki/File:Stalactite_drop.jpg",
+    "original_asset_url": "https://upload.wikimedia.org/wikipedia/commons/a/a3/Stalactite_drop.jpg",
+    "creator": "Herzi Pinki",
+    "license": "CC BY-SA 3.0",
+    "license_url": "https://creativecommons.org/licenses/by-sa/3.0/",
+    "sha256": "44c58acea2277832508cba95a3f434ab67c860eda6eab0ef03ff297ade98d699"
+  },
+  {
+    "evidence": "https://www.nps.gov/subjects/caves/speleothems.htm",
+    "subject_terms": ["aquifer", "scale"],
+    "title": "Schematic X section of an aquifer based on USGS circular 1186, figure 5",
+    "kind": "diagram",
+    "source": "Wikimedia Commons",
+    "source_page": "https://commons.wikimedia.org/wiki/File:SchematicAquiferXsection.svg",
+    "original_asset_url": "https://upload.wikimedia.org/wikipedia/commons/thumb/2/26/SchematicAquiferXsection.svg/960px-SchematicAquiferXsection.svg.png",
+    "creator": "Xosé / USGS (source diagram)",
+    "license": "Public domain dedication",
+    "license_url": "https://commons.wikimedia.org/wiki/File:SchematicAquiferXsection.svg#Licensing",
+    "sha256": "cdf97610513c8647132f98aaa287d64268324712794b4c6d87e61044af5a4005"
+  },
+  {
+    "evidence": "https://www.nps.gov/subjects/caves/speleothems.htm",
+    "subject_terms": ["speleothem", "classification"],
+    "title": "Speleothems in Lehman Cave (GeoDIL 541)",
+    "kind": "photo",
+    "source": "Geoscience Digital Image Library",
+    "source_page": "https://commons.wikimedia.org/wiki/File:Speleoothems_in_Lehman_Cave_(GeoDIL_number_-_541).jpg",
+    "original_asset_url": "https://upload.wikimedia.org/wikipedia/commons/2/24/Speleoothems_in_Lehman_Cave_%28GeoDIL_number_-_541%29.jpg",
+    "creator": "Dexter Perkins",
+    "license": "CC0 1.0",
+    "license_url": "https://creativecommons.org/publicdomain/zero/1.0/",
+    "sha256": "54e19dd76bfca503c97bb8c1d70a1e24e60b32fc18fe38ac6d520a53023df329"
+  },
+  {
+    "evidence": "https://science.nasa.gov/solar-system/asteroids/",
+    "subject_terms": ["asteroid", "belt"],
+    "title": "Image of the main asteroid belt between the orbits of Mars and Jupiter",
+    "kind": "diagram",
+    "source": "NASA",
+    "source_page": "https://commons.wikimedia.org/wiki/File:Asteroid_Belt.jpg",
+    "original_asset_url": "https://upload.wikimedia.org/wikipedia/commons/5/5d/Asteroid_Belt.jpg",
+    "creator": "NASA",
+    "license": "Public domain (NASA)",
+    "license_url": "https://www.nasa.gov/nasa-brand-center/images-and-media/",
+    "sha256": "9269bba72db5450457b6c312e084491b23b509e6f731b60fbbd725e75ae1acd1"
+  },
+  {
+    "evidence": "https://www.esa.int/Space_Safety/Planetary_Defence",
+    "subject_terms": ["telescope", "observatory"],
+    "title": "David Rankin opening the telescope dome at the Catalina Sky Survey asteroid-hunting facility",
+    "kind": "photo",
+    "source": "NASA",
+    "source_page": "https://commons.wikimedia.org/wiki/File:David_Rankin_at_Mt._Lemmon_Survey.jpg",
+    "original_asset_url": "https://upload.wikimedia.org/wikipedia/commons/f/fd/David_Rankin_at_Mt._Lemmon_Survey.jpg",
+    "creator": "Emily Furfaro / NASA",
+    "license": "Public domain (NASA)",
+    "license_url": "https://www.nasa.gov/nasa-brand-center/images-and-media/",
+    "sha256": "d870026773666f8b5ae67f2a9d2a5c96491c488b4a6563297932a5bb0c3a024d"
+  },
+  {
+    "evidence": "https://www.esa.int/Space_Safety/Planetary_Defence",
+    "subject_terms": ["binary", "asteroid", "eclipse"],
+    "title": "High-Resolution Didymos and Dimorphos – North Up (DART image composite)",
+    "kind": "diagram",
+    "source": "NASA / Johns Hopkins APL",
+    "source_page": "https://commons.wikimedia.org/wiki/File:High-Resolution_Didymos_and_Dimorphos_-_North_Up.png",
+    "original_asset_url": "https://upload.wikimedia.org/wikipedia/commons/b/b1/High-Resolution_Didymos_and_Dimorphos_-_North_Up.png",
+    "creator": "NASA / Johns Hopkins APL",
+    "license": "Public domain (NASA)",
+    "license_url": "https://commons.wikimedia.org/wiki/File:High-Resolution_Didymos_and_Dimorphos_-_North_Up.png#Licensing",
+    "sha256": "e0665a691ee7c79fac5bfcbd8b9b8107de6b906c233a68fd5e4be171bbaddf2a"
+  }
+]

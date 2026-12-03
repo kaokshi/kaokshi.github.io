@@ -323,6 +323,35 @@ class TwoArticleTest(unittest.TestCase):
         self.assertEqual(repairs, {1: scenes[1]})
         self.assertEqual(images[1][1]["source_page"], two.NPS_DETAIL_PAGE)
 
+    def test_science_source_editor_reuses_frozen_verified_asset_and_requires_literal_anchor(self):
+        from src.editorial_zen_executor import classify
+
+        self.assertEqual(classify(two.SCIENCE_SOURCE_EDITOR, "brain"), ("images", "required_check", None))
+        for review in ("qas", "scene-review"):
+            self.assertEqual(classify(f"image-00-{two.SCIENCE_SOURCE_REVIEW}-attempt-1-{review}", "brain"),
+                             ("images", "required_check", None))
+        raw = b"synthetic diagram"
+        sha = two.digest(raw)
+        meta = {"kind": "diagram", "sha256": sha, "title": "Synthetic scheme"}
+        frozen = {"candidates": [{"slot": 0, "text": "Synthetic literal anchor.", "asset": meta}],
+                  "pictures": ["synthetic preview"]}
+        stored = {f"inputs/{two.SCIENCE_SOURCE_EDITOR}.json": two.json_bytes(frozen),
+                  f"inputs/science-source-asset-{sha}.bin": raw}
+        spend, checkpoint = Mock(), Mock()
+        checkpoint.read.side_effect = stored.get
+        row = {"slot": 0, "subject": "Synthetic object", "brief": "Synthetic application",
+               "anchor": "different anchor"}
+        spend.chat.side_effect = lambda *args, **kwargs: two.json_bytes({"images": [row]}).decode()
+        with patch.object(two, "request") as fetch:
+            self.assertEqual(two.science_source_asset_edit(spend, checkpoint, {}, [], [0], [], [], 0), ({}, {}))
+            row["anchor"] = "Synthetic literal anchor"
+            repairs, assets = two.science_source_asset_edit(spend, checkpoint, {}, [], [0], [], [], 0)
+            fetch.assert_not_called()
+        self.assertEqual(spend.chat.call_args.kwargs["pictures"], ("synthetic preview",))
+        self.assertEqual(repairs[0]["kind"], "diagram")
+        self.assertEqual(assets[0][0], raw)
+        self.assertEqual(assets[0][1]["rights_status"], "license_metadata_verified")
+
 
     def test_failed_diagram_plan_can_use_the_existing_source_backed_brief(self):
         stored = {"inputs/archived-photo-repair.json": two.json_bytes([{"slot": 0}])}
