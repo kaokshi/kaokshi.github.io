@@ -1175,26 +1175,37 @@ def assign_saved_seedream(spend, checkpoints, article, title, scenes, failures, 
 
 
 NPS_ARCHIVED_PHOTOS = {
-    "column": ("ORCA-grand-column-NPS-photo.jpg", "National Park Service",
+    ("column",): ("https://www.nps.gov/subjects/caves/images/ORCA-grand-column-NPS-photo.jpg",
+               "National Park Service",
                "ca98922c0e39e4b03ddcfa37b734a648add9e10f703ae67985122dbd7e3c8ad4"),
-    "stalactite": ("CAVE-stalactites-NPS-by-Ronal-C-Kerbo.jpg", "NPS photo by Ronal C. Kerbo",
+    ("stalactite",): ("https://www.nps.gov/subjects/caves/images/CAVE-stalactites-NPS-by-Ronal-C-Kerbo.jpg",
+                   "NPS photo by Ronal C. Kerbo",
                    "ca5d6860f05a6c45b61e6097200b64b9d28875fb7d553902a3c220e9bc6215c4"),
+}
+NPS_DETAIL_PAGE = "https://npgallery.nps.gov/AssetDetail/e09c1f7a-1dd8-b71b-0ba4-8086bdb95fa8"
+NPS_DETAIL_PHOTOS = {
+    ("macro", "calcite", "stalactite"): (
+        "https://npgallery.nps.gov/GetAsset/E09C1F7A-1DD8-B71B-0BA48086BDB95FA8/original.jpg",
+        "NPS Photo", "3a9d0c60a31418443cdf565df7bb70a19242b34f0252028f0c101e7813c1a941"),
 }
 
 
-def archived_nps_photos(checkpoints, scenes, failures, records, accepted):
+def archived_nps_photos(checkpoints, scenes, failures, records, accepted, *, detailed=False):
     if not any(row["url"] == CAVE_SOURCE and row["status"] == "accessible" for row in records):
         return {}, {}
     used = {row["original_sha256"] for row in accepted}
+    catalogue = NPS_DETAIL_PHOTOS if detailed else NPS_ARCHIVED_PHOTOS
+    source_page = NPS_DETAIL_PAGE if detailed else CAVE_SOURCE
     repairs, assets = {}, {}
     for slot in failures:
         scene = scenes[slot]
         if scene["kind"] != "photo":
             continue
-        options = [kind for kind in NPS_ARCHIVED_PHOTOS if kind in words(scene["subject"])]
+        subject = words(scene["subject"])
+        options = [asset for terms, asset in catalogue.items() if set(terms).issubset(subject)]
         if len(options) != 1:
             continue
-        name, credit, sha = NPS_ARCHIVED_PHOTOS[options[0]]
+        url, credit, sha = options[0]
         old = [f"image-{slot:02d}-attempt-{n}" for n in range(1, 4)]
         old += [f"image-{slot:02d}-repair-8-attempt-{n}" for n in range(1, 4)]
         for stage in old:
@@ -1203,7 +1214,6 @@ def archived_nps_photos(checkpoints, scenes, failures, records, accepted):
                 used.add(json.loads(prior)["original_sha256"])
         if sha in used:
             continue
-        url = f"https://www.nps.gov/subjects/caves/images/{name}"
         cache = f"inputs/nps-photo-{sha}.jpg"
         raw = checkpoints.read(cache)
         if raw is None:
@@ -1218,7 +1228,7 @@ def archived_nps_photos(checkpoints, scenes, failures, records, accepted):
             raise UnsafeToTest("image_attempt_artifact_integrity_failed")
         repairs[slot] = scene
         assets[slot] = (raw, {"kind": "photo", "source": "National Park Service",
-                              "source_page": CAVE_SOURCE, "original_asset_url": url,
+                              "source_page": source_page, "original_asset_url": url,
                               "creator": credit, "license": "Public domain (NPS)",
                               "license_url": "https://www.nps.gov/aboutus/disclaimer.htm",
                               "rights_status": "license_metadata_verified", "ai_generated": False,
@@ -2642,12 +2652,15 @@ def evaluate_channel(channel, spend, save, report, index, path, catalogue, prior
             other_images, records, checkpoints=checkpoints, film=film, film_registry=studio,
             repairs=studio_repairs, repair_round=7, gallery_stills=studio_stills, still_cache=cinema_cache)
     if failed and diagram_replay:
-        repairs, assets = archived_nps_photos(checkpoints, scenes, failed, records, rows)
-        if assets:
-            rows, previews, failed = illustrate(
-                spend, save, report, channel, article, title, visual, scenes, index, path,
-                other_images, records, checkpoints=checkpoints, repairs=repairs, assigned_assets=assets,
-                asset_recovery="nps-recovery")
+        for operation, detailed in (("nps-recovery", False), ("nps-detail-recovery", True)):
+            if not failed:
+                break
+            repairs, assets = archived_nps_photos(checkpoints, scenes, failed, records, rows, detailed=detailed)
+            if assets:
+                rows, previews, failed = illustrate(
+                    spend, save, report, channel, article, title, visual, scenes, index, path,
+                    other_images, records, checkpoints=checkpoints, repairs=repairs, assigned_assets=assets,
+                    asset_recovery=operation)
     status["accepted_images"] = len(rows)
     if failed:
         causes = [report["image_attempt_failures"][slot] for slot in failed]
