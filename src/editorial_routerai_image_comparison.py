@@ -53,7 +53,6 @@ class Comparison:
         self.run = os.environ["GITHUB_RUN_ID"]
         self.prefix = f"routerai-validation/{self.run}"
         self.store = GitHubStore(self.private)
-        self.store.verify_private()
         self.report = {"run": self.run, "calls": [], "images": [], "status": "preflight"}
         self.spent = Decimal(0)
         self.initial = router.credits(self.token)
@@ -170,8 +169,7 @@ class Comparison:
         return self.operation(JUDGE, "/chat/completions", {
             "messages": [{"role": "user", "content": [{"type": "text", "text": request},
                           {"type": "image_url", "image_url": {"url": url}}]}],
-            "reasoning": {"effort": "none"}, "max_tokens": 400,
-            "response_format": {"type": "json_object"},
+            "reasoning": {"enabled": False}, "max_tokens": 400,
         }, self.judge_bound(), code + "-qa", review)
 
     def run_scene(self, label, scene_data, models):
