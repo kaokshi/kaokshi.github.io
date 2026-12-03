@@ -1100,7 +1100,7 @@ def assign_saved_seedream(spend, checkpoints, article, title, scenes, failures, 
     key = f"inputs/{SEEDREAM_ASSIGNMENT}.json"
     raw = checkpoints.read(key)
     if raw is None:
-        accepted = {row["original_sha256"] for row in rows}
+        excluded = {row["original_sha256"] for row in rows}
         candidates, previews = {}, []
         for slot in range(len(scenes)):
             for attempt in range(1, 4):
@@ -1112,11 +1112,16 @@ def assign_saved_seedream(spend, checkpoints, article, title, scenes, failures, 
                 image, metadata = saved
                 checkpoints.require_seedream_artifact(metadata)
                 sha = digest(image)
-                if sha in accepted:
+                if sha in excluded:
                     continue
                 if sha not in candidates:
+                    try:
+                        preview = thumbnail(decode_candidate(image)[0])
+                    except (OSError, ValueError):
+                        excluded.add(sha)
+                        continue
                     candidates[sha] = {"sha": sha, "path": path, "slots": []}
-                    previews.append(thumbnail(decode_candidate(image)[0]))
+                    previews.append(preview)
                 candidates[sha]["slots"].append(slot)
         if not candidates or not any(
                 any(slot not in row["slots"] for slot in failures) for row in candidates.values()):
