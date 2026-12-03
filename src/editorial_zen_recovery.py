@@ -49,6 +49,18 @@ def archived_science_visual_release_reason(plan, article, stage, reason):
             and article.split("/")[1:2] == ["science"] and reason == "article_visual_review_rejected")
 
 
+def release_archived_science_visual(core, article):
+    """Owner-confirmed replay of completed legacy image sets, not new orders."""
+    plan, stage = core.article_work(article)
+    state = recovery_status(core, article)
+    reason = "article_visual_review_rejected"
+    if (not archived_science_visual_release_reason(plan, article, stage, reason)
+            or state.get("reason") != reason
+            or state.get("acceptedImageSlots") != list(range(7))):
+        raise CoreBlocked("recovery_reason_not_releasable")
+    return release_blocked_stage(core, article, "qa", reason, confirm=True)
+
+
 def recovery_status(core, article):
     plan, stage = core.article_work(article)
     if stage is None:
