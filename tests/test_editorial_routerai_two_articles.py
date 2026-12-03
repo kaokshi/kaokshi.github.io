@@ -286,6 +286,24 @@ class TwoArticleTest(unittest.TestCase):
             ("image-01-attempt-1-retry-check-length-retry", 712, {"enabled": False}, Decimal(712)),
         ])
 
+    def test_archived_nps_photos_require_the_article_source_and_pinned_bytes(self):
+        checkpoint = Mock()
+        checkpoint.read.return_value = None
+        scenes = [{"kind": "photo", "subject": "Synthetic mineral column"}]
+        source = [{"url": two.CAVE_SOURCE, "status": "accessible"}]
+        raw = b"synthetic photo"
+        assets = {"column": ("fixture.jpg", "Synthetic NPS credit", two.digest(raw))}
+        with patch.object(two, "NPS_ARCHIVED_PHOTOS", assets), patch.object(two, "request") as fetch:
+            self.assertEqual(two.archived_nps_photos(checkpoint, scenes, [0], [], []), ({}, {}))
+            fetch.assert_not_called()
+            fetch.return_value = b"changed photo"
+            self.assertEqual(two.archived_nps_photos(checkpoint, scenes, [0], source, []), ({}, {}))
+            fetch.return_value = raw
+            repairs, images = two.archived_nps_photos(checkpoint, scenes, [0], source, [])
+            self.assertEqual(repairs, {0: scenes[0]})
+            self.assertEqual(images[0][0], raw)
+            self.assertEqual(images[0][1]["rights_status"], "license_metadata_verified")
+
     def test_failed_diagram_plan_can_use_the_existing_source_backed_brief(self):
         stored = {"inputs/archived-photo-repair.json": two.json_bytes([{"slot": 0}])}
         checkpoint = Mock()
