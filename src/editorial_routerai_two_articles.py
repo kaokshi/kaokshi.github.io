@@ -1530,6 +1530,60 @@ def resolve_cinema_plan(plan, options):
     return plan
 
 
+def pinned_editorial_patch_contract(checkpoints):
+    key = "inputs/editorial-patch-contract.json"
+    contract = json_bytes({"schema": "zen-core/editorial-patch-v1"})
+    saved = checkpoints.read(key)
+    if saved is not None:
+        if saved != contract:
+            raise UnsafeToTest("editorial_patch_contract_invalid")
+        return True
+    if any(checkpoints.read(f"requests/plan{suffix}") is not None for suffix in (
+            ".json", ".generation.json", ".claudy-before.json")):
+        return False
+    checkpoints.save(key, contract)
+    return True
+
+
+EDITORIAL_PATCH_INSTRUCTION = (
+    "Верни только JSON с массивом patches. Для каждой правки укажи before — точную "
+    "уникальную подстроку текущей статьи без многоточий — и after — исправленный фрагмент. "
+    "Исправь только перечисленные замечания. Фрагменты не должны пересекаться. "
+    "Пустая строка after удаляет ошибочный фрагмент. Можно указать до 12 правок. "
+    "Не переписывай материал целиком. "
+)
+
+
+def apply_editorial_patches(text, reply):
+    result = object_response(reply)
+    patches = result.get("patches")
+    if set(result) != {"patches"} or not isinstance(patches, list) or not 1 <= len(patches) <= 12:
+        raise UnsafeToTest("editorial_patch_invalid")
+    spans = []
+    for row in patches:
+        if not isinstance(row, dict) or set(row) != {"before", "after"}:
+            raise UnsafeToTest("editorial_patch_invalid")
+        before, after = row["before"], row["after"]
+        if (not isinstance(before, str) or not 4 <= len(before) <= 900
+                or not isinstance(after, str) or len(after) > 1400 or before == after):
+            raise UnsafeToTest("editorial_patch_invalid")
+        start = text.find(before)
+        if start < 0 or text.find(before, start + 1) >= 0:
+            raise UnsafeToTest("editorial_patch_invalid")
+        spans.append((start, start + len(before), after))
+    if sum(end - start for start, end, _ in spans) >= len(text):
+        raise UnsafeToTest("editorial_patch_invalid")
+    updated = []
+    cursor = 0
+    for start, end, after in sorted(spans):
+        if start < cursor:
+            raise UnsafeToTest("editorial_patch_invalid")
+        updated.extend((text[cursor:start], after))
+        cursor = end
+    updated.append(text[cursor:])
+    return "".join(updated)
+
+
 def pinned_title_contract(checkpoints):
     """Version new editorial instructions without invalidating paid checkpoint bodies."""
     if checkpoints is None or active_policy() == "v1":
@@ -1712,6 +1766,7 @@ def cinema_evidence_with_replacement(spend, checkpoints, plan, options, registry
 def evaluate_channel(channel, spend, save, report, index, path, catalogue, prior, resume, *, checkpoints=None):
     name = CHANNELS[channel]
     strict_title_contract = pinned_title_contract(checkpoints)
+    patch_contract = bool(checkpoints and not resume and pinned_editorial_patch_contract(checkpoints))
     cinema_review_contract = channel == "cinema" and strict_title_contract
     cinema_source_contract = cinema_review_contract and pinned_cinema_source_contract(checkpoints)
     film = None
@@ -1918,9 +1973,18 @@ def evaluate_channel(channel, spend, save, report, index, path, catalogue, prior
             edit_attempts = attempt
             issues_to_fix = checks["issues"]
             candidate = spend.chat(channel, f"edit-correction-{attempt}", "edit", (
-                f"Исправь перечисленные проблемы. Верни статью целиком. {rules}\n{facts}\n"
+                "Исправь перечисленные проблемы. "
+                + (EDITORIAL_PATCH_INSTRUCTION if patch_contract else "Верни статью целиком. ")
+                + f"{rules}\n{facts}\n"
                 f"Проблемы: {issues_to_fix}\nСтатья:\n{revised}" + title_requirement
             ), 8000, reserve=reserve)
+            if patch_contract:
+                try:
+                    candidate = apply_editorial_patches(revised, candidate)
+                except UnsafeToTest:
+                    save(f"{channel}/deepseek-correction-{attempt}-qa.json",
+                         json_bytes({"issues": ["editorial_patch_invalid"]}))
+                    continue
             save(f"{channel}/deepseek-correction-{attempt}.md", candidate.encode())
             candidate_article, candidate_checks = check_text(candidate, channel, history_text, final=True,
                                                              strict=True, standard_cinema=cinema_review_contract)
@@ -2036,8 +2100,9 @@ def evaluate_channel(channel, spend, save, report, index, path, catalogue, prior
             for version in versions:
                 _, replay_facts = (editorial_review.fact_evidence_for_version(
                     version, canonical(article), audit, records) if records else ([], []))
-                prompt = (f"Исправь только обнаруженные проблемы. Сохрани подтверждённые факты. "
-                          f"Верни всю статью. {rules}\n{facts}\n"
+                prompt = ("Исправь только обнаруженные проблемы. Сохрани подтверждённые факты. "
+                          + (EDITORIAL_PATCH_INSTRUCTION if patch_contract else "Верни всю статью. ")
+                          + f"{rules}\n{facts}\n"
                           f"Проблемы: {issues + replay_facts}\nВерсия:\n{revised}" + title_requirement)
                 if len(versions) == 1 or matches is None or matches(operation, "edit", prompt, 8000):
                     break
@@ -2049,6 +2114,13 @@ def evaluate_channel(channel, spend, save, report, index, path, catalogue, prior
             if saved_policy is None and not paid:
                 checkpoints.save(policy_key, json_bytes({"version": version}))
             reviewed = spend.chat(channel, operation, "edit", prompt, 8000, reserve=reserve)
+            if patch_contract:
+                try:
+                    reviewed = apply_editorial_patches(revised, reviewed)
+                except UnsafeToTest:
+                    save(f"{channel}/audit-correction-{edit_attempts}-qa.json",
+                         json_bytes({"issues": ["editorial_patch_invalid"]}))
+                    continue
             save(f"{channel}/deepseek-audit-correction-{edit_attempts}.md", reviewed.encode())
             candidate, candidate_checks = check_text(reviewed, channel, history_text, final=True, strict=True,
                                                      standard_cinema=cinema_review_contract)
@@ -2071,7 +2143,7 @@ def evaluate_channel(channel, spend, save, report, index, path, catalogue, prior
             if (paid and not selection and not prose_locked and not fresh_issues
                     and (not records or not fact_evidence(canonical(candidate), fresh, records)[1])):
                 passing_replay = replay_candidate
-            if (not fresh_issues and not fresh_facts) or (cinema_source_contract >= 2 and
+            if (not fresh_issues and not fresh_facts) or ((patch_contract or cinema_source_contract >= 2) and
                     improves_review(issues, replay_facts, fresh_issues, fresh_facts)):
                 selected_attempt, revised, article, checks, audit = replay_candidate
                 issues = fresh_issues

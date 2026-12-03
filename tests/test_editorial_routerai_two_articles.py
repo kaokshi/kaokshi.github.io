@@ -9,6 +9,35 @@ from src.editorial_length import length_policy
 
 
 class TwoArticleTest(unittest.TestCase):
+    def test_editor_applies_only_unique_non_overlapping_excerpts(self):
+        text = "Untouched introduction. Synthetic error A. Keep this paragraph. Synthetic error B."
+        rows = [{"before": "Synthetic error B.", "after": "Synthetic correction B."},
+                {"before": "Synthetic error A.", "after": "Synthetic correction A."}]
+        reply = two.json_bytes({"patches": rows}).decode()
+        self.assertEqual(two.apply_editorial_patches(text, reply),
+                         "Untouched introduction. Synthetic correction A. Keep this paragraph. Synthetic correction B.")
+        for invalid in ([{"before": "Synthetic error", "after": "Ambiguous"}],
+                        [{"before": "Missing excerpt", "after": "Missing fix"}],
+                        [{"before": text, "after": "Completely different text."}],
+                        [rows[1], {"before": "error A. Keep", "after": "Overlapping"}]):
+            with self.subTest(invalid=invalid), self.assertRaisesRegex(two.UnsafeToTest, "editorial_patch_invalid"):
+                two.apply_editorial_patches(text, two.json_bytes({"patches": invalid}).decode())
+
+    def test_editorial_patch_contract_keeps_paid_legacy_plans(self):
+        stored = {}
+        checkpoint = Mock()
+        checkpoint.read.side_effect = stored.get
+        checkpoint.save.side_effect = stored.__setitem__
+        for suffix in (".json", ".generation.json", ".claudy-before.json"):
+            stored.clear()
+            stored["requests/plan" + suffix] = b"synthetic historical input"
+            self.assertFalse(two.pinned_editorial_patch_contract(checkpoint))
+            self.assertNotIn("inputs/editorial-patch-contract.json", stored)
+        stored.clear()
+        self.assertTrue(two.pinned_editorial_patch_contract(checkpoint))
+        stored["requests/plan.json"] = b"synthetic paid plan"
+        self.assertTrue(two.pinned_editorial_patch_contract(checkpoint))
+
     def test_new_cinema_order_uses_standard_limit_even_with_length_exception(self):
         structural = {"chars_without_spaces": 6100, "issues": []}
         with length_policy("v3"), patch.object(two, "structural_checks", side_effect=lambda *a: {
