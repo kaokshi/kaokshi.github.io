@@ -14,7 +14,8 @@ from .editorial_zen_cloud import GitHubStore, STATE
 from .editorial_zen_control import control_guard
 from .editorial_zen_core import Core, CoreBlocked, SCOPED_PILOT_MAIN_CEILING
 from .editorial_zen_dispatch import select_stage
-from .editorial_zen_recovery import release_blocked_stage, recovery_status, cinema_scoped_release_reason
+from .editorial_zen_recovery import (release_blocked_stage, recovery_status, cinema_scoped_release_reason,
+                                     release_archived_science_visual)
 from .editorial_seedream_billing import reconcile_saved_image
 from .editorial_plan_contract import (LEGENDS_PLAN_REASON, LEGENDS_VISUAL_REASON,
                                       release_paid_legends_plan, release_paid_legends_visual)
@@ -28,6 +29,7 @@ RETRY_SCHEMA = "zen-core/chat-cinema-retry-v1"
 LEGENDS_RETRY_SCHEMA = "zen-core/chat-legends-plan-replay-v1"
 VISUAL_RETRY_SCHEMA = "zen-core/chat-legends-visual-replay-v1"
 SEEDREAM_RECOVERY_SCHEMA = "zen-core/chat-seedream-recovery-v1"
+SCIENCE_REVIEW_SCHEMA = "zen-core/chat-science-visual-retry-v1"
 
 # Only fixed internal codes are suitable for a private receipt. No arbitrary
 # exception messages, provider responses, URLs, credentials or article text.
@@ -70,7 +72,8 @@ def validate(raw):
                                                              (RETRY_SCHEMA, "retry_cinema_images"),
                                                              (LEGENDS_RETRY_SCHEMA, "replay_legends_plan"),
                                                              (VISUAL_RETRY_SCHEMA, "replay_legends_visual"),
-                                                             (SEEDREAM_RECOVERY_SCHEMA, "recover_seedream_charge"))
+                                                             (SEEDREAM_RECOVERY_SCHEMA, "recover_seedream_charge"),
+                                                             (SCIENCE_REVIEW_SCHEMA, "retry_archived_science_visual"))
                 or row["confirm"] is not True
                 or not isinstance(row["id"], str) or not UUID.fullmatch(row["id"])
                 or not isinstance(row["jobId"], str) or not re.fullmatch(r"agent:[a-f0-9-]{36}", row["jobId"])
@@ -90,6 +93,8 @@ def validate(raw):
         if row["schema"] == RETRY_SCHEMA and any(not a.startswith("cinema/") for a in articles):
             raise ValueError
         if row["schema"] in (LEGENDS_RETRY_SCHEMA, VISUAL_RETRY_SCHEMA, SEEDREAM_RECOVERY_SCHEMA) and (len(articles) > 2 or any(not a.startswith("legends/") for a in articles)):
+            raise ValueError
+        if row["schema"] == SCIENCE_REVIEW_SCHEMA and (len(articles) > 2 or any(not a.startswith("science/") for a in articles)):
             raise ValueError
         return row
     except (ValueError, KeyError, TypeError):
@@ -140,7 +145,7 @@ def preflight(store, row, secret, *, bridge=bridge_read, guard_factory=control_g
         guard = guard_factory(CONTROL, secret)
         if guard(job["id"], job["mode"]) != job["modeRevision"]:
             raise CoreBlocked("resume_mode_changed")
-        retry = row["schema"] in (RETRY_SCHEMA, LEGENDS_RETRY_SCHEMA, VISUAL_RETRY_SCHEMA, SEEDREAM_RECOVERY_SCHEMA)
+        retry = row["schema"] in (RETRY_SCHEMA, LEGENDS_RETRY_SCHEMA, VISUAL_RETRY_SCHEMA, SEEDREAM_RECOVERY_SCHEMA, SCIENCE_REVIEW_SCHEMA)
         if retry and job["mode"] != "autonomous":
             raise CoreBlocked("resume_mode_not_autonomous")
         releases = []
@@ -154,6 +159,9 @@ def preflight(store, row, secret, *, bridge=bridge_read, guard_factory=control_g
             elif row["schema"] == VISUAL_RETRY_SCHEMA:
                 release_paid_legends_visual(store, core, article)
                 releases.append(f"{name}:visual_plan:{LEGENDS_VISUAL_REASON}")
+            elif row["schema"] == SCIENCE_REVIEW_SCHEMA:
+                release_archived_science_visual(core, article)
+                releases.append(f"{name}:qa:article_visual_review_rejected")
             elif retry and not finance:
                 # Simulate the exact owner release on this disposable ledger copy.
                 # The actual runner must verify the same blob and re-run all QA.
