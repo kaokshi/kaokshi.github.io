@@ -27,7 +27,7 @@ from .editorial_routerai_two_articles import (ARCHIVED_DIAGRAM_ROUND, ARCHIVED_P
                                               SYSTEM, ROUTERAI_LENGTH_RETRY_SUFFIX, Spend, chat_payload, cinema_key, evaluate_channel, json_bytes,
                                               money, safe_reason, usage_details)
 from .editorial_zen_cloud import CloudCore, GitHubStore
-from .editorial_zen_core import CONFIG, STAGES, CoreBlocked
+from .editorial_zen_core import CONFIG, SEEDREAM_EDITOR_PLAN, SEEDREAM_EDITOR_ROUND, STAGES, CoreBlocked
 from .editorial_zen_recovery import release_blocked_stage
 from .editorial_zen_control import configured_guard, configured_account
 from .editorial_seedream_billing import image_bound
@@ -72,6 +72,11 @@ def classify(step, role):
         return "visual_plan", "required_check", None
     if (step, role) in {("science-title-recovery", "edit"), ("science-title-recovery-qa", "brain")}:
         return "qa", "required_check", None
+    editor_image = re.fullmatch(rf"image-(\d{{2}})-{SEEDREAM_EDITOR_ROUND}-attempt-1(?:-(qas|scene-review))?", step)
+    if editor_image and role == "image" and editor_image[2] is None:
+        return "images", "image_correction", int(editor_image[1])
+    if (step == SEEDREAM_EDITOR_PLAN and role == "edit") or (editor_image and editor_image[2] and role == "brain"):
+        return "images", "required_check", None
     gallery_rounds = "".join(map(str, CINEMA_GALLERY_ROUNDS))
     if role == "brain" and (step == SCIENCE_SOURCE_EDITOR or
                             re.fullmatch(rf"image-\d{{2}}-{SCIENCE_SOURCE_REVIEW}-attempt-1-(qas|scene-review)", step)):

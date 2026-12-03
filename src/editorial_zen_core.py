@@ -21,6 +21,13 @@ SCOPED_PILOT_MAIN_CEILING = Decimal("500")
 RESERVE_REASONS = {"images": {"missing_image", "image_correction", "required_check"},
                    "edit": {"required_correction"}, "visual_plan": {"required_check", "required_correction"},
                    "qa": {"required_check"}, "package": {"finish_started_article"}}
+SEEDREAM_EDITOR_PLAN = "legends-seedream-editor-plan"
+SEEDREAM_EDITOR_ROUND = "seedream-editor-recovery"
+# Owner approved one fresh generation for each of these missing scenes after archival QA.
+SEEDREAM_EDITOR_SLOTS = {
+    "agent:733d32d2-8818-4686-bf8c-69ff8e62172d/legends/1": frozenset({0, 1, 5}),
+    "agent:733d32d2-8818-4686-bf8c-69ff8e62172d/legends/2": frozenset(range(7)),
+}
 
 
 class CoreBlocked(ValueError):
@@ -482,7 +489,15 @@ class Core:
                 job = self.db.execute("SELECT intent FROM jobs WHERE id=?", (article.split("/", 1)[0],)).fetchone()
                 # Policy v2 orders get two more image attempts (owner decision 2026-11-29).
                 extra = 2 if job and json.loads(job[0]).get("lengthPolicy") in {"v2", "v3"} else 0
-                if prior >= 1 + self.policy["max_image_retries"] + extra:
+                attempt_limit = 1 + self.policy["max_image_retries"] + extra
+                if f"-{SEEDREAM_EDITOR_ROUND}-" in request_id:
+                    if (slot not in SEEDREAM_EDITOR_SLOTS.get(article, ()) or extra or prior != attempt_limit
+                            or request_id != f"{article}/image-{slot:02d}-{SEEDREAM_EDITOR_ROUND}-attempt-1"):
+                        raise CoreBlocked("seedream_editor_attempt_not_approved")
+                    if self.db.execute("SELECT 1 FROM images WHERE article=? AND slot=?", (article, slot)).fetchone():
+                        raise CoreBlocked("image_slot_already_passed")
+                    attempt_limit += 1
+                if prior >= attempt_limit:
                     raise CoreBlocked("image_retry_limit")
                 if reason != ("image_correction" if prior else "missing_image"):
                     raise CoreBlocked("invalid_image_attempt_reason")

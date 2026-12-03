@@ -1,9 +1,11 @@
 from datetime import datetime, timezone, timedelta
+import json
 from pathlib import Path
 import tempfile
 import unittest
+from unittest.mock import patch
 
-from src.editorial_zen_core import Core, CoreBlocked
+from src.editorial_zen_core import Core, CoreBlocked, SEEDREAM_EDITOR_ROUND
 
 
 class CoreTest(unittest.TestCase):
@@ -61,6 +63,29 @@ class CoreTest(unittest.TestCase):
         self.core.stage_result(article, "images", {"status": "blocked", "checks": {"slot_5": "passed"}})
         with self.assertRaisesRegex(CoreBlocked, "already_passed"):
             self.core.reserve_call("approved", article, "images", "missing_image", "2", slot=5)
+
+    def test_owner_approved_seedream_round_preserves_retry_limits_for_other_calls(self):
+        article = self.started()
+        raw = self.core.db.execute("SELECT intent FROM jobs WHERE id='test'").fetchone()[0]
+        with self.core.db:
+            self.core.db.execute("UPDATE jobs SET intent=? WHERE id='test'",
+                                 (json.dumps({**json.loads(raw), "lengthPolicy": "v1"}),))
+        for i in range(3):
+            operation = f"old-{i}"
+            self.core.reserve_call(operation, article, "images", "image_correction" if i else "missing_image",
+                                   "2", slot=4)
+            self.core.settle(operation, "2")
+        operation = f"{article}/image-04-{SEEDREAM_EDITOR_ROUND}-attempt-1"
+        with self.assertRaisesRegex(CoreBlocked, "seedream_editor_attempt_not_approved"):
+            self.core.reserve_call(operation, article, "images", "image_correction", "2", slot=4)
+        with patch("src.editorial_zen_core.SEEDREAM_EDITOR_SLOTS", {article: {4}}):
+            self.core.reserve_call(operation, article, "images", "image_correction", "2", slot=4)
+            self.core.settle(operation, "2")
+            with self.assertRaisesRegex(CoreBlocked, "request_already_seen"):
+                self.core.reserve_call(operation, article, "images", "image_correction", "2", slot=4)
+            with self.assertRaisesRegex(CoreBlocked, "image_retry_limit"):
+                self.core.reserve_call("another", article, "images", "image_correction", "2", slot=4)
+        self.assertEqual(self.core.snapshot()["budget"]["meteredRub"], "8")
 
     def test_rolling_cap_counts_reserve_and_releases_expired_days(self):
         article = self.started()
