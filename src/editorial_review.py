@@ -306,6 +306,28 @@ def fact_evidence_for_version(version, text, audit, records):
     return verified, issues
 
 
+# Explicit workflow labels are not reader-facing headings. Do not ban ordinary
+# words such as "финал", "развязка", "крючок" or their use in narrative prose.
+READER_HEADING_RULE = (
+    " Все подзаголовки должны описывать содержание своего раздела и звучать естественно для читателя. "
+    "Не оставляй рабочие метки вроде «финал-крючок», «CTA», «призыв к подписке», "
+    "«блок 1» или указаний автору. Смысловые слова в настоящем контексте сохраняй."
+)
+WORKING_HEADING = re.compile(
+    r"^(?:финал\s*[-–—/ ]\s*крючок|крючок\s+для\s+читателя|"
+    r"cta|призыв\s+к\s+подписке|служебный\s+заголовок|рабочий\s+заголовок|"
+    r"(?:блок|раздел)\s*\d+)(?:\s*[:–—-]\s*.*)?[.!]?$", re.I)
+
+
+def working_heading_issues(article):
+    findings = []
+    for section in article["sections"]:
+        heading = section["heading"].strip()
+        if WORKING_HEADING.fullmatch(heading):
+            findings.append("working_heading: " + heading)
+    return findings
+
+
 def structural_checks(article, history):
     text = canonical(article)
     sections = article["sections"]
@@ -352,6 +374,7 @@ def qa(raw, channel, history, records, editorial_audit, left):
     article = parse_article(raw)
     text = canonical(article)
     checks = structural_checks(article, history)
+    checks["issues"].extend(working_heading_issues(article))
     detectors = measure_text(text) if text.strip() and left() >= 16 * 60 else {}
     for name, result in detectors.items():
         if result.get("status") != "completed":
