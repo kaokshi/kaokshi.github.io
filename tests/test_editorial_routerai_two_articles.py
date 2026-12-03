@@ -430,6 +430,27 @@ class TwoArticleTest(unittest.TestCase):
         self.assertEqual(gallery["candidates"], [{"sha": two.digest(distinct), "path": good, "slots": [1]}])
         self.assertEqual(assets, {0: (distinct, metadata)})
 
+    def test_seedream_editor_round_reuses_pinned_inputs_and_declines_the_old_prompt(self):
+        from src.editorial_zen_executor import classify
+
+        self.assertEqual(classify(two.SEEDREAM_EDITOR_PLAN, "edit"), ("images", "required_check", None))
+        stage = f"image-00-{two.SEEDREAM_EDITOR_ROUND}-attempt-1"
+        self.assertEqual(classify(stage, "image"), ("images", "image_correction", 0))
+        self.assertEqual(classify(stage + "-qas", "brain"), ("images", "required_check", None))
+        checkpoint, spend = Mock(), Mock()
+        scene = {"kind": "illustration", "brief": "Synthetic original brief"}
+        visual = "Synthetic style"
+        context = [{"slot": 0, "scene": scene, "text": "Synthetic passage.",
+                    "past_prompts": [two.illustration_prompt(scene["brief"], visual)], "findings": []}]
+        checkpoint.read.return_value = two.json_bytes(context)
+        row = {"slot": 0, "subject": "Synthetic object", "brief": scene["brief"], "anchor": "Synthetic passage"}
+        spend.chat.side_effect = lambda *a, **k: two.json_bytes({"images": [row]}).decode()
+        self.assertEqual(two.seedream_editor_repairs(spend, checkpoint, {}, visual, [], [0], 0), {})
+        row["brief"] = "Synthetic revised brief"
+        self.assertEqual(two.seedream_editor_repairs(spend, checkpoint, {}, visual, [], [0], 0)[0]["brief"],
+                         row["brief"])
+        checkpoint.save.assert_not_called()
+
     def test_archived_diagram_repair_requires_a_verified_source_and_exact_slot_anchor(self):
         article = {"intro": ["Synthetic anchor for the cover."], "sections": []}
         scenes = [{"kind": "photo"}]
