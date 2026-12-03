@@ -352,6 +352,14 @@ class TwoArticleTest(unittest.TestCase):
         self.assertEqual(assets[0][0], raw)
         self.assertEqual(assets[0][1]["rights_status"], "license_metadata_verified")
 
+        frozen["candidates"][0]["slot"] = 6
+        stored[f"inputs/{two.SCIENCE_SOURCE_EDITOR}.json"] = two.json_bytes(frozen)
+        repairs, _ = two.science_source_asset_edit(spend, checkpoint, {}, [], [6], [], [], 0)
+        self.assertEqual(set(repairs), {6})
+        frozen["candidates"].append({**frozen["candidates"][0], "slot": 5})
+        stored[f"inputs/{two.SCIENCE_SOURCE_EDITOR}.json"] = two.json_bytes(frozen)
+        self.assertEqual(two.science_source_asset_edit(spend, checkpoint, {}, [], [5, 6], [], [], 0), ({}, {}))
+
 
     def test_failed_diagram_plan_can_use_the_existing_source_backed_brief(self):
         stored = {"inputs/archived-photo-repair.json": two.json_bytes([{"slot": 0}])}
