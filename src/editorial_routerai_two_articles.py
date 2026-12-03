@@ -1370,15 +1370,23 @@ def science_source_asset_edit(spend, checkpoints, article, scenes, failures, rec
         if not isinstance(row, dict) or type(row.get("slot")) is not int:
             continue
         slot = row["slot"]
-        if slot not in failures or slot not in by_slot or slot in repairs:
-            continue
-        candidate = by_slot[slot]
         try:
             anchor = field(row, "anchor", 350)
             subject, brief = field(row, "subject", SUBJECT_MAX), field(row, "brief", BRIEF_MAX)
         except UnsafeToTest:
             continue
-        if anchor not in candidate["text"]:
+        candidate = by_slot.get(slot)
+        if candidate is None or anchor not in candidate["text"]:
+            # Some replies use the displayed image's zero-based position. Only
+            # accept that interpretation if the literal anchor independently
+            # identifies this particular candidate's section.
+            if not 0 <= slot < len(candidates):
+                continue
+            candidate = candidates[slot]
+            if anchor not in candidate["text"] or sum(anchor in entry["text"] for entry in candidates) != 1:
+                continue
+            slot = candidate["slot"]
+        if slot not in failures or slot in repairs:
             continue
         meta = {k: v for k, v in candidate["asset"].items() if k not in {"evidence", "subject_terms", "sha256"}}
         sha = candidate["asset"]["sha256"]
