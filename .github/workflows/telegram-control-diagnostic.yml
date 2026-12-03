@@ -42,18 +42,62 @@ jobs:
           info = request(repo, auth)
           if info.get("full_name") != "kaokshi/zen-editorial-review" or info.get("private") is not True:
               raise SystemExit("Private source unverified")
-          artifact = request(repo + "/contents/routerai-validation/47175542624/comparison/telegram-summary.txt", auth)
-          if artifact.get("encoding") != "base64":
-              raise SystemExit("Private delivery artifact unavailable")
-          message = base64.b64decode(artifact["content"]).decode()
+          root = repo + "/contents/routerai-validation/47175542624/comparison/"
+          def read(path):
+              artifact = request(root + path, auth)
+              if artifact.get("encoding") != "base64":
+                  sha = artifact.get("sha", "")
+                  if len(sha) != 40 or any(c not in "0123456789abcdef" for c in sha):
+                      raise SystemExit("Private artifact unavailable")
+                  artifact = request(repo + "/git/blobs/" + sha, auth)
+              return base64.b64decode(artifact["content"])
+          report = json.loads(read("report.json"))
+          names = {
+              "mystic": "Ячейка № 41", "mystic-extra": "Отражение в дверце",
+              "science": "Комета с двумя хвостами",
+          }
+          originals = [(row["code"] + ".jpg", read("images/" + row["code"] + ".jpg"),
+                        f'{names[row["scene"]]} · {row["model"]} · {row["score_100"]:.2f}/100 · {float(row["generation_rub"]):.4f} ₽')
+                       for row in report["images"]]
+          collages = [(scene + "-collage.jpg", read(scene + "-collage.jpg"), title)
+                      for scene, title in names.items()]
+          if len(originals) != 9 or len(collages) != 3:
+              raise SystemExit("Incomplete private image set")
           endpoint = "https://api.telegram.org/bot" + key + "/"
           headers = {"Content-Type": "application/json"}
           chat = request(endpoint + "getChat", headers, {"chat_id": int(owner)}).get("result", {})
           if chat.get("type") != "private" or chat.get("id") != int(owner):
               raise SystemExit("Owner private chat unverified")
-          sent = request(endpoint + "sendMessage", headers, {
-              "chat_id": int(owner), "text": message, "link_preview_options": {"is_disabled": True}})
-          if sent.get("ok") is not True or not isinstance(sent.get("result", {}).get("message_id"), int):
-              raise SystemExit("Telegram receipt unverified")
-          print("Confirmed delivery to owner private chat")
+          import uuid
+          def send_album(items, label, kind):
+              boundary = uuid.uuid4().hex
+              body = bytearray()
+              def field(name, value, filename=None):
+                  body.extend(f'--{boundary}\r\nContent-Disposition: form-data; name="{name}"'.encode())
+                  if filename:
+                      body.extend(f'; filename="{filename}"\r\nContent-Type: image/jpeg'.encode())
+                  body.extend(b"\r\n\r\n" + value + b"\r\n")
+              media = [{"type": kind, "media": f"attach://file{i}", "caption": caption}
+                       for i, (_, _, caption) in enumerate(items)]
+              field("chat_id", str(owner).encode())
+              field("media", json.dumps(media, ensure_ascii=False).encode())
+              for i, (filename, raw, _) in enumerate(items):
+                  field(f"file{i}", raw, filename)
+              body.extend(f"--{boundary}--\r\n".encode())
+              req = urllib.request.Request(endpoint + "sendMediaGroup", data=body,
+                  headers={"Content-Type": f"multipart/form-data; boundary={boundary}"})
+              try:
+                  with opener.open(req, timeout=60) as response:
+                      sent = json.load(response)
+              except urllib.error.HTTPError as error:
+                  raise SystemExit(f"{label} delivery HTTP {error.code}") from None
+              except (OSError, ValueError):
+                  raise SystemExit(f"{label} delivery receipt unavailable") from None
+              messages = sent.get("result")
+              if sent.get("ok") is not True or not isinstance(messages, list) or len(messages) != len(items) or any(
+                      item.get("chat", {}).get("id") != int(owner) or not item.get(kind) for item in messages):
+                  raise SystemExit(f"{label} delivery receipt unverified")
+              print(f"Confirmed {label}: {len(messages)} attachments", flush=True)
+          send_album(collages, "collages", "photo")
+          send_album(originals, "originals", "document")
           PY
