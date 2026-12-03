@@ -17,7 +17,7 @@ from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
 from .editorial_routerai_diagrams import (ASTEROID_SOURCE, CAVE_SOURCE, COMET_SOURCE, TEMPLATES, evidence_available,
-                                          render_diagram, scene_diagram_replacement, template_contract)
+                                          render_diagram, scene_diagram_replacement, template_contract, water_storage_evidence)
 from .editorial_images import ImageIndex, commons_photos, decode_candidate, duplicate_reason, warm_visual_matcher
 from .editorial_cinema import (CINEMA_GALLERY_ROUNDS, CREATOR_RECOVERY_ARTICLE, CREATOR_STUDIO_GALLERY,
                                MIN_RELEASE_YEAR, PREFERRED_RELEASE_YEARS, eligible_year,
@@ -745,6 +745,38 @@ def archived_diagram_repair(spend, checkpoints, article, scenes, failures, recor
     if rows and not repairs:
         raise UnsafeToTest("science_image_repair_plan_invalid")
     return repairs
+
+
+def recover_archived_diagram_briefs(checkpoints, scenes, records):
+    """Reuse approved schematic briefs when the saved editor reply has no valid matches."""
+    key = "inputs/archived-diagram-source-briefs.json"
+    frozen = checkpoints.read(key)
+    if frozen is not None:
+        return {int(slot): row for slot, row in json.loads(frozen).items()}
+    photo_plan = checkpoints.read("inputs/archived-photo-repair.json")
+    if photo_plan is None:
+        return {}
+    result = {}
+    chosen = set()
+    for entry in json.loads(photo_plan):
+        slot = entry["slot"]
+        planned = scenes[slot]
+        if planned["kind"] != "diagram":
+            continue
+        description = {**planned, "subject": f"{planned['subject']} {planned['brief']}"}
+        suggested = scene_diagram_replacement(description)
+        candidate = template_contract(suggested)
+        if candidate is None or suggested in chosen:
+            continue
+        evidence = [*records, *water_storage_evidence()] if candidate.external_evidence else records
+        if not evidence_available(candidate, evidence):
+            continue
+        result[slot] = {**planned, "template": suggested,
+                        "brief": candidate.brief or planned["brief"]}
+        chosen.add(suggested)
+    if result:
+        checkpoints.save(key, json_bytes(result))
+    return result
 
 
 def science_image_repair(spend, checkpoints, article, visual, scenes, failures, reserve, *, title=None,
@@ -2382,7 +2414,12 @@ def evaluate_channel(channel, spend, save, report, index, path, catalogue, prior
                       and checkpoints.read("requests/archived-diagram-repair.json") is not None)
     if diagram_replay:
         report["stage"] = channel + "/archived-diagram-repair"
-        diagrams = archived_diagram_repair(spend, checkpoints, article, scenes, {}, records, reserve)
+        try:
+            diagrams = archived_diagram_repair(spend, checkpoints, article, scenes, {}, records, reserve)
+        except UnsafeToTest as exc:
+            if str(exc) != "science_image_repair_plan_invalid":
+                raise
+            diagrams = recover_archived_diagram_briefs(checkpoints, scenes, records)
         if not diagrams:
             raise UnsafeToTest("science_image_repair_plan_invalid")
         rows, previews, failed = illustrate(
