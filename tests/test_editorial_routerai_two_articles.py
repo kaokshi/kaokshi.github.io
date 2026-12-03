@@ -9,6 +9,26 @@ from src.editorial_length import length_policy
 
 
 class TwoArticleTest(unittest.TestCase):
+    def test_science_ordered_review_requires_a_positive_observation_for_every_exact_slot(self):
+        from src.editorial_zen_executor import classify
+
+        self.assertEqual(classify(two.SCIENCE_ORDERED_VISUAL_REVIEW, "draft"), ("qa", "required_check", None))
+        article = {"intro": ["Synthetic introduction."],
+                   "sections": [{"heading": "Synthetic section", "paragraphs": ["Synthetic section text."]}]}
+        rows = [{"file": f"image-{i:02d}.jpg", "section": 1, "sha256": str(i), "kind": "diagram",
+                 "scene": "Synthetic scene", "rights_status": "original_programmatic_graphic"} for i in range(2)]
+        response = {"passed": True, "best_cover_slot": 0, "issues": [],
+                    "matches": [{"slot": i, "match": True, "evidence": "Synthetic evidence"} for i in range(2)]}
+        spend = Mock()
+        spend.chat.side_effect = lambda *a, **k: two.json_bytes(response).decode()
+        with patch.object(two, "contact_sheet") as sheet:
+            self.assertTrue(two.science_ordered_visual_review(spend, article, "Title", rows, ["a", "b"], 0)["passed"])
+            sheet.assert_called_with(["a", "b"], numbered=True)
+            response["matches"][1]["slot"] = 0
+            self.assertFalse(two.science_ordered_visual_review(spend, article, "Title", rows, ["a", "b"], 0)["passed"])
+            self.assertFalse(two.science_ordered_visual_review(spend, article, "Title", rows[::-1], ["a", "b"], 0)["passed"])
+        self.assertEqual(spend.chat.call_count, 2)
+
     def test_science_second_opinion_requires_source_quotes_and_every_objection_resolved(self):
         from src.editorial_zen_executor import classify
 
