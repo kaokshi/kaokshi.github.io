@@ -44,7 +44,8 @@ jobs:
                   and (any(w in k for w in ("latency","duration","time")) or k=="created_at")} ] if data.get("id")==generation_id else [code,"id_mismatch"]
           path = store.verified_path(prefix.rstrip("/"))
           pairs = []
-          for item in store.api("/contents/" + path):
+          listing = store.api("/contents/" + path)
+          for item in listing["entries"] if isinstance(listing, dict) else listing:
               match = re.fullmatch(r"image-(\d{2})-attempt-([1-5])\.generation\.json", item["name"])
               if match:
                   pairs.append(tuple(map(int, match.groups())))
