@@ -340,9 +340,11 @@ def thumbnail(image, max_side=384):
     return "data:image/jpeg;base64," + base64.b64encode(buffer.getvalue()).decode()
 
 
-def check_text(raw, channel, history, final=False, *, strict=False, standard_cinema=False):
+def check_text(raw, channel, history, final=False, *, strict=False, standard_cinema=False, reader_headings=False):
     article = parse_article(raw)
     checks = structural_checks(article, history)
+    if reader_headings:
+        checks["issues"].extend(editorial_review.working_heading_issues(article))
     if (standard_cinema or (strict and active_policy() == "v1")) and checks["chars_without_spaces"] > 6000 and not any(
             issue.startswith("article_length:") for issue in checks["issues"]):
         checks["issues"].append("article_length_exceeds_6000")
@@ -2094,6 +2096,27 @@ def apply_editorial_patches(text, reply):
     return "".join(updated)
 
 
+def pinned_reader_heading_contract(checkpoints):
+    """Pin new prose instructions before any paid text operation."""
+    if checkpoints is None or active_policy() != "v3":
+        return False
+    key = "inputs/reader-heading-contract.json"
+    contract = json_bytes({"schema": "zen-core/reader-heading-v1"})
+    saved = checkpoints.read(key)
+    if saved is not None:
+        if saved != contract:
+            raise UnsafeToTest("reader_heading_contract_invalid")
+        return True
+    # Match the existing versioned editorial contracts: an old paid plan
+    # or draft must replay with exactly its historical instructions.
+    if any(checkpoints.read(f"requests/{stage}{suffix}") is not None
+           for stage in ("plan", "draft", "edit", "editorial_and_image_plan")
+           for suffix in (".json", ".generation.json", ".claudy-before.json")):
+        return False
+    checkpoints.save(key, contract)
+    return True
+
+
 def pinned_title_contract(checkpoints):
     """Version new editorial instructions without invalidating paid checkpoint bodies."""
     if checkpoints is None or active_policy() == "v1":
@@ -2275,6 +2298,7 @@ def cinema_evidence_with_replacement(spend, checkpoints, plan, options, registry
 
 def evaluate_channel(channel, spend, save, report, index, path, catalogue, prior, resume, *, checkpoints=None):
     name = CHANNELS[channel]
+    reader_headings = bool(not resume and pinned_reader_heading_contract(checkpoints))
     strict_title_contract = pinned_title_contract(checkpoints)
     patch_contract = bool(checkpoints and not resume and pinned_editorial_patch_contract(checkpoints))
     cinema_review_contract = channel == "cinema" and strict_title_contract
@@ -2451,6 +2475,8 @@ def evaluate_channel(channel, spend, save, report, index, path, catalogue, prior
         facts = ("Для событий фильма используй данные предоставленных студийных материалов и проверяемые "
                  "описания сцен в редакционных источниках. Не заимствуй их оценки и формулировки. "
                  "Не вставляй URL и не раскрывай развязку для обзора без спойлеров.\n" + evidence)
+    if reader_headings:
+        rules += editorial_review.READER_HEADING_RULE
     if cinema_source_contract >= 2:
         rules += " В тексте оставь только заголовки и абзацы. Не вставляй обозначения будущих иллюстраций."
     report["stage"] = channel + "/draft"
@@ -2460,7 +2486,7 @@ def evaluate_channel(channel, spend, save, report, index, path, catalogue, prior
     ), 3600, reserve=reserve)
     save(f"{channel}/claude-draft.md", draft.encode())
     _, draft_checks = check_text(draft, channel, history_text, strict=bool(checkpoints),
-                                 standard_cinema=cinema_review_contract)
+                                 standard_cinema=cinema_review_contract, reader_headings=reader_headings)
     save(f"{channel}/claude-qa.json", json_bytes(draft_checks))
     if checkpoints:
         checkpoints.pass_stage("draft")
@@ -2474,7 +2500,7 @@ def evaluate_channel(channel, spend, save, report, index, path, catalogue, prior
     save(f"{channel}/deepseek-edited.md", revised.encode())
     report["stage"] = channel + "/text_qa"
     article, checks = check_text(revised, channel, history_text, final=True, strict=bool(checkpoints),
-                                 standard_cinema=cinema_review_contract)
+                                 standard_cinema=cinema_review_contract, reader_headings=reader_headings)
     if len(article["sections"]) != 6:
         checks["issues"].append("requires_exactly_six_sections")
     edit_attempts = 1
@@ -2499,7 +2525,7 @@ def evaluate_channel(channel, spend, save, report, index, path, catalogue, prior
                     continue
             save(f"{channel}/deepseek-correction-{attempt}.md", candidate.encode())
             candidate_article, candidate_checks = check_text(candidate, channel, history_text, final=True,
-                                                             strict=True, standard_cinema=cinema_review_contract)
+                                                             strict=True, standard_cinema=cinema_review_contract, reader_headings=reader_headings)
             if len(candidate_article["sections"]) != 6:
                 candidate_checks["issues"].append("requires_exactly_six_sections")
             save(f"{channel}/deepseek-correction-{attempt}-qa.json", json_bytes(candidate_checks))
@@ -2635,7 +2661,7 @@ def evaluate_channel(channel, spend, save, report, index, path, catalogue, prior
                     continue
             save(f"{channel}/deepseek-audit-correction-{edit_attempts}.md", reviewed.encode())
             candidate, candidate_checks = check_text(reviewed, channel, history_text, final=True, strict=True,
-                                                     standard_cinema=cinema_review_contract)
+                                                     standard_cinema=cinema_review_contract, reader_headings=reader_headings)
             if digest(reviewed) == digest(revised) or len(candidate["sections"]) != 6 or candidate_checks["issues"]:
                 save(f"{channel}/audit-correction-{edit_attempts}-qa.json", json_bytes(candidate_checks))
                 continue
