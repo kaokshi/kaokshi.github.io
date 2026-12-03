@@ -28,13 +28,13 @@ RATES = MappingProxyType({
 # The RouterAI text models are exactly the catalogue entries the transport
 # accepts for /chat/completions. Keeping the two lists apart would let a
 # model be pinned in the settings and then fail to route at preview time.
-from .editorial_routerai import TEXT_CANDIDATES as ROUTER_TEXT
-ROUTER_IMAGE = "bytedance-seed/seedream-5-0-flash"
+from .editorial_routerai import TEXT_CANDIDATES as ROUTER_TEXT, WRITE_MODELS
+ROUTER_IMAGES = WRITE_MODELS["/images"]
 
 def target_provider(model):
     if model in RATES:
         return "claudy"
-    if model in ROUTER_TEXT or model == ROUTER_IMAGE:
+    if model in ROUTER_TEXT or model in ROUTER_IMAGES:
         return "routerai"
     raise ValueError("provider_route_unconfigured")
 
@@ -122,7 +122,7 @@ def preview_editorial_routes(models):
     for role in roles:
         model = models[role]
         provider = target_provider(model)
-        if (role == "images") != (model == ROUTER_IMAGE):
+        if (role == "images") != (model in ROUTER_IMAGES):
             raise ValueError("wrong_model_capability")
         routes[role] = {"model": model, "target_provider": provider,
                         "dispatch_authorized": False,
