@@ -257,6 +257,28 @@ class TwoArticleTest(unittest.TestCase):
             ("image-01-attempt-1-retry-check-length-retry", 712, {"enabled": False}, Decimal(712)),
         ])
 
+    def test_archived_photo_repair_requires_exact_anchor_and_preserves_old_scene(self):
+        article = {"intro": ["Synthetic cover anchor."],
+                   "sections": [{"paragraphs": ["Synthetic section anchor."]}]}
+        scenes = [{"kind": "illustration", "subject": "Original cover"},
+                  {"kind": "illustration", "subject": "Original section"}]
+        spend, checkpoint = Mock(), Mock()
+        checkpoint.read.return_value = None
+        row = {"slot": 1, "subject": "Fixture object", "brief": "An ordinary documented prop",
+               "kind": "photo", "anchor": "Synthetic section anchor", "query": "ordinary test prop"}
+        failures = {1: {"stage": "legends/image-01-attempt-3", "reason": "image_semantic_review_rejected"}}
+        with length_policy("v1"):
+            spend.chat.return_value = two.json_bytes({"images": [row]}).decode()
+            result = two.science_image_repair(spend, checkpoint, article, "Fixture style", scenes, failures,
+                                              Decimal(0), archived_channel="legends")
+            self.assertEqual(set(result), {1})
+            self.assertEqual(scenes[1]["kind"], "illustration")
+            self.assertEqual(spend.chat.call_args.args[:2], ("legends", "archived-photo-repair"))
+            spend.chat.return_value = two.json_bytes({"images": [{**row, "anchor": "Not in the article"}]}).decode()
+            with self.assertRaisesRegex(two.UnsafeToTest, "image_plan_anchor_outside_section"):
+                two.science_image_repair(spend, checkpoint, article, "Fixture style", scenes, failures,
+                                         Decimal(0), archived_channel="legends")
+
     def test_science_source_repair_pins_only_failed_slots_and_preserves_plan(self):
         article = {"intro": ["Synthetic cover anchor."],
                    "sections": [{"paragraphs": ["Synthetic section anchor."]}]}

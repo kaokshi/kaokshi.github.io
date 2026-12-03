@@ -22,7 +22,7 @@ from .editorial_http import Blocked
 from .editorial_review import qa, sources
 from .editorial_no_repeat import topic_duplicate_reason
 from .editorial_routerai import UnsafeToTest, call, credits
-from .editorial_routerai_two_articles import (MODELS, ROOT, SYSTEM, ROUTERAI_LENGTH_RETRY_SUFFIX, Spend, chat_payload, cinema_key, evaluate_channel, json_bytes,
+from .editorial_routerai_two_articles import (ARCHIVED_PHOTO_ROUND, MODELS, ROOT, SYSTEM, ROUTERAI_LENGTH_RETRY_SUFFIX, Spend, chat_payload, cinema_key, evaluate_channel, json_bytes,
                                               money, safe_reason, usage_details)
 from .editorial_zen_cloud import CloudCore, GitHubStore
 from .editorial_zen_core import CONFIG, STAGES, CoreBlocked
@@ -74,9 +74,9 @@ def classify(step, role):
     if role == "brain" and (step in {"science-image-repair", "science-cover-repair",
                                     "cinema-image-repair", "cinema-image-repair-final", "cinema-gallery-recovery",
                                     "cinema-press-gallery-recovery", "cinema-fresh-gallery-recovery",
-                                    "cinema-fresh-gallery-recovery-after-waiver", "cinema-unused-gallery-recovery",
+                                    "cinema-fresh-gallery-recovery-after-waiver", "cinema-unused-gallery-recovery", "archived-photo-repair",
                                     CREATOR_STUDIO_GALLERY} or
-                             re.fullmatch(rf"image-\d{{2}}-repair(?:-attempt-1|-2-attempt-[1-3]|-[{gallery_rounds}]-attempt-1)-(qas|scene-review)", step)):
+                             re.fullmatch(rf"image-\d{{2}}-repair(?:-attempt-1|-2-attempt-[1-3]|-[{gallery_rounds}]-attempt-1|-{ARCHIVED_PHOTO_ROUND}-attempt-[1-3])-(qas|scene-review)", step)):
         return "images", "required_check", None
     image = re.fullmatch(r"image-(\d{2})-attempt-([1-5])(?:-(qas|scene-review|correction|retry-check|revised-brief|revised-brief-check))?", step)
     if image and role == "image" and not image[3]:
