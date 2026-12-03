@@ -33,8 +33,8 @@ from .editorial_review import (
     RULES, STRICT_RULES, rules as policy_rules, strict_rules as policy_strict_rules, canonical, fact_evidence, grammar, parse_article, source_context, sources,
     structural_checks,
 )
-from .editorial_routerai import MODELS, UnsafeToTest, call, credits
-from .editorial_visual_matching import compare_pixels, describe_pixels, load_model
+from .editorial_routerai import SUNBURST, MODELS, UnsafeToTest, call, credits
+from .editorial_visual_matching import PIXEL_MODEL_LOCK, compare_pixels, describe_pixels, load_model
 from .editorial_zen_core import SEEDREAM_EDITOR_PLAN, SEEDREAM_EDITOR_ROUND, SEEDREAM_EDITOR_SLOTS
 
 PRIVATE_REPO = "kaokshi/zen-editorial-review"
@@ -382,7 +382,60 @@ def cinema_title_card(subject):
         subject, re.IGNORECASE))
 
 
-def plan_images(answer, sections, *, science=False, cinema=False, legacy=False, licensed_photos=False):
+LEGENDS_SHOT_RULE = (
+    'Для каждого кадра укажи must_show: от одного до трёх объектов {"feature":"видимый признак по-английски",'
+    '"anchor":"дословная цитата из текста этого кадра"}. Выбирай только признаки, без которых меняется смысл '
+    'сцены. Один признак может описывать взаимное положение персонажа и предмета, если оба подтверждены '
+    'цитатой. В brief опиши один момент и один кадр. Начни с точки и направления съёмки, затем укажи, '
+    'кто где находится и что делает, а также передний и задний планы. Явно различай местоположение камеры '
+    'и место действия, видимые предметы и то, что остаётся за кадром. Не превращай звук или воспоминание '
+    'в видимый объект и не показывай несколько моментов одновременно. Палитра и стиль вторичны. '
+)
+
+def legends_shot_requirements(items, text):
+    if not isinstance(items, list) or not 1 <= len(items) <= 3:
+        raise UnsafeToTest("image_plan_required_features_invalid")
+    features = []
+    for row in items:
+        if not isinstance(row, dict) or set(row) != {"feature", "anchor"}:
+            raise UnsafeToTest("image_plan_required_features_invalid")
+        feature, anchor = row["feature"], row["anchor"]
+        if (not isinstance(feature, str) or not 4 <= len(feature.strip()) <= 150
+                or not isinstance(anchor, str) or not 8 <= len(anchor.strip()) <= 350 or anchor not in text
+                or normalize(feature) in {normalize(item) for item in features}):
+            raise UnsafeToTest("image_plan_required_features_invalid")
+        features.append(feature.strip())
+    return items
+
+
+def visible_feature_issues(requirements, observations):
+    if (not isinstance(observations, list) or len(observations) != len(requirements)
+            or any(not isinstance(row, dict) or type(row.get("index")) is not int
+                   or type(row.get("visible")) is not bool or not isinstance(row.get("evidence"), str)
+                   or not row["evidence"].strip() for row in observations)
+            or {row["index"] for row in observations} != set(range(len(requirements)))):
+        return ["image_required_features_review_invalid"]
+    return ["image_required_feature_missing"] if any(not row["visible"] for row in observations) else []
+
+
+def pinned_legends_shot_requirements(checkpoints):
+    key = "inputs/legends-shot-requirements-v1.json"
+    contract = json_bytes({"version": 1})
+    saved = checkpoints.read(key)
+    if saved is not None:
+        if saved != contract:
+            raise UnsafeToTest("invalid_legends_shot_requirements_contract")
+        return True
+    stage = "requests/editorial_and_image_plan"
+    if any(checkpoints.read(stage + suffix) is not None for suffix in
+           (".json", ".generation.json", ".claudy-before.json", "-length-retry.json")):
+        return False
+    checkpoints.save(key, contract)
+    return True
+
+
+def plan_images(answer, sections, *, science=False, cinema=False, legacy=False, licensed_photos=False,
+                legends_requirements_intro=None):
     visual = field(answer, "style", STYLE_MAX)
     scenes = answer.get("images")
     if not isinstance(scenes, list) or len(scenes) != len(sections) + 1:
@@ -420,6 +473,9 @@ def plan_images(answer, sections, *, science=False, cinema=False, legacy=False, 
             scene["query"] = field(row, "query", 130)
         if kind == "diagram":
             scene["template"] = field(row, "template", 80)
+        if legends_requirements_intro is not None:
+            text = " ".join(sections[slot - 1]["paragraphs"]) if slot else legends_requirements_intro
+            scene["must_show"] = legends_shot_requirements(row.get("must_show"), text)
         result.append(scene)
     if any(row["kind"] == "diagram" and template_contract(row.get("template")) is None
            for row in result):
@@ -551,8 +607,12 @@ def science_asset(scene, records, photo_offset, cache=None, *, private_review=Fa
     raise UnsafeToTest("verified_photo_unavailable")
 
 
-def illustration_prompt(brief, style):
-    return (f"{brief}\nShared palette and rendering: {style}. "
+def illustration_prompt(brief, style, must_show=()):
+    requirements = ("\nRequired visible evidence: " + "; ".join(row["feature"] for row in must_show)
+                    + ". Render one coherent camera view. Follow the specified viewpoint, spatial relationships "
+                      "and visible action. Keep off-screen events off-screen. "
+                      "Prioritize these requirements over styling. " if must_show else "")
+    return (f"{brief}{requirements}\nShared palette and rendering: {style}. "
             "Use the location and objects specified for this scene. Landscape. "
             "No watermark, captions, or AI labels in the pixels. Avoid incidental text; "
             "only keep a short diegetic identifier if the section explicitly calls for it.")
@@ -1530,7 +1590,71 @@ CINEMA_GALLERY_RECOVERY_REASONS = {
 }
 
 
-def illustrate(spend, save, report, channel, article, title, visual, scenes, index, path, reserve_next, records, *, skip_cover=False, prior_section_attempt=False, checkpoints=None, film=None, film_registry=None, photo_cache=None, repairs=None, repair_round=1, gallery_stills=None, still_cache=None, seedream_recovery=False, assigned_assets=None, asset_recovery=None):
+def parallel_illustrations(spend, save, report, channel, article, title, visual, scenes, index,
+                           path, reserve_next, records, checkpoints, workers):
+    accepted = {}
+    failures = {}
+    pending = []
+    commit_lock = Lock()
+    for slot in range(len(scenes)):
+        old = checkpoints.image(slot, path / channel / "images")
+        if old is None:
+            pending.append(slot)
+        else:
+            row, raw = old
+            accepted[slot] = (row, thumbnail(decode_candidate(raw)[0]))
+
+    def commit(slot, row, preview, candidate, record, stage):
+        with commit_lock:
+            previous = [entry[0] for entry in accepted.values()]
+            reason = duplicate_reason(row["sha256"], row["original_sha256"], row["perceptual_hash"],
+                                      row["image_embedding"],
+                                      [(old["original_sha256"], old["perceptual_hash"]) for old in previous],
+                                      [old["image_embedding"] for old in previous])
+            if reason:
+                return reason
+            raw = candidate.read_bytes()
+            save(f"{channel}/attempts/{stage}-qa.json", json_bytes(record))
+            save(f"{channel}/images/{row['file']}", raw)
+            save(f"{channel}/images/image-{slot:02d}.json", json_bytes(row))
+            checkpoints.accept_image(slot, row, raw)
+            destination = path / channel / "images" / row["file"]
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            destination.write_bytes(raw)
+            accepted[slot] = (row, preview)
+            return None
+
+    for offset in range(0, len(pending), workers):
+        group = pending[offset:offset + workers]
+        hold = reserve_next + len(pending) - offset - len(group)
+
+        def work(router, slot):
+            diagnostics = {}
+            with tempfile.TemporaryDirectory(dir=path.parent) as folder:
+                illustrate(router, save, diagnostics, channel, article, title, visual, scenes, index,
+                           Path(folder), hold, records, checkpoints=checkpoints, only_slot=slot,
+                           commit_candidate=commit)
+            return diagnostics.get("image_attempt_failures", {})
+
+        for result in spend.image_slots(group, work):
+            failures.update(result)
+    report["image_attempt_failures"] = failures
+    report["stage"] = channel + "/images"
+    ordered = [accepted[slot] for slot in sorted(accepted)]
+    return ([row for row, _ in ordered], [preview for _, preview in ordered],
+            [slot for slot in pending if slot not in accepted])
+
+
+def illustrate(spend, save, report, channel, article, title, visual, scenes, index, path, reserve_next, records, *, skip_cover=False, prior_section_attempt=False, checkpoints=None, film=None, film_registry=None, photo_cache=None, repairs=None, repair_round=1, gallery_stills=None, still_cache=None, seedream_recovery=False, assigned_assets=None, asset_recovery=None,
+               only_slot=None, commit_candidate=None):
+    if (only_slot is None and checkpoints and not any((skip_cover, prior_section_attempt, film, repairs is not None,
+                                                       seedream_recovery, assigned_assets, asset_recovery))
+            and all(scene["kind"] == "illustration" and scene.get("must_show") for scene in scenes)
+            and callable(getattr(spend, "image_workers", None))):
+        workers = spend.image_workers()
+        if workers > 1:
+            return parallel_illustrations(spend, save, report, channel, article, title, visual, scenes, index,
+                                          path, reserve_next, records, checkpoints, workers)
     rows, previews = [], []
     report["image_attempt_failures"] = {}
     failed = [0] if skip_cover else []
@@ -1572,9 +1696,9 @@ def illustrate(spend, save, report, channel, article, title, visual, scenes, ind
                               "restore_verified_accepted_image_checkpoint")
             raise UnsafeToTest("image_repair_accepted_checkpoint_missing")
     for slot, scene in enumerate(scenes):
-        if slot == 0 and skip_cover:
+        if (only_slot is not None and slot != only_slot) or (slot == 0 and skip_cover):
             continue
-        if checkpoints:
+        if checkpoints and only_slot is None:
             accepted = (accepted_images.get(slot) if preload_accepted
                         else checkpoints.image(slot, path / channel / "images"))
             if accepted:
@@ -1592,8 +1716,9 @@ def illustrate(spend, save, report, channel, article, title, visual, scenes, ind
             scene = repairs[slot]
         remaining = (sum(number > slot and number not in accepted_images for number in repairs) if editor_round else
                      sum(other["kind"] == "illustration" for other in scenes[slot + 1:]))
-        reserve = (reserve_next + remaining) * spend.image_price
-        prompt = illustration_prompt(scene["brief"], visual)
+        reserve = (reserve_next + (remaining if only_slot is None else 0)) * spend.image_price
+        must_show = scene.get("must_show", ())
+        prompt = illustration_prompt(scene["brief"], visual, must_show)
         first_attempt = 2 if slot == 1 and prior_section_attempt else 1
         previous_images = rows + [accepted[0] for number, accepted in accepted_images.items() if number > slot]
         unused_stills = ([row for row in still_candidates(scene, film, film_registry)
@@ -1731,13 +1856,14 @@ def illustrate(spend, save, report, channel, article, title, visual, scenes, ind
             try:
                 image, _ = decode_candidate(raw)
                 preview = thumbnail(image)
-                try:
-                    captions = describe_pixels(image)
-                except Blocked:
-                    captions = None
-                scores, _ = compare_pixels("siglip", image, [
-                    scene["subject"], "an unrelated image with no connection to the scene",
-                ])
+                with PIXEL_MODEL_LOCK:
+                    try:
+                        captions = describe_pixels(image)
+                    except Blocked:
+                        captions = None
+                    scores, _ = compare_pixels("siglip", image, [
+                        scene["subject"], "an unrelated image with no connection to the scene",
+                    ])
                 pixels = {"florence_caption": captions, "siglip_scores": scores}
                 if scores[0] <= scores[1]:
                     pixels["siglip_scene_flag"] = True
@@ -1790,6 +1916,14 @@ def illustrate(spend, save, report, channel, article, title, visual, scenes, ind
             section = title if not slot else article["sections"][slot - 1]["heading"]
             section_text = (" ".join(article["intro"]) if not slot else
                             "\n".join(article["sections"][slot - 1]["paragraphs"]))
+            feature_review = ""
+            if must_show:
+                feature_review = (
+                    'Для каждого обязательного признака верни запись в массиве required_features: '
+                    '{"index":0,"visible":true,"evidence":"видимое основание или что отсутствует"}. '
+                    'Номер — позиция признака в списке, с нуля. При сомнении visible=false. '
+                    f"Признаки: {json.dumps(must_show, ensure_ascii=False)}. "
+                )
             try:
                 verdict_text = spend.chat(channel, stage + "-qas", "brain", (
                     f"Проверь пиксели редакционной иллюстрации канала {CHANNELS[channel]}. "
@@ -1805,7 +1939,7 @@ def illustrate(spend, save, report, channel, article, title, visual, scenes, ind
                     "Маркировка ИИ добавляется программно. Отсутствие водяного знака не дефект. "
                     + (IMAGE_REVIEW_V2 if active_policy() != "v1" else
                        "При неясном соответствии или сомнительной физике отклони. ")
-                    + (CINEMA_GALLERY_REVIEW if gallery_stills is not None else "") +
+                    + (CINEMA_GALLERY_REVIEW if gallery_stills is not None else "") + feature_review +
                     f"Проверенные материалы: {source_context(records)}. "
                     f"Источник схемы, если есть: {metadata.get('source') if scene['kind'] == 'diagram' else None}. "
                     'Верни JSON {"passed":boolean,"issues":[строки],"evidence":"видимое основание вердикта",'
@@ -1823,6 +1957,8 @@ def illustrate(spend, save, report, channel, article, title, visual, scenes, ind
                 verdict = {"passed": False, "issues": [safe_reason(exc)], "evidence": ""}
             if type(verdict.get("passed")) is not bool or not isinstance(verdict.get("issues"), list):
                 verdict = {"passed": False, "issues": ["image_qa_invalid"], "evidence": ""}
+            if must_show:
+                issues.extend(visible_feature_issues(must_show, verdict.get("required_features")))
             accepted = visual_passes(verdict, issues, has_pixels=preview is not None)
             if accepted and (pixels.get("siglip_scene_flag") or pixels.get("clip_scene_flag")):
                 try:
@@ -1856,6 +1992,15 @@ def illustrate(spend, save, report, channel, article, title, visual, scenes, ind
                     accepted = opinion["passed"]
             record.update(status="passed" if accepted else "rejected", local_checks=pixels,
                           local_issues=issues, qwen=verdict)
+            committed = False
+            if accepted and row is not None and commit_candidate:
+                duplicate = commit_candidate(slot, row, preview, candidate, record, stage)
+                if duplicate:
+                    issues.append(duplicate)
+                    accepted = False
+                    record["status"] = "rejected"
+                else:
+                    committed = True
             if not accepted:
                 model = getattr(spend, "last_call", {}).get("model")
                 reply_reason = next((issue for issue in verdict["issues"] if isinstance(issue, str)
@@ -1864,12 +2009,15 @@ def illustrate(spend, save, report, channel, article, title, visual, scenes, ind
                 reason = issues[0] if issues else reply_reason
                 record.update(image_failure(report, channel, stage, slot, attempt, reason,
                                             "replace_candidate_using_review_findings", model))
-            save(f"{channel}/attempts/{stage}-qa.json", json_bytes(record))
+            if not committed:
+                save(f"{channel}/attempts/{stage}-qa.json", json_bytes(record))
             if accepted and row is not None:
-                save(f"{channel}/images/{row['file']}", candidate.read_bytes())
-                save(f"{channel}/images/image-{slot:02d}.json", json_bytes(row))
-                if checkpoints:
-                    checkpoints.accept_image(slot, row, candidate.read_bytes())
+                if commit_candidate is None:
+                    rendered = candidate.read_bytes()
+                    save(f"{channel}/images/{row['file']}", rendered)
+                    save(f"{channel}/images/image-{slot:02d}.json", json_bytes(row))
+                    if checkpoints:
+                        checkpoints.accept_image(slot, row, rendered)
                 rows.append(row)
                 previews.append(preview)
                 break
@@ -1880,12 +2028,14 @@ def illustrate(spend, save, report, channel, article, title, visual, scenes, ind
                 break
             if scene["kind"] in {"photo", "diagram"}:
                 continue
-            if not isinstance(verdict.get("fix"), str) or len(verdict["fix"].strip()) < 4:
+            if (not isinstance(verdict.get("fix"), str) or len(verdict["fix"].strip()) < 4
+                    or commit_candidate and issues):
                 correction = object_response(spend.chat(channel, stage + "-correction", "brain", (
                     "Локальная проверка отклонила редакционную иллюстрацию. "
                     f"Причины {issues}; целевая сцена {scene['subject']}; исходная сцена {scene['brief']}. "
                     "Сохрани место действия и нужные объекты. Без водяного знака. "
-                    'Дай конкретное исправление для Seedream в JSON {"fix":"инструкция"}.'
+                    + ('Дай конкретное исправление для GPT Image в JSON {"fix":"инструкция"}.'
+                       if must_show else 'Дай конкретное исправление для Seedream в JSON {"fix":"инструкция"}.')
                 ), 300, reserve=reserve))
                 if not isinstance(correction.get("fix"), str) or len(correction["fix"].strip()) < 4:
                     image_failure(report, channel, stage + "-correction", slot, attempt,
@@ -1908,7 +2058,7 @@ def illustrate(spend, save, report, channel, article, title, visual, scenes, ind
                                                         revised_brief, record.get("scene_review", verdict), reserve)
                 if replacement is not None:
                     save(f"{channel}/attempts/{stage}-revised-brief.json", json_bytes({"fix": replacement}))
-                    prompt = illustration_prompt(replacement, visual)
+                    prompt = illustration_prompt(replacement, visual, must_show)
                     continue
             if policy.get("compatible") is not True:
                 image_failure(report, channel, stage + "-retry-check", slot, attempt,
@@ -1916,7 +2066,7 @@ def illustrate(spend, save, report, channel, article, title, visual, scenes, ind
                               getattr(spend, "last_call", {}).get("model"))
                 failed.append(slot)
                 break
-            prompt = illustration_prompt(revised_brief, visual)
+            prompt = illustration_prompt(revised_brief, visual, must_show)
     return rows, previews, failed
 
 
@@ -2309,6 +2459,9 @@ def evaluate_channel(channel, spend, save, report, index, path, catalogue, prior
     other_images = 7 if channel == "legends" and checkpoints is None else 0
     seedream_only = channel == "legends" and getattr(checkpoints, "seedream_only", False) is True
     legacy_seedream = seedream_only and checkpoints.legacy_seedream_recovery
+    shot_requirements = (seedream_only and not legacy_seedream and not resume and active_policy() == "v3"
+                         and getattr(spend, "models", {}).get("image") == SUNBURST
+                         and pinned_legends_shot_requirements(checkpoints))
     licensed_photos = bool(checkpoints and channel != "cinema" and (legacy_seedream or spend.image_price == 0))
     skip_cover = bool(resume and resume.get("failed_cover"))
     reserve = (other_images + (0 if channel == "cinema" else 7 - skip_cover)) * spend.image_price
@@ -2597,6 +2750,7 @@ def evaluate_channel(channel, spend, save, report, index, path, catalogue, prior
                + "В claims quote — только дословная выдержка из источника. Если утверждение опирается на разные "
                "строки источника, дай quote массивом до трёх дословных выдержек. "
                if active_policy() != "v1" else "")
+            + (LEGENDS_SHOT_RULE if shot_requirements else "")
             + "В каждом задании anchor — дословная короткая выдержка именно из нужного раздела (для обложки из вступления). "
             'Верни JSON с ключами "issues" (массив строк), "claims" (массив), "style" '
             '(общая визуальная инструкция), "images" (ровно 7 объектов subject и brief). '
@@ -2737,7 +2891,8 @@ def evaluate_channel(channel, spend, save, report, index, path, catalogue, prior
                      and isinstance(saved_scenes, list) and bool(saved_scenes)
                      and all(isinstance(scene, dict) and "anchor" not in scene for scene in saved_scenes))
     visual_options = {"science": channel == "science", "cinema": bool(film),
-                      "legacy": legacy_visual, "licensed_photos": licensed_photos}
+                      "legacy": legacy_visual, "licensed_photos": licensed_photos,
+                      "legends_requirements_intro": " ".join(article["intro"]) if shot_requirements else None}
     photo_cache = {}
     private_review = getattr(checkpoints, "private_photo_review", False) is True
     findable = bool(checkpoints and licensed_photos and active_policy() != "v1")
@@ -2764,7 +2919,8 @@ def evaluate_channel(channel, spend, save, report, index, path, catalogue, prior
                                                    "image_plan_photo_unavailable", "cinema_scene_still_required",
                                                    "editorial_field_invalid_style", "editorial_field_invalid_subject",
                                                    "editorial_field_invalid_brief", "editorial_field_invalid_anchor",
-                                                   "editorial_field_invalid_query", "editorial_field_invalid_template"}:
+                                                   "editorial_field_invalid_query", "editorial_field_invalid_template",
+                                                   "image_plan_required_features_invalid"}:
                 raise
             failed_rule = str(exc)
             if failed_rule == "image_plan_photo_unavailable":
@@ -2775,6 +2931,8 @@ def evaluate_channel(channel, spend, save, report, index, path, catalogue, prior
                 failed_rule += (": нужен реальный кадр сцены из этого фильма. Замени логотипы, постеры, "
                                 "титры и текстовые карточки на предмет или действие, описанные в соответствующем тексте")
             correction_prompt = visual_plan_correction_prompt(name, article, audit, failed_rule)
+            if shot_requirements:
+                correction_prompt += "\n" + LEGENDS_SHOT_RULE
     if correction_prompt is not None:
         report["stage"] = channel + "/image-plan-correction"
         replacement = object_response(spend.chat(channel, "image-plan-correction", "brain",

@@ -102,7 +102,7 @@ class CinemaRankingCacheTest(unittest.TestCase):
 
 
 class VisualModelCacheCapacityTest(unittest.TestCase):
-    def test_capacity_requires_known_memory_and_isolated_cinema_lane(self):
+    def test_capacity_requires_known_memory_and_isolated_channel_lane(self):
         from src.editorial_visual_matching import visual_cache_capacity
 
         gib = 1024 ** 3
@@ -113,8 +113,9 @@ class VisualModelCacheCapacityTest(unittest.TestCase):
         self.assertEqual(visual_cache_capacity("cinema", "MemAvailable: 1048576 kB", "max", "0"), 1)
         self.assertEqual(visual_cache_capacity("cinema", "", "max", "0"), 1)
         self.assertEqual(visual_cache_capacity("cinema", free, "unknown", "0"), 1)
-        for channel in ("science", "legends", ""):
-            self.assertEqual(visual_cache_capacity(channel, free, "max", "0"), 1)
+        for channel in ("science", "legends"):
+            self.assertEqual(visual_cache_capacity(channel, free, "max", "0"), 2)
+        self.assertEqual(visual_cache_capacity("", free, "max", "0"), 1)
 
 
 class CinemaGalleryHeadroomTest(unittest.TestCase):
@@ -549,6 +550,47 @@ class ExecutorTest(unittest.TestCase):
             "resolution": "1K", "output_format": "jpeg", "quality": "medium"})])
         self.assertEqual(retained, [b"fixture", b"fixture"])
         self.assertEqual(self.cloud.access(lambda c: c.snapshot())["budget"]["meteredRub"], "0.94")
+
+    def test_image_batch_reserves_each_request_before_overlapping_transport(self):
+        from threading import Barrier, Lock
+
+        session = Session(self.cloud, self.article)
+        session.account_lane = "legends"
+        for stage in ("plan", "draft", "edit", "visual_plan"):
+            session.pass_stage(stage)
+        entered = Barrier(3, timeout=5)
+        calls_lock = Lock()
+        holds = {}
+        def account(action, job, operation, outcome=None, *, lane, batch=None):
+            with calls_lock:
+                self.assertEqual(lane, "legends")
+                if action == "claim":
+                    self.assertTrue(batch)
+                    holds[operation] = batch
+                else:
+                    holds.pop(operation, None)
+        session.account = account
+
+        def transport(path, token, payload=None, **options):
+            if path == "/models":
+                return self.transport(path, token)
+            if path.endswith("/endpoints"):
+                return {"data": {"endpoints": [{"tag": "seed", "country": "sg"}]}}
+            entered.wait()
+            self.assertEqual(len(set(holds.values())), 1)
+            return {"usage": {"cost": "1.25"}, "data": [{"b64_json": "Zml4dHVyZQ=="}]}
+
+        router = MeteredRouter(session, "fixture", transport=transport, balance=lambda _: 100)
+        def work(child, slot):
+            retained = []
+            child.generate("legends", f"image-{slot:02d}-attempt-1", "fixture", 0, retained.append)
+            return retained[0]
+        self.assertEqual(router.image_slots([0, 1, 2], work), [b"fixture"] * 3)
+        self.assertEqual(holds, {})
+        self.assertEqual(len(router.report["calls"]), 3)
+        self.assertEqual(self.cloud.access(lambda c: c.snapshot())["budget"]["meteredRub"], "3.75")
+        self.assertEqual(router.image_slots([0, 1, 2], work), [b"fixture"] * 3)
+        self.assertEqual(sum(call["replayed"] for call in router.report["calls"]), 3)
 
     def test_account_hold_closes_after_settlement_and_recovers_lost_close(self):
         events = []

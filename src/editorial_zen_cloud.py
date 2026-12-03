@@ -5,6 +5,7 @@ import hashlib
 import json
 import re
 import time
+from threading import RLock
 from urllib.error import HTTPError, URLError
 from urllib.parse import quote
 from urllib.request import Request, build_opener
@@ -129,8 +130,15 @@ class CloudCore:
     def __init__(self, store, *, clock=None):
         self.store = store
         self.clock = clock
+        self._access_lock = RLock()
 
     def access(self, operation, *, change=False, expected_revision=None):
+        if not change:
+            return self._access(operation, change=False, expected_revision=expected_revision)
+        with self._access_lock:
+            return self._access(operation, change=True, expected_revision=expected_revision)
+
+    def _access(self, operation, *, change, expected_revision):
         for _ in range(5):
             raw, previous = self.store.read(STATE)
             if expected_revision is not None and previous != expected_revision:
