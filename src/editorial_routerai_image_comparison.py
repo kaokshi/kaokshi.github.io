@@ -43,7 +43,7 @@ def scene(private, run, channel, index):
     raw = github_private(f"routerai-validation/{run}", private, f"{channel}/qwen-visual-plan.json")
     row = json.loads(raw)["images"][index]
     return {"source": f"{run}/{channel}/qwen-visual-plan.json#{index}",
-            "subject": row["subject"], "prompt": row["brief"]}
+            "subject": row["subject"], "prompt": row["subject"] + ". " + row["brief"]}
 
 
 class Comparison:
@@ -230,9 +230,9 @@ class Comparison:
         return sorted(rows, key=lambda row: (row["score_100"], row["quality_80"]), reverse=True)
 
     def run_test(self):
-        mystic = scene(self.private, "45391436901", "legends", 0)
+        mystic = scene(self.private, "45391436901", "legends", 2)
         extra = [
-            ("mystic-extra", scene(self.private, "45391436901", "legends", 1)),
+            ("mystic-extra", scene(self.private, "45391436901", "legends", 5)),
             ("science", scene(self.private, "45395283968", "science", 0)),
         ]
         for data in [mystic, *(s for _,s in extra)]:
