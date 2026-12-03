@@ -59,7 +59,7 @@ export async function claimProduction(tx,d,now,{claudyEnabled=false}={}){
  const existing=await tx.get(lock);
  if(d.batch!==undefined){
   const operation=d.operation.slice(d.id.length+1);
-  const scope=operation.match(/^(cinema|legends|science)\/[1-9]\/image-(0[0-7])-attempt-[1-5](?:-(?:qas|scene-review|correction|retry-check|revised-brief|revised-brief-check)(?:-length-retry)?)?$/);
+  const scope=operation.match(/^(cinema|legends|science)\/[1-9]\/image-(0[0-7])-attempt-[1-5](?:-(?:qas|features-qas|scene-review|correction|retry-check|revised-brief|revised-brief-check)(?:-length-retry)?)?$/);
   if(!scoped||!scope||scope[1]!==d.lane||!/^[a-f0-9]{32}$/.test(d.batch))return fail(400,"invalid_image_batch");
   const article=d.operation.slice(0,d.operation.lastIndexOf("/"));
   if(await tx.get(LOCK)||existing&&(!Array.isArray(existing.members)||existing.batch!==d.batch
