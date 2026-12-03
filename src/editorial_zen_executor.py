@@ -78,7 +78,7 @@ def classify(step, role):
                                     CREATOR_STUDIO_GALLERY} or
                              re.fullmatch(rf"image-\d{{2}}-repair(?:-attempt-1|-2-attempt-[1-3]|-[{gallery_rounds}]-attempt-1|-{ARCHIVED_PHOTO_ROUND}-attempt-[1-3]|-{ARCHIVED_DIAGRAM_ROUND}-attempt-1)-(qas|scene-review)", step)):
         return "images", "required_check", None
-    image = re.fullmatch(r"image-(\d{2})-attempt-([1-5])(?:-(qas|scene-review|correction|retry-check|revised-brief|revised-brief-check))?", step)
+    image = re.fullmatch(r"image-(\d{2})(?:-seedream-recovery)?-attempt-([1-5])(?:-(qas|scene-review|correction|retry-check|revised-brief|revised-brief-check))?", step)
     if image and role == "image" and not image[3]:
         return "images", "missing_image" if image[2] == "1" else "image_correction", int(image[1])
     if image and role == "brain" and image[3]:
@@ -430,6 +430,8 @@ class Session:
         self._checkpoint_reads = {}
         self.paid_call_cutoff = None
         self.seedream_private = False
+        self.seedream_only = False
+        self.legacy_seedream_recovery = False
         self.private_photo_review = False
         # RouterAI account lane: None = the shared hold; a channel name = that
         # channel's own hold when channels run in parallel.
@@ -706,6 +708,25 @@ class Session:
             raise CoreBlocked("image_attempt_artifact_integrity_failed")
         return raw, record["asset"]
 
+    def pin_legacy_legends_images(self):
+        key = "inputs/legends-seedream-contract.json"
+        saved = self.read(key)
+        if saved is not None:
+            policy = json.loads(saved)
+            if policy not in ({"legacyPhotoPlan": True}, {"legacyPhotoPlan": False}):
+                raise CoreBlocked("invalid_legends_seedream_contract")
+            return policy["legacyPhotoPlan"]
+        legacy = any(self.read(f"requests/plan{suffix}") is not None for suffix in (
+            ".json", ".generation.json", ".claudy-before.json"))
+        self.save(key, json_bytes({"legacyPhotoPlan": legacy}))
+        return legacy
+
+    def require_seedream_artifact(self, row):
+        if self.seedream_only and not (row.get("kind") == "illustration"
+                                      and row.get("model") == MODELS["image"]
+                                      and row.get("ai_generated") is True):
+            raise CoreBlocked("legends_seedream_illustration_required")
+
     def image(self, slot, path):
         name = f"accepted/{slot}.json"
         prior = self.read(name)
@@ -721,6 +742,7 @@ class Session:
             if prior is None:
                 raise CoreBlocked("accepted_image_manifest_missing")
         row = json.loads(prior)
+        self.require_seedream_artifact(row)
         if row["file"] != f"image-{slot:02d}.jpg":
             raise CoreBlocked("accepted_image_filename_invalid")
         raw = self.read(f"{self.channel}/images/{row['file']}")
@@ -735,6 +757,7 @@ class Session:
         return row, raw
 
     def accept_image(self, slot, row, raw):
+        self.require_seedream_artifact(row)
         if digest(raw) != row["sha256"]:
             raise CoreBlocked("accepted_image_integrity_failed")
         self.core.access(lambda c: c.register_image(self.article, slot, row), change=True)
@@ -834,15 +857,14 @@ def execute(core, article, token, *, target=None, transport=call, balance=credit
         raise CoreBlocked("invalid_image_sources")
     if image_policy == "seedream" and not seed_rights_verified(core.store):
         raise CoreBlocked("seedream_commercial_terms_unverified")
-    # Owner decision 2026-11-29: channels in "seedream_channels" (legends) generate their
-    # illustrations with Seedream for new orders (length policy v2). Like cinema stills,
-    # unattested rights are recorded as not checked in the private package; publication
-    # stays disabled. Older orders keep their original image path and checkpoints.
     channels = image_config.get("seedream_channels", [])
     if not isinstance(channels, list) or any(c not in ("legends", "science") for c in channels):
         raise CoreBlocked("invalid_seedream_channels")
-    session.seedream_private = (image_policy != "seedream" and session.channel in channels
-                                and session.plan.get("lengthPolicy") in {"v2", "v3"})
+    session.seedream_only = session.channel == "legends"
+    session.seedream_private = image_policy != "seedream" and (
+        session.seedream_only or (session.channel in channels and session.plan.get("lengthPolicy") in {"v2", "v3"}))
+    if session.seedream_only and session.plan.get("lengthPolicy", DEFAULT_POLICY) == "v1":
+        session.legacy_seedream_recovery = session.pin_legacy_legends_images()
     router = MeteredRouter(session, token, transport=transport, balance=balance,
                            use_seedream=image_policy == "seedream" or session.seedream_private,
                            claudy=claudy if claudy is not None else configured_claudy())

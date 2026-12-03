@@ -314,6 +314,20 @@ class ExecutorTest(unittest.TestCase):
         rows = self.cloud.access(lambda c: c.db.execute("SELECT actual FROM spend WHERE article=?", (article_id,)).fetchall())
         self.assertEqual([r[0] for r in rows], ["0.01", "0.01"])
 
+    def test_seedream_only_rejects_photos_and_uses_separately_metered_recovery(self):
+        session = Session(self.cloud, self.article)
+        session.seedream_only = True
+        with self.assertRaisesRegex(CoreBlocked, "legends_seedream_illustration_required"):
+            session.accept_image(0, {"kind": "photo"}, b"fixture")
+        session.require_seedream_artifact({"kind": "illustration", "model": MODELS["image"], "ai_generated": True})
+        self.assertEqual(classify("image-03-seedream-recovery-attempt-1", "image"), ("images", "missing_image", 3))
+        self.assertEqual(classify("image-03-seedream-recovery-attempt-2", "image"), ("images", "image_correction", 3))
+        self.assertEqual(classify("image-03-seedream-recovery-attempt-2-qas", "brain"),
+                         ("images", "required_check", None))
+        self.assertFalse(session.pin_legacy_legends_images())
+        session.save("requests/plan.json", b"fixture")
+        self.assertFalse(Session(self.cloud, self.article).pin_legacy_legends_images())
+
     def test_visual_review_format_keeps_older_requests_and_pins_new_ones(self):
         from unittest.mock import patch
         from src.editorial_routerai_two_articles import Spend
