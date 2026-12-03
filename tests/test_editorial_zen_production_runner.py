@@ -6,6 +6,7 @@ from pathlib import Path
 import sys
 import unittest
 from unittest.mock import patch
+from urllib.error import URLError
 
 from src.editorial_memory import digest
 from src.editorial_zen_cloud import CloudCore, STATE
@@ -199,6 +200,31 @@ class TestCycle(unittest.TestCase):
         self.assertEqual(receipts[0]["articles"][0]["stages"][0]["status"], "passed")
         self.assertFalse(receipts[0]["publicationAuthorized"])
         self.assertFalse(receipts[0]["rssEnabled"])
+
+    def test_receipt_network_failure_keeps_dispatching_and_reports_persisted_progress(self):
+        self.store = Store()
+        self.cloud = CloudCore(self.store)
+        self.cloud.access(lambda c: c.submit({"id": self.job, "plan": {
+            "items": [{"channel": "legends", "count": 2}], "day": None,
+            "instructions": "Synthetic fixture"}}), change=True)
+        receipts = []
+
+        def advance(cloud, article, token, **kwargs):
+            cloud.access(lambda c: c.stage_result(article, "plan", {"status": "passed"}), change=True)
+            return {"status": "attempt_finished"}
+
+        def deliver(endpoint, secret, payload):
+            receipts.append(payload)
+            if len(receipts) == 1:
+                raise URLError("synthetic timeout")
+
+        with patch.object(runner, "build_receipt", side_effect=lambda c, *_args, **_kw: c.snapshot()):
+            result = runner.dispatch_cycle(self.cloud, "fixture", "fixture", "fixture",
+                                           guard=None, account=lambda *_: {"production": None},
+                                           advance=advance, deliver=deliver)
+        self.assertEqual(result, {"attempted": 2, "receipts": 1})
+        self.assertEqual([a["stages"][0]["status"] for a in receipts[1]["jobs"][0]["articles"]],
+                         ["passed", "passed"])
 
     def test_pilot_passes_stop_on_unsettled_spend_and_attempt_delivery_before_exit(self):
         from unittest.mock import Mock, patch

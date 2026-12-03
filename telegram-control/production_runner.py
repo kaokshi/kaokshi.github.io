@@ -6,7 +6,7 @@ from pathlib import Path
 import re
 import sys
 from time import monotonic
-from urllib.error import HTTPError
+from urllib.error import HTTPError, URLError
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from document_delivery import deliver_documents
@@ -146,6 +146,9 @@ def dispatch_cycle(core, endpoint, secret, token, *, guard, account, job_scope=N
         except HTTPError as exc:
             if exc.code not in (404, 409):
                 raise
+        except (URLError, TimeoutError):
+            # The next receipt carries the persisted progress for the whole order.
+            print(json.dumps({"progressReceipt": "unconfirmed"}), flush=True)
         core.store.write(cursor, json.dumps({"after": article}).encode(), rev)
         _, rev = core.store.read(cursor)
         if attempted >= per_cycle:
