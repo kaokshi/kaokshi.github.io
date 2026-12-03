@@ -38,7 +38,10 @@ def archived_photo_release_reason(plan, article, stage, reason):
             and (reason in {"verified_photo_unavailable", "verified_replacement_photo_unavailable",
                             "image_semantic_review_rejected", "image_duplicate",
                             "diagram_template_or_evidence_unavailable", "image_local_check_failed"}
-                 or (reason == "science_image_repair_plan_invalid" and article.split("/")[1:2] == ["science"])))
+                 or (reason == "science_image_repair_plan_invalid" and article.split("/")[1:2] == ["science"])
+                 # The deployed NPS close-up reached an unregistered operation before reservation.
+                 or (reason == "unknown_routerai_operation"
+                     and article == "agent:733d32d2-8818-4686-bf8c-69ff8e62172d/science/1")))
 
 
 def recovery_status(core, article):
