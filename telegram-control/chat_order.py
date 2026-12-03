@@ -153,7 +153,7 @@ def propose(call, row):
     return job_id, message.get("cost")
 
 
-def process(store, secret, token, call, *, clock=lambda: int(time()*1000), submit=dispatch, request_path=REQUEST):
+def process(store, secret, token, call, *, clock=lambda: int(time()*1000), submit=dispatch, request_path=REQUEST, image_workers=None):
     raw, _ = store.read(request_path)
     if raw is None:
         return {"status": "idle"}
@@ -211,8 +211,10 @@ def process(store, secret, token, call, *, clock=lambda: int(time()*1000), submi
     store.write(prefix + "dispatch-claim.json", json_bytes({"requestSha256": digest(raw), "jobId": job_id}), None)
     channel = row["channel"]
     scope = ",".join(f"{channel}/{i}" for i in range(1, row["count"] + 1))
-    submit({"ref": "main", "inputs": {"pilot_job": job_id, "pilot_articles": scope,
-                                     "pilot_channel": channel, "pilot_passes": "auto"}}, token)
+    inputs = {"pilot_job": job_id, "pilot_articles": scope, "pilot_channel": channel, "pilot_passes": "auto"}
+    if image_workers in ("2", "3"):
+        inputs["image_workers"] = image_workers
+    submit({"ref": "main", "inputs": inputs}, token)
     result = {"status": "dispatch_accepted", "jobId": job_id, "requestSha256": digest(raw),
               "channel": channel, "count": row["count"], "modelRevision": row["modelRevision"],
               "chatChargeRub": charge, "publicationAuthorized": False, "rssEnabled": False}

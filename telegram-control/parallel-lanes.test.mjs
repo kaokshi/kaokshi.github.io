@@ -42,3 +42,22 @@ test("a step closed on the shared hold can be replayed from a channel lane",asyn
  assert.equal(replay.status,200);assert.equal(replay.body.replay,true);
  assert.equal((await closeProduction(s,{...d,lane:"legends",outcome:"not_sent"},now)).status,409);
 });
+
+test("one article can hold three distinct image operations with independent settlement",async()=>{
+ const s=store(),batch="e".repeat(32);
+ const make=(slot,suffix="")=>({...op("legends",`image-0${slot}-attempt-1${suffix}`),batch});
+ const a=make(0),b=make(1,"-qas"),c=make(2);
+ for(const d of [a,b,c])assert.equal((await claimProduction(s,d,now)).status,200);
+ assert.equal((await claimProduction(s,make(3),now)).status,409);
+ assert.equal((await claimProduction(s,op("legends","edit"),now)).status,409);
+ assert.equal((await claimProduction(s,{...make(3),batch:"f".repeat(32)},now)).status,409);
+ assert.equal((await closeProduction(s,{...b,outcome:"settled"},now)).status,200);
+ assert.equal((await claimProduction(s,make(0,"-qas"),now)).status,409);
+ assert.equal((await claimProduction(s,{...make(3),operation:"agent:lanes/legends/2/image-03-attempt-1"},now)).status,409);
+ assert.equal((await accountStatus(s,now)).body.productionLanes.legends.operation,a.operation);
+ assert.equal((await closeProduction(s,{...a,outcome:"bounded_uncertain"},now)).status,200);
+ assert.equal((await accountStatus(s,now)).body.productionLanes.legends.operation,c.operation);
+ assert.equal((await closeProduction(s,{...c,outcome:"settled"},now)).status,200);
+ assert.equal(await anyProductionHold(s),false);
+ assert.equal((await claimProduction(s,a,now)).status,409);
+});

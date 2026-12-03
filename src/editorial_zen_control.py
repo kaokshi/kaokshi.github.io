@@ -69,7 +69,7 @@ def configured_account():
     target = endpoint.removesuffix("/control") + "/account"
     opener = bridge_opener()
 
-    def account(action, job_id=None, operation=None, outcome=None, *, lane=None):
+    def account(action, job_id=None, operation=None, outcome=None, *, lane=None, batch=None):
         data = {"action": action, "id": job_id, "operation": operation}
         if outcome is not None:
             data["outcome"] = outcome
@@ -78,6 +78,8 @@ def configured_account():
             if lane not in ("claudy_editorial", "cinema", "legends", "science"):
                 raise CoreBlocked("invalid_account_lane")
             data["lane"] = lane
+        if batch is not None:
+            data["batch"] = batch
         req = Request(target, method="POST", data=json.dumps(data).encode(),
                       headers={"Authorization": "Bearer " + secret, "Content-Type": "application/json"})
         try:

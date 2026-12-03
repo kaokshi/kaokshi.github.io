@@ -9,6 +9,32 @@ from src.editorial_length import length_policy
 
 
 class TwoArticleTest(unittest.TestCase):
+    def test_legends_requirements_stay_with_seedream_prompt_and_need_visible_evidence(self):
+        text = "Synthetic fact about the prop."
+        rows = [{"feature": "distinct synthetic feature", "anchor": text}]
+        self.assertEqual(two.legends_shot_requirements(rows, text), rows)
+        with self.assertRaisesRegex(two.UnsafeToTest, "image_plan_required_features_invalid"):
+            two.legends_shot_requirements(rows, "Different synthetic section.")
+        self.assertNotIn(rows[0]["feature"], two.illustration_prompt("synthetic brief", "style"))
+        self.assertIn(rows[0]["feature"], two.illustration_prompt("synthetic revision", "style", rows))
+        self.assertEqual(two.visible_feature_issues(rows, []), ["image_required_features_review_invalid"])
+        observation = {"index": 0, "visible": False, "evidence": "Synthetic feature is absent."}
+        self.assertEqual(two.visible_feature_issues(rows, [observation]), ["image_required_feature_missing"])
+        self.assertEqual(two.visible_feature_issues(rows, [{**observation, "visible": True}]), [])
+
+    def test_legends_shot_contract_preserves_previously_reserved_plan(self):
+        checkpoint = Mock()
+        stored = {"requests/editorial_and_image_plan.generation.json": b"historical generation receipt"}
+        checkpoint.read.side_effect = stored.get
+        checkpoint.save.side_effect = stored.__setitem__
+        self.assertFalse(two.pinned_legends_shot_requirements(checkpoint))
+        checkpoint.save.assert_not_called()
+        stored.clear()
+        self.assertTrue(two.pinned_legends_shot_requirements(checkpoint))
+        stored["requests/editorial_and_image_plan.json"] = b"new response"
+        self.assertTrue(two.pinned_legends_shot_requirements(checkpoint))
+        checkpoint.save.assert_called_once()
+
     def test_working_heading_labels_are_not_reader_facing_content(self):
         for label in ("Финал-крючок", "ФИНАЛ — КРЮЧОК", "CTA", "Блок 2: проверка",
                       "Призыв к подписке", "Финал-крючок: продолжение"):

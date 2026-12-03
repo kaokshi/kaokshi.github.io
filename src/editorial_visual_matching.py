@@ -4,6 +4,7 @@ from functools import lru_cache
 import os
 from pathlib import Path
 import re
+from threading import RLock
 
 from .editorial_http import Blocked
 
@@ -57,8 +58,8 @@ def verify_caption(scene, caption):
 
 
 def visual_cache_capacity(channel, meminfo, cgroup_limit, cgroup_used):
-    """Use two models only in an isolated cinema lane with known RAM headroom."""
-    if channel != "cinema":
+    """Use two models only in an isolated channel lane with known RAM headroom."""
+    if channel not in {"cinema", "legends", "science"}:
         return 1
     try:
         available = int(re.search(r"^MemAvailable:\s+(\d+)\s+kB$", meminfo, re.M)[1]) * 1024
@@ -71,7 +72,7 @@ def visual_cache_capacity(channel, meminfo, cgroup_limit, cgroup_used):
 
 
 def configured_visual_cache_capacity():
-    if os.getenv("ZEN_CORE_CHANNEL") != "cinema":
+    if os.getenv("ZEN_CORE_CHANNEL") not in {"cinema", "legends", "science"}:
         return 1
     try:
         # Only trust the unified cgroup root of the isolated runner. Unknown
@@ -79,7 +80,7 @@ def configured_visual_cache_capacity():
         if Path("/proc/self/cgroup").read_text().strip() != "0::/":
             return 1
         root = Path("/sys/fs/cgroup")
-        return visual_cache_capacity("cinema", Path("/proc/meminfo").read_text(),
+        return visual_cache_capacity(os.getenv("ZEN_CORE_CHANNEL"), Path("/proc/meminfo").read_text(),
                                      (root / "memory.max").read_text(),
                                      (root / "memory.current").read_text())
     except OSError:
@@ -100,6 +101,9 @@ def load_model(kind):
         return processor, implementation.from_pretrained(path, revision=revision, **options).eval()
     except (ImportError, OSError, ValueError, RuntimeError) as exc:
         raise Blocked(f"{kind}_unavailable_{type(exc).__name__}") from exc
+
+
+PIXEL_MODEL_LOCK = RLock()
 
 
 def compare_pixels(kind, image, captions):

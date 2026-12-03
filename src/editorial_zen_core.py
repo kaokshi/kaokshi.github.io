@@ -454,7 +454,7 @@ class Core:
             "SELECT article FROM spend WHERE actual IS NULL AND id NOT IN (SELECT request FROM bounded_uncertain_charges)")
         return any(row[0].split("/")[1:2] == [channel] for row in rows)
 
-    def reserve_call(self, request_id, article, stage, reason, estimate, *, slot=None, hold=0):
+    def reserve_call(self, request_id, article, stage, reason, estimate, *, slot=None, hold=0, parallel_requests=()):
         """Commit a reservation before any paid call. Unknown charges stop the lane."""
         if (not isinstance(request_id, str) or not re.fullmatch(r"[a-zA-Z0-9:_/-]{1,180}", request_id)
                 or not isinstance(reason, str) or not re.fullmatch(r"[a-z0-9_]{1,80}", reason)):
@@ -474,7 +474,16 @@ class Core:
             budget = self.budget(day)
             if budget["overrun"]:
                 raise CoreBlocked("daily_budget_overrun")
-            if self.unsettled_in(article.split("/")[1]):
+            if parallel_requests:
+                if stage != "images" or len(parallel_requests) > 2:
+                    raise CoreBlocked("invalid_image_batch")
+                pending = self.db.execute(
+                    "SELECT id,article FROM spend WHERE actual IS NULL AND id NOT IN "
+                    "(SELECT request FROM bounded_uncertain_charges)").fetchall()
+                if any(row["article"].split("/")[1] == article.split("/")[1]
+                       and (row["article"] != article or row["id"] not in parallel_requests) for row in pending):
+                    raise CoreBlocked("unsettled_request")
+            elif self.unsettled_in(article.split("/")[1]):
                 raise CoreBlocked("unsettled_request")
             if budget["rollingOverrun"] or bound + hold > amount(budget["rollingRemainingRub"]):
                 raise CoreBlocked("rolling_budget_exhausted")
@@ -513,6 +522,12 @@ class Core:
                 raise CoreBlocked("daily_budget_exhausted")
             self.db.execute("INSERT INTO spend VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL)",
                             (request_id, day, article, stage, reason, slot, str(quoted_main), str(quoted_reserve)))
+
+    def outstanding_charge_bound(self):
+        rows = self.db.execute(
+            "SELECT main,reserve FROM spend WHERE actual IS NULL AND id NOT IN "
+            "(SELECT request FROM bounded_uncertain_charges)").fetchall()
+        return sum((amount(row["main"]) + amount(row["reserve"]) for row in rows), Decimal(0))
 
     def release_unsent(self, request_id):
         """Only call after a definite pre-transport denial."""

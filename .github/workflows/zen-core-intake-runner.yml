@@ -26,6 +26,11 @@ on:
         description: 'Passes for this pilot: auto (run the whole order, up to 40 passes and 150 min of paid calls) or 1 to 40.'
         type: string
         default: 'auto'
+      image_workers:
+        description: Number of concurrent illustration slots for an isolated channel pilot.
+        type: choice
+        options: ['1', '2', '3']
+        default: '1'
       release_stages:
         description: 'Owner release of blocked pilot stages before the run, e.g. cinema/1:visual_plan:qwen_text_or_source_qa_failed (comma separated). No charge, nothing marked passed.'
         type: string

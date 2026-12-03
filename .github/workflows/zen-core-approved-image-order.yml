@@ -6,6 +6,10 @@ on:
         required: true
         type: boolean
         default: false
+      parallel_validation:
+        description: Run the separate three-slot Sunburst validation order.
+        type: boolean
+        default: false
 permissions:
   contents: read
   actions: write
@@ -27,5 +31,6 @@ jobs:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_OWNER_ID: ${{ secrets.TELEGRAM_OWNER_ID }}
           ROUTERAI_API_KEY: ${{ secrets.ROUTERAI_API_KEY }}
+          ZEN_PARALLEL_IMAGE_VALIDATION: ${{ inputs.parallel_validation }}
           ZEN_CHAT_DISPATCH_TOKEN: ${{ github.token }}
         run: python -u telegram-control/image_model_cutover.py

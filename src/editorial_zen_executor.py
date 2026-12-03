@@ -1,14 +1,18 @@
 """Opt-in private executor for the RouterAI editorial chain."""
 import argparse
+from concurrent.futures import ThreadPoolExecutor
+from copy import copy
+from contextlib import nullcontext
 import json
 import os
 from pathlib import Path
 import re
 import tempfile
 from time import monotonic
-from threading import Lock
+from threading import Lock, Event
 from types import SimpleNamespace
 from urllib.parse import urlsplit
+from uuid import uuid4
 
 from .editorial_claudy import (CLAUDY_PATH, EDITORIAL_LANE, RATES as CLAUDY_RATES, ClaudyUnconfirmed,
                                configured_claudy, counter_eligible, counter_settlement, editorial_request,
@@ -134,6 +138,7 @@ class MeteredRouter(Spend):
             raise CoreBlocked("routerai_api_key_missing")
         self.session, self.token, self.transport, self.balance = session, token, transport, balance
         self.report = {"calls": []}
+        self.image_batch = None
         self.models = dict(MODELS)
         # Executor role -> "claudy" only when the order's pinned settings chose it.
         self.providers = {}
@@ -373,6 +378,35 @@ class MeteredRouter(Spend):
                 prompt = max(prompt, self.price(role, field, "token"))
         return input_tokens * prompt + output_tokens * self.price(role, "completion", "token")
 
+    def image_workers(self):
+        value = os.getenv("ZEN_CORE_IMAGE_WORKERS", "1")
+        if value not in {"1", "2", "3"}:
+            raise CoreBlocked("invalid_image_worker_count")
+        if (self.models["image"] != SUNBURST or not self.session.account
+                or self.session.account_lane != self.session.channel or self.providers.get("visual_plan")):
+            return 1
+        return int(value)
+
+    def image_slots(self, slots, worker):
+        batch = SimpleNamespace(id=uuid4().hex, pending={}, lock=Lock(), stopped=Event())
+
+        def run(slot):
+            router = copy(self)
+            router.report = {"calls": []}
+            router.image_batch = batch
+            try:
+                return worker(router, slot)
+            except Exception:
+                batch.stopped.set()
+                raise
+            finally:
+                # The per-slot call report must stay private to that thread while
+                # Spend.chat annotates its last entry.
+                with batch.lock:
+                    self.report["calls"].extend(router.report["calls"])
+        with ThreadPoolExecutor(max_workers=len(slots)) as pool:
+            return list(pool.map(run, slots))
+
     def request(self, channel, stage, role, path, payload, bound, *, reserve=0, retain_image=None):
         if role == "image":
             if self.models["image"] == SUNBURST:
@@ -401,34 +435,60 @@ class MeteredRouter(Spend):
                         raise CoreBlocked("sunburst_route_unverified")
                 else:
                     verify_seed_route(self.token, self.transport)
-            if self.balance(self.token) < bound + reserve:
-                raise CoreBlocked("routerai_balance_insufficient")
-            self.session.core.access(
-                lambda core: core.reserve_call(operation, self.session.article, phase, reason, bound, slot=slot,
-                                               hold=reserve), change=True)
-            try:
-                self.session.account_call("claim", operation, lane=self.session.account_lane)
-            except CoreBlocked as exc:
-                if str(exc) == "account_claim_rejected":
-                    self.session.core.access(lambda core: core.release_unsent(operation), change=True)
-                raise
-            # After taking the shared charge lock recheck balance and owner control.
-            # If either fails before the POST, retain the lock for explicit reconciliation.
-            if self.session.account is not None and self.balance(self.token) < bound + reserve:
-                raise CoreBlocked("routerai_balance_insufficient")
+            batch = self.image_batch
+            guard = batch.lock if batch else nullcontext()
+            with guard:
+                if batch and batch.stopped.is_set():
+                    raise Pause("image_batch_stopped")
+                outstanding = sum(batch.pending.values(), 0) if batch else 0
+                needed = bound + reserve + outstanding
+                if self.balance(self.token) < needed:
+                    raise CoreBlocked("routerai_balance_insufficient")
+                self.session.core.access(
+                    lambda core: core.reserve_call(operation, self.session.article, phase, reason, bound, slot=slot,
+                                                   hold=reserve, parallel_requests=tuple(batch.pending) if batch else ()),
+                    change=True)
+                if batch:
+                    outstanding = self.session.core.access(lambda core: core.outstanding_charge_bound())
+                    needed = max(needed, reserve + outstanding)
+                    if self.balance(self.token) < needed:
+                        self.session.core.access(lambda core: core.release_unsent(operation), change=True)
+                        raise CoreBlocked("routerai_balance_insufficient")
+                    batch.pending[operation] = bound
+                try:
+                    self.session.account_call("claim", operation, lane=self.session.account_lane,
+                                              batch=batch.id if batch else None)
+                except CoreBlocked as exc:
+                    if str(exc) == "account_claim_rejected":
+                        self.session.core.access(lambda core: core.release_unsent(operation), change=True)
+                        if batch:
+                            batch.pending.pop(operation)
+                    raise
+                # Pending siblings may still debit the same balance. Recheck
+                # after claiming; never refund an indeterminate transport.
+                if self.session.account is not None and self.balance(self.token) < needed:
+                    raise CoreBlocked("routerai_balance_insufficient")
             self.session.check_control()
+            receipt_seconds = 0
+
             def save_generation_id(identifier):
+                nonlocal receipt_seconds
+                receipt_started = monotonic()
                 # Private immutable receipt survives timeouts and malformed bodies.
                 self.session.save(f"requests/{stage}.generation.json",
                                   json_bytes({"schema": "zen-core/provider-generation-v1",
                                               "operation": operation, "model": self.models[role],
                                               "fingerprint": fingerprint, "generationId": identifier}))
+                receipt_seconds += monotonic() - receipt_started
 
+            started = monotonic()
             answer = self.transport(path, self.token, body,
                                     limit=12_000_000 if role == "image" else 350000,
                                     timeout=180, exact_numbers=True,
                                     on_generation_id=save_generation_id)
-            self.session.save(name, json.dumps({"fingerprint": fingerprint, "answer": answer},
+            elapsed = round(monotonic() - started - receipt_seconds, 3)
+            self.session.save(name, json.dumps({"fingerprint": fingerprint, "answer": answer,
+                                                "transport_seconds": elapsed},
                                                ensure_ascii=False, default=str).encode())
         else:
             saved = json.loads(response)
@@ -455,6 +515,9 @@ class MeteredRouter(Spend):
         self.session.core.access(lambda core: core.settle(operation, actual), change=True)
         # A saved response can be settled and closed again without another provider call.
         self.session.account_call("close", operation, "settled", lane=self.session.account_lane)
+        if self.image_batch:
+            with self.image_batch.lock:
+                self.image_batch.pending.pop(operation, None)
         self.report["calls"].append({"operation": operation, "model": self.models[role],
                                      "cost_rub": str(actual), "replayed": response is not None,
                                      **usage_details(usage)})
@@ -476,7 +539,11 @@ class Session:
         self.account_lane = None
         self.guard = guard
         self.account = account
-        self.plan, self.next_stage = core.access(lambda c: c.article_work(article))
+        def initial_state(ledger):
+            plan, stage = ledger.article_work(article)
+            media = dict(ledger.db.execute("SELECT slot,evidence FROM images WHERE article=?", (article,)))
+            return plan, stage, media
+        self.plan, self.next_stage, self.registered_images = core.access(initial_state)
         self.channel = article.split("/")[1]
         self.prefix = "articles/" + digest(article) + "/"
         self.instructions = self.plan["instructions"]
@@ -546,8 +613,10 @@ class Session:
             "SELECT 1 FROM spend s JOIN bounded_uncertain_charges b ON b.request = s.id "
             "WHERE s.id=? AND s.article=? AND s.actual IS NULL", (operation, self.article)).fetchone() is not None)
 
-    def account_call(self, action, operation, outcome=None, *, lane=None):
+    def account_call(self, action, operation, outcome=None, *, lane=None, batch=None):
         if self.account is not None:
+            if batch is not None:
+                return self.account(action, self.article.split("/", 1)[0], operation, outcome, lane=lane, batch=batch)
             if lane is None:
                 return self.account(action, self.article.split("/", 1)[0], operation, outcome)
             return self.account(action, self.article.split("/", 1)[0], operation, outcome, lane=lane)
@@ -773,13 +842,17 @@ class Session:
         prior = self.read(name)
         recovering = prior is None
         if recovering:
-            registered = self.core.access(lambda c: c.db.execute(
-                "SELECT 1 FROM images WHERE article=? AND slot=?", (self.article, slot)).fetchone() is not None)
-            if not registered:
-                return None
-            # The bytes and sidecar are written before the ledger registration.
-            # A crash before writing the accepted manifest must not rerun QA.
+            # The bytes and sidecar precede registration. A sidecar without a
+            # snapshot entry may correspond to a concurrent or resumed registration.
             prior = self.read(f"{self.channel}/images/image-{slot:02d}.json")
+            if slot not in self.registered_images:
+                if prior is None:
+                    return None
+                fresh = self.core.access(lambda ledger: ledger.db.execute(
+                    "SELECT evidence FROM images WHERE article=? AND slot=?", (self.article, slot)).fetchone())
+                if fresh is None:
+                    return None
+                self.registered_images[slot] = fresh[0]
             if prior is None:
                 raise CoreBlocked("accepted_image_manifest_missing")
         row = json.loads(prior)
@@ -789,7 +862,9 @@ class Session:
         raw = self.read(f"{self.channel}/images/{row['file']}")
         if raw is None or digest(raw) != row["sha256"]:
             raise CoreBlocked("accepted_image_integrity_failed")
-        self.core.access(lambda c: c.register_image(self.article, slot, row), change=True)
+        fingerprint = json.loads(self.registered_images.get(slot, "{}"))
+        if not fingerprint or any(row.get(key) != value for key, value in fingerprint.items()):
+            raise CoreBlocked("accepted_image_immutable")
         if recovering:
             self.save(name, prior)
         path.mkdir(parents=True, exist_ok=True)
@@ -801,7 +876,11 @@ class Session:
         self.require_seedream_artifact(row)
         if digest(raw) != row["sha256"]:
             raise CoreBlocked("accepted_image_integrity_failed")
-        self.core.access(lambda c: c.register_image(self.article, slot, row), change=True)
+        def register(core):
+            core.register_image(self.article, slot, row)
+            return core.db.execute("SELECT evidence FROM images WHERE article=? AND slot=?",
+                                   (self.article, slot)).fetchone()[0]
+        self.registered_images[slot] = self.core.access(register, change=True)
         self.save(f"accepted/{slot}.json", json_bytes(row))
 
     def complete_images(self, rows):

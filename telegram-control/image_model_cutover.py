@@ -18,7 +18,7 @@ from src.editorial_zen_cloud import CloudCore, GitHubStore
 from src.editorial_zen_core import CoreBlocked, settings_canonical
 
 ORDER = "6a4e11a6-39c6-40da-a68a-a2c20b36c310"
-REQUEST = f"chat-order/{ORDER}/sunburst-request.json"
+PARALLEL_VALIDATION = "e8f62190-ad7e-41d9-8949-6fc5af7e61a6"
 
 
 def main():
@@ -66,14 +66,18 @@ def main():
         raise CoreBlocked("image_cutover_ack_unverified")
     print(f"SUNBURST_ACTIVE_REVISION={revision}", flush=True)
 
-    raw, _ = store.read(REQUEST)
+    parallel = os.environ.get("ZEN_PARALLEL_IMAGE_VALIDATION") == "true"
+    order = PARALLEL_VALIDATION if parallel else ORDER
+    request_path = f"chat-order/{order}/sunburst-request.json"
+    raw, _ = store.read(request_path)
     if raw is None:
         now = int(time() * 1000)
-        row = {"schema": "zen-core/chat-order-v1", "id": ORDER, "confirm": True,
+        row = {"schema": "zen-core/chat-order-v1", "id": order, "confirm": True,
                "issuedAt": now, "expiresAt": now + 3600000, "channel": "legends", "count": 1,
                "modelRevision": revision, "modelHash": model_hash}
-        store.immutable(REQUEST, json_bytes(row))
-    result = process(store, secret, os.environ["ZEN_CHAT_DISPATCH_TOKEN"], api, request_path=REQUEST)
+        store.immutable(request_path, json_bytes(row))
+    result = process(store, secret, os.environ["ZEN_CHAT_DISPATCH_TOKEN"], api, request_path=request_path,
+                     image_workers="3" if parallel else None)
     print(json.dumps({k: result[k] for k in ("status", "jobId", "count", "channel")}), flush=True)
 
 
