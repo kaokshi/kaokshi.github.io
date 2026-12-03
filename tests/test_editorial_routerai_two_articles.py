@@ -292,7 +292,7 @@ class TwoArticleTest(unittest.TestCase):
         scenes = [{"kind": "photo", "subject": "Synthetic mineral column"}]
         source = [{"url": two.CAVE_SOURCE, "status": "accessible"}]
         raw = b"synthetic photo"
-        assets = {"column": ("fixture.jpg", "Synthetic NPS credit", two.digest(raw))}
+        assets = {("column",): ("https://www.nps.gov/fixture.jpg", "Synthetic NPS credit", two.digest(raw))}
         with patch.object(two, "NPS_ARCHIVED_PHOTOS", assets), patch.object(two, "request") as fetch:
             self.assertEqual(two.archived_nps_photos(checkpoint, scenes, [0], [], []), ({}, {}))
             fetch.assert_not_called()
@@ -303,6 +303,21 @@ class TwoArticleTest(unittest.TestCase):
             self.assertEqual(repairs, {0: scenes[0]})
             self.assertEqual(images[0][0], raw)
             self.assertEqual(images[0][1]["rights_status"], "license_metadata_verified")
+
+    def test_archived_nps_detail_requires_the_approved_macro_subject(self):
+        checkpoint = Mock()
+        checkpoint.read.return_value = None
+        source = [{"url": two.CAVE_SOURCE, "status": "accessible"}]
+        raw = b"synthetic photo"
+        terms = ("macro", "calcite", "stalactite")
+        assets = {terms: ("https://npgallery.nps.gov/fixture.jpg", "Synthetic NPS credit", two.digest(raw))}
+        scenes = [{"kind": "photo", "subject": "Synthetic cave column with stalactite"},
+                  {"kind": "photo", "subject": "Synthetic macro of a calcite stalactite"}]
+        with patch.object(two, "NPS_DETAIL_PHOTOS", assets), patch.object(two, "request", return_value=raw):
+            repairs, images = two.archived_nps_photos(checkpoint, scenes, [0, 1], source, [], detailed=True)
+        self.assertEqual(repairs, {1: scenes[1]})
+        self.assertEqual(images[1][1]["source_page"], two.NPS_DETAIL_PAGE)
+
 
     def test_failed_diagram_plan_can_use_the_existing_source_backed_brief(self):
         stored = {"inputs/archived-photo-repair.json": two.json_bytes([{"slot": 0}])}
