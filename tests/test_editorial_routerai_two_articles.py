@@ -286,6 +286,20 @@ class TwoArticleTest(unittest.TestCase):
             ("image-01-attempt-1-retry-check-length-retry", 712, {"enabled": False}, Decimal(712)),
         ])
 
+    def test_failed_diagram_plan_can_use_the_existing_source_backed_brief(self):
+        stored = {"inputs/archived-photo-repair.json": two.json_bytes([{"slot": 0}])}
+        checkpoint = Mock()
+        checkpoint.read.side_effect = stored.get
+        checkpoint.save.side_effect = stored.__setitem__
+        old = {"kind": "diagram", "template": "cave-formations", "subject": "Synthetic morphology",
+               "brief": "Synthetic classification chart"}
+        records = [{"url": two.CAVE_SOURCE, "status": "accessible", "text": "stalactites stalagmites columns"}]
+        self.assertEqual(two.recover_archived_diagram_briefs(checkpoint, [old], []), {})
+        result = two.recover_archived_diagram_briefs(checkpoint, [old], records)
+        self.assertEqual(result[0]["template"], "cave-speleothem-types")
+        self.assertEqual(old["template"], "cave-formations")
+        self.assertEqual(two.recover_archived_diagram_briefs(checkpoint, [old], records), result)
+
     def test_archived_diagram_repair_accepts_unique_titles_and_keeps_literal_case(self):
         article = {"intro": ["Synthetic anchor for the cover."], "sections": []}
         scenes = [{"kind": "photo"}]
