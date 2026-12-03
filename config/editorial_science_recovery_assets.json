@@ -51,6 +51,10 @@
     "creator": "Dexter Perkins",
     "license": "CC0 1.0",
     "license_url": "https://creativecommons.org/publicdomain/zero/1.0/",
+    "review_evidence": {
+      "url": "https://geodil.dperkins.org/h/541.html",
+      "text": "This photo shows many varieties of stalactites (hanging down from the ceiling), stalagmites (pointing up from the floor), columns (connecting floor to ceiling)"
+    },
     "sha256": "54e19dd76bfca503c97bb8c1d70a1e24e60b32fc18fe38ac6d520a53023df329"
   },
   {
@@ -104,6 +108,10 @@
     "creator": "T.C. Winter, J.W. Harvey, O.L. Franke, and W.M. Alley / USGS",
     "license": "Public domain (USGS)",
     "license_url": "https://www.usgs.gov/information-policies-and-instructions/copyrights-and-credits",
+    "review_evidence": {
+      "url": "https://pubs.usgs.gov/circ/circ1139/htdocs/natural_processes_of_ground.htm",
+      "text": "Ground-water flow paths vary greatly in length, depth, and traveltime from points of recharge to points of discharge in the ground-water system."
+    },
     "sha256": "10d457697cf4f47b2715849095a865c13eb4d96bb1bb698f53ae43656a510494"
   },
   {
@@ -149,6 +157,10 @@
     "creator": "NASA/APL/UMD",
     "license": "Public domain (NASA)",
     "license_url": "https://commons.wikimedia.org/wiki/File:This_animation_showing_a_highly_magnified_view_of_how_Dimorphos%E2%80%99_orbit_around_Didymos_is_seen_from_Earth.gif#Licensing",
+    "review_evidence": {
+      "url": "https://www.nasa.gov/solar-system/nasa-dart-imagery-shows-changed-orbit-of-target-asteroid/",
+      "text": "The graph shows how the total brightness dips slightly when either body is shadowed by the other."
+    },
     "sha256": "9252ceef058972ff069ab752df2a0777e00b308ff99e142e9b6cb7f0d96a2d24"
   }
 ]
