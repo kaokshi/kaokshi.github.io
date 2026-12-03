@@ -357,6 +357,30 @@ class TwoArticleTest(unittest.TestCase):
             two.assign_saved_seedream(spend, checkpoint, {}, "Synthetic title",
                                       [{"kind": "illustration"}], {0: {}}, [], 0)
 
+    def test_seedream_assignment_skips_low_contrast_before_freezing_the_gallery(self):
+        low_contrast, distinct = b"synthetic low contrast image", b"synthetic distinct image"
+        stored = {}
+        checkpoint, spend = Mock(), Mock()
+        checkpoint.read.side_effect = stored.get
+        checkpoint.save.side_effect = stored.__setitem__
+        bad = "legends/attempts/image-00-seedream-recovery-attempt-1"
+        good = "legends/attempts/image-01-seedream-recovery-attempt-1"
+        metadata = {"kind": "illustration", "model": two.MODELS["image"], "ai_generated": True}
+        artifacts = {bad + ".jpeg": (low_contrast, metadata), good + ".jpeg": (distinct, metadata)}
+        checkpoint.read_attempt_asset.side_effect = lambda name, _: artifacts.get(name)
+        article = {"intro": ["Synthetic cover anchor."], "sections": []}
+        reply = {"images": [{"slot": 0, "candidate": 0, "subject": "Synthetic scene",
+                             "brief": "Synthetic scene description", "anchor": "Synthetic cover anchor"}]}
+        spend.chat.return_value = two.json_bytes(reply).decode()
+        with (patch.object(two, "decode_candidate", side_effect=[ValueError("image_low_contrast"), (distinct, 25)]),
+              patch.object(two, "thumbnail", return_value="synthetic thumbnail"),
+              patch.object(two, "contact_sheet", return_value="synthetic contact sheet")):
+            _, assets = two.assign_saved_seedream(spend, checkpoint, article, "Synthetic title",
+                                                 [{"kind": "illustration"}] * 2, {0: {}}, [], 0)
+        gallery = two.json.loads(stored["inputs/legends-seedream-assignment.json"])
+        self.assertEqual(gallery["candidates"], [{"sha": two.digest(distinct), "path": good, "slots": [1]}])
+        self.assertEqual(assets, {0: (distinct, metadata)})
+
     def test_archived_diagram_repair_requires_a_verified_source_and_exact_slot_anchor(self):
         article = {"intro": ["Synthetic anchor for the cover."], "sections": []}
         scenes = [{"kind": "photo"}]
