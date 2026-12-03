@@ -9,6 +9,44 @@ from src.editorial_length import length_policy
 
 
 class TwoArticleTest(unittest.TestCase):
+    def test_working_heading_labels_are_not_reader_facing_content(self):
+        for label in ("Финал-крючок", "ФИНАЛ — КРЮЧОК", "CTA", "Блок 2: проверка",
+                      "Призыв к подписке", "Финал-крючок: продолжение"):
+            with self.subTest(label=label):
+                raw = f"Синтетическое вступление.\n\n**{label}**\n\nСинтетический абзац."
+                for channel in ("science", "legends", "cinema"):
+                    _, checks = two.check_text(raw, channel, [], reader_headings=True)
+                    self.assertIn("working_heading: " + label, checks["issues"])
+                _, legacy = two.check_text(raw, "legends", [])
+                self.assertNotIn("working_heading: " + label, legacy["issues"])
+        for label in ("Финал", "Крючок", "Крючок в образце", "Финал фильма", "Разделение"):
+            article = {"sections": [{"heading": label, "paragraphs": ["Финал-крючок в цитате."]}]}
+            self.assertEqual(two.editorial_review.working_heading_issues(article), [])
+
+    def test_reader_heading_contract_preserves_historical_paid_inputs(self):
+        saved = {}
+        checkpoint = Mock()
+        checkpoint.read.side_effect = saved.get
+        checkpoint.save.side_effect = saved.__setitem__
+        for version in ("v1", "v2"):
+            with length_policy(version):
+                self.assertFalse(two.pinned_reader_heading_contract(checkpoint))
+        with length_policy("v3"):
+            for name in ("requests/plan.json", "requests/draft.generation.json",
+                         "requests/edit.claudy-before.json", "requests/editorial_and_image_plan.json"):
+                saved.clear()
+                saved[name] = b"synthetic historical evidence"
+                self.assertFalse(two.pinned_reader_heading_contract(checkpoint))
+            checkpoint.save.assert_not_called()
+            saved.clear()
+            self.assertTrue(two.pinned_reader_heading_contract(checkpoint))
+            saved["requests/plan.json"] = b"synthetic paid plan"
+            self.assertTrue(two.pinned_reader_heading_contract(checkpoint))
+            checkpoint.save.assert_called_once()
+            saved["inputs/reader-heading-contract.json"] = b"invalid"
+            with self.assertRaisesRegex(two.UnsafeToTest, "reader_heading_contract_invalid"):
+                two.pinned_reader_heading_contract(checkpoint)
+
     def test_science_ordered_review_requires_a_positive_observation_for_every_exact_slot(self):
         from src.editorial_zen_executor import classify
 
