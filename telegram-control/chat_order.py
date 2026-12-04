@@ -153,11 +153,13 @@ def propose(call, row):
     return job_id, message.get("cost")
 
 
-def process(store, secret, token, call, *, clock=lambda: int(time()*1000), submit=dispatch, request_path=REQUEST, image_workers=None):
+def process(store, secret, token, call, *, clock=lambda: int(time()*1000), submit=dispatch, request_path=REQUEST, image_workers=None, profile_performance=False):
     raw, _ = store.read(request_path)
     if raw is None:
         return {"status": "idle"}
     row = validate(raw, clock())
+    if profile_performance and (row["channel"] != "legends" or row["count"] != 1 or image_workers != "3"):
+        raise CoreBlocked("profile_order_scope_invalid")
     prefix = "chat-order/" + row["id"] + "/"
     saved, _ = store.read(prefix + "receipt.json")
     if saved is not None:
@@ -214,6 +216,8 @@ def process(store, secret, token, call, *, clock=lambda: int(time()*1000), submi
     inputs = {"pilot_job": job_id, "pilot_articles": scope, "pilot_channel": channel, "pilot_passes": "auto"}
     if image_workers in ("2", "3"):
         inputs["image_workers"] = image_workers
+    if profile_performance:
+        inputs["profile_performance"] = "true"
     submit({"ref": "main", "inputs": inputs}, token)
     result = {"status": "dispatch_accepted", "jobId": job_id, "requestSha256": digest(raw),
               "channel": channel, "count": row["count"], "modelRevision": row["modelRevision"],
