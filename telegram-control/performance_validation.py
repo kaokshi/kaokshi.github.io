@@ -12,7 +12,8 @@ from src.editorial_zen_cloud import GitHubStore
 from src.editorial_zen_core import CoreBlocked
 
 # Separate from both the four-article autonomous test and prior image pilots.
-ORDER = "a39b51af-6aa7-4e84-9d21-839db488d88c"
+# Owner confirmed one new comparison after #263 and #264; never reuse the previous order.
+ORDER = "b74de379-5366-4cee-bec4-e1de0edaf291"
 PREFIX = "chat-order/" + ORDER + "/"
 PROFILE_REQUEST = PREFIX + "performance-request.json"
 APPROVAL = PREFIX + "performance-approval.json"
