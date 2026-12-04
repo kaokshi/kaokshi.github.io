@@ -90,6 +90,23 @@ class RssBodyTest(unittest.TestCase):
         science = rss_article(fixture(), 7, "science", rows)
         self.assertIn("Synthetic paragraph 1", science["body_html"])
 
+    def test_two_articles_of_one_channel_publish_to_different_asset_paths(self):
+        # Every article names its images image-00.jpg..image-06.jpg, so the
+        # published path must carry the article's own namespace.
+        from src.editorial_memory import digest
+        word = fixture()
+        rows = [{"file": "image-%02d.jpg" % n, "sha256": sha}
+                for n, sha in enumerate(image_shas(word))]
+        first = "agent:00000000-0000-4000-8000-000000000001/legends/1"
+        second = "agent:00000000-0000-4000-8000-000000000002/legends/1"
+        one = rss_article(word, 7, "legends", rows, namespace=digest(first))
+        two = rss_article(word, 7, "legends", rows, namespace=digest(second))
+        self.assertNotEqual(one["image_paths"], two["image_paths"])
+        self.assertNotEqual(one["image_files"], two["image_files"])
+        self.assertTrue(one["image_paths"][0].startswith("/assets/legends/" + digest(first) + "/"))
+        self.assertTrue(two["image_files"][0].startswith(
+            "content/assets/legends/" + digest(second) + "/"))
+
 
 if __name__ == "__main__":
     unittest.main()
