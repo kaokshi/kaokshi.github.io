@@ -23,7 +23,11 @@ class OrderTests(unittest.TestCase):
         self.assertEqual(validate(json.dumps(cinema_single).encode(), NOW), cinema_single)
         legends_single = {**ROW, "count": 1}
         self.assertEqual(validate(json.dumps(legends_single).encode(), NOW), legends_single)
-        for override in ({"count": 3}, {"channel": "science"}, {"confirm": False}, {"expiresAt": NOW-1}):
+        science_single = {**ROW, "channel": "science", "count": 1}
+        self.assertEqual(validate(json.dumps(science_single).encode(), NOW), science_single)
+        science_pair = {**ROW, "channel": "science", "count": 2}
+        self.assertEqual(validate(json.dumps(science_pair).encode(), NOW), science_pair)
+        for override in ({"count": 3}, {"channel": "unknown"}, {"confirm": False}, {"expiresAt": NOW-1}):
             with self.assertRaises(CoreBlocked):
                 validate(json.dumps({**ROW, **override}).encode(), NOW)
 

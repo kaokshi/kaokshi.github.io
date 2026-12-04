@@ -1,0 +1,37 @@
+name: ZEN CORE private RSS preflight
+on:
+  workflow_dispatch:
+    inputs:
+      article:
+        description: 'Article identifier, e.g. agent:<uuid>/science/1'
+        type: string
+        required: true
+      quality:
+        description: SHA-256 of the exact private QA report file to check
+        type: string
+        required: true
+permissions:
+  contents: read
+concurrency:
+  group: zen-core-private-rss-preflight
+  cancel-in-progress: false
+jobs:
+  preflight:
+    if: github.repository == 'kaokshi/kaokshi.github.io' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install only document dependencies
+        run: python -m pip install python-docx==1.2.0 Pillow
+      - name: Verify the private preflight contract
+        run: python -m unittest tests.test_editorial_rss_preflight tests.test_editorial_rss_body -q
+      - name: Check one private article without publishing it
+        env:
+          EDITORIAL_PRIVATE_TOKEN: ${{ secrets.EDITORIAL_PRIVATE_TOKEN }}
+        run: python -u telegram-control/rss_preflight.py --article "${{ inputs.article }}" --quality "${{ inputs.quality }}"

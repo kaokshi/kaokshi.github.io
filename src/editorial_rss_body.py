@@ -20,16 +20,19 @@ from zipfile import ZipFile
 from .editorial_dzen_transfer import transfer_zip
 
 
-def rss_body_html(word, image_count, assets):
+def rss_body_html(word, image_count, assets, channel=None):
     """Full article HTML with the images inline at their exact positions.
 
     `assets` maps the SHA-256 of every image to its published path, for
     example ``"/assets/science/image-00.jpg"``. A missing or unknown image
     is an error: a feed item must never show a broken or missing picture.
+
+    `channel` selects the same legacy caption filtering that the Dzen
+    transfer applies, so a feed body never exposes an internal marking.
     """
     if not isinstance(assets, dict):
         raise ValueError("rss_body_assets_invalid")
-    with ZipFile(io.BytesIO(transfer_zip(word, image_count))) as archive:
+    with ZipFile(io.BytesIO(transfer_zip(word, image_count, channel=channel))) as archive:
         manifest = json.loads(archive.read("manifest.json"))
         blocks = manifest["blocks"]
         parts, titles, seen = [], [], set()
@@ -64,16 +67,19 @@ def image_paths(body_html):
     return re.findall(r'<img\s+src="([^"]+)"', body_html or "")
 
 
-def asset_path(channel, name):
+def asset_path(channel, name, namespace=None):
     """Published path of one accepted image of a channel."""
     if (not isinstance(channel, str) or not re.fullmatch(r"[a-z]{4,20}", channel)
             or not isinstance(name, str) or not re.fullmatch(r"[A-Za-z0-9._-]+\.jpg", name)
             or ".." in name):
         raise ValueError("rss_body_asset_name_invalid")
-    return "/assets/" + channel + "/" + name
+    if namespace is not None and (not isinstance(namespace, str)
+                                  or not re.fullmatch(r"[0-9a-f]{64}", namespace)):
+        raise ValueError("rss_body_asset_namespace_invalid")
+    return "/assets/" + channel + "/" + (namespace + "/" if namespace else "") + name
 
 
-def rss_article(word, image_count, channel, rows):
+def rss_article(word, image_count, channel, rows, *, namespace=None):
     """RSS-ready body plus the asset list it references.
 
     `rows` are the accepted image records of the article; each one must
@@ -87,7 +93,7 @@ def rss_article(word, image_count, channel, rows):
     for row in rows:
         if not isinstance(row, dict) or not isinstance(row.get("sha256"), str):
             raise ValueError("rss_body_rows_invalid")
-        assets[row["sha256"]] = asset_path(channel, row["file"])
-    body = rss_body_html(word, image_count, assets)
+        assets[row["sha256"]] = asset_path(channel, row["file"], namespace)
+    body = rss_body_html(word, image_count, assets, channel=channel)
     return {"body_html": body, "image_paths": image_paths(body),
-            "image_files": [f"content/assets/{channel}/{row['file']}" for row in rows]}
+            "image_files": ["content" + assets[row["sha256"]] for row in rows]}

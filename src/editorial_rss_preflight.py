@@ -1,0 +1,142 @@
+"""Private RSS preflight. This module neither publishes nor authorizes release."""
+import io
+import json
+import re
+from zipfile import ZipFile
+
+from .editorial_ai_check import threshold_review
+from .editorial_dzen_transfer import transfer_zip
+from .editorial_memory import digest
+from .editorial_review import canonical
+from .editorial_rss_body import rss_article
+
+
+class PreflightBlocked(ValueError):
+    pass
+
+
+def preflight(article_id, word, report_bytes, rows, image_bytes):
+    """Validate a single fresh package; callers must obtain all bytes privately.
+
+    The result is a non-authorizing preview and an integrity record, not proof
+    of the truth of QA findings or permission to reuse any image.
+    """
+    if not isinstance(article_id, str) or not re.fullmatch(
+            r"agent:[a-f0-9-]{36}/(?:science|legends|cinema)/[1-9]", article_id):
+        raise PreflightBlocked("article_id_invalid")
+    channel = article_id.split("/")[1]
+    if not isinstance(word, bytes) or not isinstance(report_bytes, bytes):
+        raise PreflightBlocked("artifact_invalid")
+    try:
+        report = json.loads(report_bytes)
+        article = report["article"]
+        text_hash = digest(canonical(article))
+        sections = article["sections"]
+        intro = article["intro"]
+        if (report["text_sha256"] != text_hash or not 6 <= len(sections) <= 7
+                or not intro or len(rows) != len(sections) + 1
+                or len(image_bytes) != len(rows)):
+            raise PreflightBlocked("article_or_images_invalid")
+        if (report.get("issues") or threshold_review(report.get("detectors", {}))["status"] != "completed"
+                or any(report.get(k, {}).get("status") != "completed"
+                for k in ("grammar", "editorial", "model_a"))
+                or report.get("editorial", {}).get("issues")
+                or report.get("facts", {}).get("issues")
+                or report.get("facts", {}).get("status") not in
+                ({"not_applicable"} if channel == "legends" else {"completed"})):
+            raise PreflightBlocked("quality_incomplete")
+        for row, raw in zip(rows, image_bytes):
+            if not isinstance(raw, bytes) or digest(raw) != row["sha256"]:
+                raise PreflightBlocked("image_digest_mismatch")
+        with ZipFile(io.BytesIO(transfer_zip(word, len(rows), channel=channel))) as archive:
+            blocks = json.loads(archive.read("manifest.json"))["blocks"]
+            kinds = [block["kind"] for block in blocks]
+            first_image = kinds.index("image")
+            if (first_image < 2 or kinds[0] != "title" or
+                    blocks[1].get("text") != "Оглавление"):
+                raise PreflightBlocked("layout_contents_invalid")
+            headings = [section["heading"] for section in sections]
+            if [b.get("text") for b in blocks[2:first_image]] != headings:
+                raise PreflightBlocked("layout_contents_invalid")
+            position = first_image + 1
+            for paragraph in intro:
+                if position >= len(blocks) or blocks[position].get("text") != paragraph:
+                    raise PreflightBlocked("layout_intro_invalid")
+                position += 1
+            for section in sections:
+                if (position + 1 >= len(blocks) or blocks[position].get("kind") != "heading"
+                        or blocks[position].get("text") != section["heading"]
+                        or blocks[position + 1].get("kind") != "image"):
+                    raise PreflightBlocked("layout_section_invalid")
+                position += 2
+                for paragraph in section["paragraphs"]:
+                    if position >= len(blocks) or blocks[position].get("text") != paragraph:
+                        raise PreflightBlocked("layout_prose_invalid")
+                    position += 1
+            image_blocks = [block for block in blocks if block["kind"] == "image"]
+            if [b["sha256"] for b in image_blocks] != [r["sha256"] for r in rows]:
+                raise PreflightBlocked("image_order_mismatch")
+            if any(digest(archive.read(b["file"])) != b["sha256"] for b in image_blocks):
+                raise PreflightBlocked("embedded_image_mismatch")
+        feed = rss_article(word, len(rows), channel, rows, namespace=digest(article_id))
+    except PreflightBlocked:
+        raise
+    except (ValueError, TypeError, KeyError, IndexError, AttributeError) as exc:
+        raise PreflightBlocked("package_invalid") from exc
+    return {"schema": "zen-rss-private-preflight-v1", "article": article_id,
+            "text_sha256": text_hash, "docx_sha256": digest(word),
+            "quality_sha256": digest(report_bytes),
+            "image_sha256": [r["sha256"] for r in rows],
+            "rights_status": [r.get("rights_status", "unknown") for r in rows],
+            "preview_ready": True, "publication_authorized": False,
+            "public_release_status": "blocked_missing_independent_release_evidence",
+            "rss": feed}
+
+
+def inspect_private(store, article_id, quality_sha256):
+    """Read one private package by explicit IDs; never write or change its status."""
+    if not isinstance(article_id, str) or not re.fullmatch(
+            r"agent:[a-f0-9-]{36}/(?:science|legends|cinema)/[1-9]", article_id):
+        raise PreflightBlocked("article_id_invalid")
+    if not isinstance(quality_sha256, str) or not re.fullmatch(r"[0-9a-f]{64}", quality_sha256):
+        raise PreflightBlocked("quality_id_invalid")
+    prefix = "articles/" + digest(article_id) + "/"
+    channel = article_id.split("/")[1]
+
+    def read(name):
+        raw, _ = store.read(prefix + name)
+        if not isinstance(raw, bytes):
+            raise PreflightBlocked("private_artifact_missing")
+        return raw
+
+    try:
+        manifest = json.loads(read("delivery/manifest.json"))
+        word = read("delivery/article.docx")
+        report = read("quality/" + quality_sha256 + ".json")
+        if (manifest.get("article") != article_id or manifest.get("sha256") != digest(word)
+                or manifest.get("publication_authorized") is not False
+                or digest(report) != quality_sha256):
+            raise PreflightBlocked("private_manifest_mismatch")
+        count = manifest.get("images")
+        if type(count) is not int or count not in (7, 8):
+            raise PreflightBlocked("private_manifest_mismatch")
+        rows = [json.loads(read(f"accepted/{i}.json")) for i in range(count)]
+        names = [row["file"] for row in rows]
+        if any(not isinstance(name, str) or not re.fullmatch(r"[A-Za-z0-9_-]+\.jpg", name)
+               for name in names) or len(set(names)) != count:
+            raise PreflightBlocked("image_filename_invalid")
+        images = [read(f"{channel}/images/{name}") for name in names]
+        result = preflight(article_id, word, report, rows, images)
+        # The legacy manifest hashes raw source markdown, whereas the QA report
+        # hashes canonical visible prose. These are different representations.
+        # Never claim they match or use the manifest as a QA authorization.
+        source_hash = manifest.get("text_sha256")
+        if not isinstance(source_hash, str) or not re.fullmatch(r"[0-9a-f]{64}", source_hash):
+            raise PreflightBlocked("private_manifest_mismatch")
+        result["source_markdown_sha256"] = source_hash
+        result["qa_link_status"] = "caller_selected_not_pinned_by_delivery_manifest"
+        return result
+    except PreflightBlocked:
+        raise
+    except (ValueError, TypeError, KeyError, AttributeError) as exc:
+        raise PreflightBlocked("private_artifact_invalid") from exc

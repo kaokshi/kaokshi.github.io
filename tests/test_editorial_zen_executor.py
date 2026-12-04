@@ -891,6 +891,56 @@ class ExecutorTest(unittest.TestCase):
         self.assertEqual(generation(), [raw])
         self.assertEqual([body["model"] for _, body in self.calls], list(MODELS.values()))
 
+    def test_rss_assets_of_two_articles_of_one_channel_do_not_collide(self):
+        # Every article names its images image-00.jpg..image-06.jpg. The feed
+        # body of one article must never point at another article's images.
+        from src.editorial_memory import digest
+        from src.editorial_review import canonical
+        from PIL import Image
+
+        def build(job_id, ordinal):
+            article = f"{job_id}/legends/{ordinal}"
+            self.cloud.access(lambda c: c.submit({**self.intent, "id": job_id}), change=True)
+            session = Session(self.cloud, article)
+            for stage in ("plan", "draft", "edit", "visual_plan"):
+                session.pass_stage(stage)
+            folder = Path(tempfile.mkdtemp())
+            rows = []
+            for slot in range(7):
+                name = f"image-{slot:02d}.jpg"
+                buffer = BytesIO()
+                Image.new("RGB", (40, 30), (slot * 20, 40, 90)).save(buffer, "JPEG")
+                raw = buffer.getvalue()
+                (folder / name).write_bytes(raw)
+                rows.append({"file": name, "sha256": digest(raw), "section": max(1, slot),
+                             "cover_score": 1 if slot == 0 else 0, "kind": "illustration",
+                             "rights_status": "rights_review_pending"})
+            sections = [{"heading": f"Section {n}", "paragraphs": [f"Body {n}", "Подписывайтесь на Легенды тёмных улиц"]}
+                        for n in range(1, 7)]
+            body = {"intro": ["Intro"], "sections": sections}
+            report = {"article": body, "text_sha256": digest(canonical(body)), "issues": [],
+                      "grammar": {"status": "completed", "issues": []},
+                      "editorial": {"status": "completed", "issues": []},
+                      "model_a": {"status": "completed"},
+                      "facts": {"status": "not_applicable", "issues": [], "evidence": []},
+                      "detectors": {name: {"status": "completed", "data": {"score_percent": 10}}
+                                    for name in ("modernbert", "lightgbm", "transformer")}}
+            session.quality_report = report
+            checks = {"text_sha256": digest(canonical(body)), "chars_without_spaces": 3000,
+                      "editorial_attempts": 1}
+            session.document("Fixture title", body, checks, rows, folder)
+            saved = json.loads(session.read("delivery/rss-article.json"))
+            return article, saved
+
+        first, first_feed = build("namespace-first", 1)
+        second, second_feed = build("namespace-second", 1)
+        self.assertNotEqual(first_feed["image_paths"], second_feed["image_paths"])
+        self.assertTrue(first_feed["image_paths"][0].startswith(
+            "/assets/legends/" + digest(first) + "/"))
+        self.assertTrue(second_feed["image_paths"][0].startswith(
+            "/assets/legends/" + digest(second) + "/"))
+        self.assertEqual(first_feed["asset_namespace"], digest(first))
+
     def test_semi_autonomous_approval_is_persistent(self):
         self.intent.update(id="semi", mode="semi_autonomous")
         self.cloud.access(lambda c: c.submit(self.intent), change=True)

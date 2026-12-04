@@ -1,4 +1,5 @@
 site/
+verification-site/
 .tmp-*.py
 *.tmp.py
 __pycache__/

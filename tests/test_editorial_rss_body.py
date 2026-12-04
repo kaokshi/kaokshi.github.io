@@ -61,6 +61,35 @@ class RssBodyTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             asset_path("../x", "image-00.jpg")
 
+    def test_namespace_keeps_two_articles_of_one_channel_apart(self):
+        # Every article names its images image-00.jpg..image-06.jpg. Without an
+        # article-specific namespace two articles would publish to one path.
+        first = asset_path("legends", "image-00.jpg", "a" * 64)
+        second = asset_path("legends", "image-00.jpg", "b" * 64)
+        self.assertNotEqual(first, second)
+        self.assertEqual(first, "/assets/legends/" + "a" * 64 + "/image-00.jpg")
+        with self.assertRaises(ValueError):
+            asset_path("legends", "image-00.jpg", "not-a-sha")
+        with self.assertRaises(ValueError):
+            asset_path("legends", "image-00.jpg", "A" * 64)
+
+    def test_legends_feed_body_never_exposes_the_internal_image_label(self):
+        # The legacy Word caption is a working marking, not reader content.
+        from docx import Document
+        doc = Document(io.BytesIO(fixture()))
+        image = next(p for p in doc.paragraphs if p._p.xpath(".//a:blip"))
+        image._p.addnext(doc.add_paragraph("ИИ-иллюстрация", "Caption")._p)
+        buffer = io.BytesIO()
+        doc.save(buffer)
+        word = buffer.getvalue()
+        rows = [{"file": "image-%02d.jpg" % n, "sha256": sha}
+                for n, sha in enumerate(image_shas(word))]
+        result = rss_article(word, 7, "legends", rows)
+        self.assertNotIn("ИИ-иллюстрация", result["body_html"])
+        # A channel without that legacy caption keeps every paragraph.
+        science = rss_article(fixture(), 7, "science", rows)
+        self.assertIn("Synthetic paragraph 1", science["body_html"])
+
 
 if __name__ == "__main__":
     unittest.main()
