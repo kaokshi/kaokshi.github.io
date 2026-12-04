@@ -2480,6 +2480,7 @@ def cinema_evidence_with_replacement(spend, checkpoints, plan, options, registry
 
 def evaluate_channel(channel, spend, save, report, index, path, catalogue, prior, resume, *, checkpoints=None):
     from .editorial_marker_cleanup import (RECOVERY_ARTICLE, clean_markers, pin_contract, recovery_text)
+    from .editorial_semantic_handoff import PATCH, RECHECK, handoff, patched_text
 
     scoped_marker_recovery = getattr(checkpoints, "article", None) == RECOVERY_ARTICLE
     marker_cleanup = bool(not resume and pin_contract(checkpoints, active_policy()))
@@ -2896,7 +2897,8 @@ def evaluate_channel(channel, spend, save, report, index, path, catalogue, prior
                 checks["grammar"] = grammar(canonical(article))
                 checks["edited_from_sha256"] = digest(draft)
                 checks["text_changed"] = digest(draft) != digest(revised)
-        if selection and pinned_replay is None:
+        assistant_selection = bool(scoped_marker_recovery and selection and selection["attempt"] == 6)
+        if selection and pinned_replay is None and not assistant_selection:
             raise UnsafeToTest("editorial_selection_checkpoint_invalid")
         if pinned_replay is None and passing_replay is not None and (issues or (records and fact_evidence(
                 canonical(article), audit, records)[1])):
@@ -2907,6 +2909,28 @@ def evaluate_channel(channel, spend, save, report, index, path, catalogue, prior
             checks["grammar"] = grammar(canonical(article))
             checks["edited_from_sha256"] = digest(draft)
             checks["text_changed"] = digest(draft) != digest(revised)
+    if scoped_marker_recovery and checkpoints:
+        patch = checkpoints.read(PATCH)
+        if patch is not None:
+            if edit_attempts != 5 or selected_attempt != 0:
+                raise UnsafeToTest("assistant_semantic_scope_invalid")
+            corrected = patched_text(checkpoints.article, revised, audit, patch)
+            save(f"{channel}/assistant-semantic-revision-1.md", corrected.encode())
+            candidate, candidate_checks = check_text(corrected, channel, history_text, final=True,
+                                                       strict=True, reader_headings=reader_headings)
+            if candidate_checks["issues"] or len(candidate["sections"]) != 6:
+                raise UnsafeToTest("assistant_semantic_structure_failed")
+            fresh = audit_text(candidate, RECHECK)
+            fresh_issues = fresh.get("issues")
+            if not isinstance(fresh_issues, list) or any(not isinstance(x, str) for x in fresh_issues):
+                raise UnsafeToTest("text_audit_invalid")
+            revised, article, checks, audit, issues = corrected, candidate, candidate_checks, fresh, fresh_issues
+            checks["grammar"] = grammar(canonical(article))
+            checks["edited_from_sha256"] = digest(draft)
+            checks["text_changed"] = digest(draft) != digest(revised)
+            selected_attempt = edit_attempts = 6
+        elif assistant_selection:
+            raise UnsafeToTest("editorial_selection_checkpoint_invalid")
     claims, fact_issues = fact_evidence(canonical(article), audit, records) if records else ([], [])
     acceptance = (channel == "legends" and issues == [
         "Отсутствуют существенные проблемы, мешающие публикации в жанре художественной городской мистики."
@@ -2938,6 +2962,10 @@ def evaluate_channel(channel, spend, save, report, index, path, catalogue, prior
         audit_name = f"{channel}/qwen-visual-plan-{digest(audit_bytes)}.json"
     save(audit_name, audit_bytes)
     if status["text_qa"] != "passed":
+        # Preserve evidence at the five-agent-attempt boundary for the existing
+        # two-assistant-revision policy. Never authorize publication or add agent calls.
+        if checkpoints and (marker_cleanup or scoped_marker_recovery):
+            handoff(checkpoints, revised, audit, issues, fact_issues, edit_attempts)
         raise UnsafeToTest("qwen_text_or_source_qa_failed")
     saved_scenes = audit.get("images")
     legacy_visual = (not licensed_photos and bool(resume and "audit" in resume)

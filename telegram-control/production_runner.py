@@ -213,10 +213,15 @@ def chat_cinema_releases(core, raw, revision, job_scope, channel, article_scope,
     if channel == "legends" and raw == "seedream:reconcile_saved_image":
         return chat_seedream_recovery(core, revision, job_scope, article_scope, guard=guard, account=account)
     from src.editorial_marker_cleanup import RECOVERY_ARTICLE, RECOVERY_REASON, release_recovery
+    from src.editorial_semantic_handoff import REASON as SEMANTIC_REASON, release_semantic
+    semantic_replay = (channel == "legends" and article_scope == {RECOVERY_ARTICLE}
+                       and raw == "legends/1:visual_plan:" + SEMANTIC_REASON)
     marker_replay = (channel == "legends" and article_scope == {RECOVERY_ARTICLE}
                      and raw == "legends/1:edit:" + RECOVERY_REASON)
     visual_replay = False
-    if marker_replay:
+    if semantic_replay:
+        expected = {"legends/1:visual_plan:" + SEMANTIC_REASON}
+    elif marker_replay:
         expected = {"legends/1:edit:" + RECOVERY_REASON}
     elif channel == "legends":
         visual_expected = {a.split("/", 1)[1] + ":visual_plan:" + LEGENDS_VISUAL_REASON for a in article_scope}
@@ -262,7 +267,9 @@ def chat_cinema_releases(core, raw, revision, job_scope, channel, article_scope,
         for article in sorted(article_scope):
             if not article.startswith(job_scope + "/" + channel + "/"):
                 raise CoreBlocked("invalid_chat_cinema_release")
-            if marker_replay:
+            if semantic_replay:
+                result = release_semantic(core.store, c, article)
+            elif marker_replay:
                 result = release_recovery(core.store, c, article)
             elif channel == "science":
                 from src.editorial_zen_recovery import release_archived_science_visual

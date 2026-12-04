@@ -73,7 +73,7 @@ def classify(step, role):
         return "edit", "required_correction", None
     if re.fullmatch(r"audit-correction-[2-5]", step) and role == "edit":
         return "visual_plan", "required_correction", None
-    if (step in {"editorial_and_image_plan", "image-plan-correction"} or re.fullmatch(r"audit-correction-[2-5]-qa", step)) and role == "brain":
+    if (step in {"editorial_and_image_plan", "image-plan-correction", "assistant-semantic-recheck-1"} or re.fullmatch(r"audit-correction-[2-5]-qa", step)) and role == "brain":
         return "visual_plan", "required_check", None
     if (step, role) in {("article_visual_review", "brain"), (SCIENCE_ORDERED_VISUAL_REVIEW, "draft")}:
         return "qa", "required_check", None
@@ -648,7 +648,7 @@ class Session:
                 match = re.fullmatch(r"audit-correction-([2-5])(?:-qa)?", step)
                 if match:
                     attempts.add(int(match[1]))
-                elif stage != "visual_plan" or step != "editorial_and_image_plan":
+                elif stage != "visual_plan" or step not in {"editorial_and_image_plan", "assistant-semantic-recheck-1"}:
                     # The accepted prose or a downstream request pins the article
                     # version even if the worker stopped before recording a pass.
                     prose_locked = True
