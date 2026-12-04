@@ -15,6 +15,8 @@ from src.editorial_zen_core import CoreBlocked
 ORDER = "a39b51af-6aa7-4e84-9d21-839db488d88c"
 PREFIX = "chat-order/" + ORDER + "/"
 PROFILE_REQUEST = PREFIX + "performance-request.json"
+APPROVAL = PREFIX + "performance-approval.json"
+ATTEMPT = PREFIX + "performance-attempt.json"
 
 
 def prepare(store, secret, *, clock=lambda: int(time() * 1000), reader=read_data):
@@ -55,9 +57,46 @@ def prepare(store, secret, *, clock=lambda: int(time() * 1000), reader=read_data
     store.write(PROFILE_REQUEST, json_bytes(row), None)
 
 
+def approval_ready(store, *, clock=lambda: int(time() * 1000)):
+    # Only the dedicated private approval can authorize a scheduled run.
+    # A previous attempt (even if it failed before dispatch) is never repeated.
+    for path in (ATTEMPT, PROFILE_REQUEST, PREFIX + "receipt.json", PREFIX + "dispatch-claim.json"):
+        if store.read(path)[0] is not None:
+            return False
+    raw, _ = store.read(APPROVAL)
+    if raw is None:
+        return False
+    try:
+        row = json.loads(raw)
+        now = clock()
+        return (isinstance(row, dict)
+                and set(row) == {"schema", "id", "confirm", "issuedAt", "expiresAt"}
+                and row["schema"] == "zen-core/performance-approval-v1"
+                and row["id"] == ORDER and row["confirm"] is True
+                and type(row["issuedAt"]) is int and type(row["expiresAt"]) is int
+                and 0 < row["expiresAt"] - row["issuedAt"] <= 3600000
+                and row["issuedAt"] - 30000 <= now <= row["expiresAt"])
+    except (ValueError, TypeError, KeyError):
+        return False
+
+
+def claim_attempt(store, *, scheduled, clock=lambda: int(time() * 1000)):
+    if scheduled and not approval_ready(store, clock=clock):
+        return False
+    if any(store.read(path)[0] is not None for path in
+           (ATTEMPT, PROFILE_REQUEST, PREFIX + "receipt.json", PREFIX + "dispatch-claim.json")):
+        return False
+    # CAS creation, before any provider request. No retry on an uncertain write.
+    store.write(ATTEMPT, json_bytes({"id": ORDER, "startedAt": clock()}), None)
+    return True
+
+
 def main():
     store = GitHubStore(os.environ["EDITORIAL_PRIVATE_TOKEN"])
     secret = os.environ["ZEN_CORE_INTAKE_SECRET"]
+    if not claim_attempt(store, scheduled=os.environ.get("ZEN_PROFILE_SCHEDULED") == "true"):
+        print("profile_order_idle_or_already_attempted", flush=True)
+        return
     api = owner_request(os.environ["TELEGRAM_BOT_TOKEN"], os.environ["TELEGRAM_OWNER_ID"])
     prepare(store, secret)
     result = process(store, secret, os.environ["ZEN_CHAT_DISPATCH_TOKEN"], api,
