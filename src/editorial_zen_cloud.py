@@ -35,6 +35,9 @@ def blob_sha(data):
 
 
 class GitHubStore:
+    # Legacy test/adapter instances that omit initialization retain old behavior.
+    _profile_storage = False
+
     def __init__(self, token, branch="main"):
         if not token or not re.fullmatch(r"[a-zA-Z0-9_-]+", branch):
             raise CoreBlocked("invalid_cloud_storage_config")
