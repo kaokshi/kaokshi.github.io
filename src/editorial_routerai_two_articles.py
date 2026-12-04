@@ -2479,6 +2479,10 @@ def cinema_evidence_with_replacement(spend, checkpoints, plan, options, registry
 
 
 def evaluate_channel(channel, spend, save, report, index, path, catalogue, prior, resume, *, checkpoints=None):
+    from .editorial_marker_cleanup import (RECOVERY_ARTICLE, clean_markers, pin_contract, recovery_text)
+
+    scoped_marker_recovery = getattr(checkpoints, "article", None) == RECOVERY_ARTICLE
+    marker_cleanup = bool(not resume and pin_contract(checkpoints, active_policy()))
     name = CHANNELS[channel]
     reader_headings = bool(not resume and pinned_reader_heading_contract(checkpoints))
     strict_title_contract = pinned_title_contract(checkpoints)
@@ -2662,7 +2666,7 @@ def evaluate_channel(channel, spend, save, report, index, path, catalogue, prior
                  "Не вставляй URL и не раскрывай развязку для обзора без спойлеров.\n" + evidence)
     if reader_headings:
         rules += editorial_review.READER_HEADING_RULE
-    if cinema_source_contract >= 2:
+    if cinema_source_contract >= 2 or marker_cleanup:
         rules += " В тексте оставь только заголовки и абзацы. Не вставляй обозначения будущих иллюстраций."
     report["stage"] = channel + "/draft"
     draft = resume["draft"] if resume else spend.chat(channel, "draft", "draft", (
@@ -2683,13 +2687,25 @@ def evaluate_channel(channel, spend, save, report, index, path, catalogue, prior
         + title_requirement
     ), 8000, reserve=reserve)
     save(f"{channel}/deepseek-edited.md", revised.encode())
+    if scoped_marker_recovery:
+        revised = recovery_text(revised)
+        save(f"{channel}/marker-cleanup-recovered.md", revised.encode())
+    elif marker_cleanup:
+        cleaned, removed = clean_markers(revised)
+        if removed:
+            save(f"{channel}/marker-cleanup-edited.md", cleaned.encode())
+        revised = cleaned
     report["stage"] = channel + "/text_qa"
     article, checks = check_text(revised, channel, history_text, final=True, strict=bool(checkpoints),
                                  standard_cinema=cinema_review_contract, reader_headings=reader_headings)
     if len(article["sections"]) != 6:
         checks["issues"].append("requires_exactly_six_sections")
-    edit_attempts = 1
-    if checkpoints:
+    edit_attempts = 5 if scoped_marker_recovery else 1
+    if scoped_marker_recovery and checks["issues"]:
+        # All five original edit attempts were already paid. Never request a
+        # sixth attempt or reconstruct a changed historical correction prompt.
+        raise UnsafeToTest("marker_cleanup_structural_check_failed")
+    if checkpoints and not scoped_marker_recovery:
         for attempt in range(2, 6):
             if not checks["issues"]:
                 break
@@ -2709,6 +2725,11 @@ def evaluate_channel(channel, spend, save, report, index, path, catalogue, prior
                          json_bytes({"issues": ["editorial_patch_invalid"]}))
                     continue
             save(f"{channel}/deepseek-correction-{attempt}.md", candidate.encode())
+            if marker_cleanup:
+                cleaned, removed = clean_markers(candidate)
+                if removed:
+                    save(f"{channel}/marker-cleanup-correction-{attempt}.md", cleaned.encode())
+                candidate = cleaned
             candidate_article, candidate_checks = check_text(candidate, channel, history_text, final=True,
                                                              strict=True, standard_cinema=cinema_review_contract, reader_headings=reader_headings)
             if len(candidate_article["sections"]) != 6:

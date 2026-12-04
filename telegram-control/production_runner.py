@@ -126,7 +126,9 @@ def dispatch_cycle(core, endpoint, secret, token, *, guard, account, job_scope=N
         if job_scope and worked:
             _, channel, ordinal = article.split("/")
             print(json.dumps({"channel": channel, "ordinal": int(ordinal),
-                              "stage": result.get("stage"), "elapsedSeconds": round(monotonic() - started, 1)}),
+                              "stage": result.get("stage"),
+                              "reason": reason if isinstance(reason, str) and re.fullmatch(r"[a-z0-9_]{1,120}", reason) else None,
+                              "elapsedSeconds": round(monotonic() - started, 1)}),
                   flush=True)
         elif job_scope:
             # Operators need to see why a pilot article was not started (codes only, no content).
@@ -210,8 +212,13 @@ def chat_cinema_releases(core, raw, revision, job_scope, channel, article_scope,
         raise CoreBlocked("invalid_chat_cinema_release")
     if channel == "legends" and raw == "seedream:reconcile_saved_image":
         return chat_seedream_recovery(core, revision, job_scope, article_scope, guard=guard, account=account)
+    from src.editorial_marker_cleanup import RECOVERY_ARTICLE, RECOVERY_REASON, release_recovery
+    marker_replay = (channel == "legends" and article_scope == {RECOVERY_ARTICLE}
+                     and raw == "legends/1:edit:" + RECOVERY_REASON)
     visual_replay = False
-    if channel == "legends":
+    if marker_replay:
+        expected = {"legends/1:edit:" + RECOVERY_REASON}
+    elif channel == "legends":
         visual_expected = {a.split("/", 1)[1] + ":visual_plan:" + LEGENDS_VISUAL_REASON for a in article_scope}
         visual_replay = bool(raw) and set(raw.split(",")) == visual_expected
         expected = visual_expected if visual_replay else {a.split("/", 1)[1] + ":plan:" + LEGENDS_PLAN_REASON for a in article_scope}
@@ -255,7 +262,9 @@ def chat_cinema_releases(core, raw, revision, job_scope, channel, article_scope,
         for article in sorted(article_scope):
             if not article.startswith(job_scope + "/" + channel + "/"):
                 raise CoreBlocked("invalid_chat_cinema_release")
-            if channel == "science":
+            if marker_replay:
+                result = release_recovery(core.store, c, article)
+            elif channel == "science":
                 from src.editorial_zen_recovery import release_archived_science_visual
                 result = release_archived_science_visual(c, article)
             else:
