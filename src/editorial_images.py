@@ -11,6 +11,7 @@ from urllib.parse import quote, urlencode
 from . import editorial_commons_images as commons
 from .editorial_memory import digest, read_json, write, write_json
 from .editorial_http import Blocked, ProviderError, request
+from .editorial_performance import timed
 
 COMMONS = ("commons.wikimedia.org", "upload.wikimedia.org")
 NASA = ("images-api.nasa.gov", "images-assets.nasa.gov", "images.nasa.gov")
@@ -135,6 +136,7 @@ def nasa_photos(query):
 
 
 @lru_cache(maxsize=1)
+@timed("clip_model_load")
 def clip_model():
     try:
         from transformers import CLIPModel, CLIPProcessor
@@ -153,6 +155,7 @@ def warm_visual_matcher():
         clip_model()
 
 
+@timed("clip_similarity")
 def similarity(image, captions):
     try:
         with VISUAL_LOCK:

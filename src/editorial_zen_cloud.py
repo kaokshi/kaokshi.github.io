@@ -1,5 +1,7 @@
 """Private GitHub storage for ZEN CORE. Finance updates use blob compare-and-swap."""
 import base64
+from collections import OrderedDict
+import os
 from contextlib import closing
 import hashlib
 import json
@@ -39,6 +41,9 @@ class GitHubStore:
         self.branch = branch
         self.token = token
         self.opener = build_opener(NoRedirect)
+        self._profile_storage = os.getenv("ZEN_CORE_PROFILE") == "true"
+        self._verified_immutable = OrderedDict()
+        self._immutable_lock = RLock()
 
     @timed("github_api")
     def api(self, route, payload=None, *, missing=False):
@@ -81,16 +86,24 @@ class GitHubStore:
             raise CoreBlocked("cloud_repository_not_private")
         return ROOT + "/" + name
 
-    @timed("github_read")
-    def read(self, name):
+    def _metadata(self, name):
         path = self.verified_path(name)
         obj = self.api("/contents/" + path + "?ref=" + quote(self.branch), missing=True)
         if obj is None:
-            return None, None
-        sha = obj.get("sha", "")
-        if (obj.get("path") != path or not re.fullmatch(r"[0-9a-f]{40}", sha)
+            return None
+        if (not isinstance(obj, dict) or obj.get("path") != path
+                or not isinstance(obj.get("sha"), str)
+                or not re.fullmatch(r"[0-9a-f]{40}", obj["sha"])
                 or type(obj.get("size")) is not int or not 0 <= obj["size"] <= MAX_BYTES):
             raise CoreBlocked("cloud_artifact_metadata_invalid")
+        return obj
+
+    @timed("github_read")
+    def read(self, name):
+        obj = self._metadata(name)
+        if obj is None:
+            return None, None
+        sha = obj["sha"]
         encoded = obj if obj.get("encoding") == "base64" else self.api("/git/blobs/" + sha)
         try:
             data = base64.b64decode("".join(encoded["content"].split()), validate=True)
@@ -113,18 +126,50 @@ class GitHubStore:
         if receipt.get("path") != path or receipt.get("sha") != blob_sha(data):
             raise CoreBlocked("cloud_write_receipt_invalid")
 
+    def _remember_immutable(self, name, sha):
+        if not self._profile_storage or name == STATE:
+            return
+        with self._immutable_lock:
+            self._verified_immutable[name] = sha
+            self._verified_immutable.move_to_end(name)
+            while len(self._verified_immutable) > 512:
+                self._verified_immutable.popitem(last=False)
+
+    @timed("github_immutable_confirm")
+    def _confirm_known_immutable(self, name, data, sha):
+        # A previous successful write/read is not authority for the current
+        # branch. Reverify private repository identity AND live file metadata.
+        # Avoid the predictable failed create and duplicate blob download only.
+        if not self._profile_storage or name == STATE:
+            return False
+        with self._immutable_lock:
+            known = self._verified_immutable.get(name)
+        if known != sha:
+            return False
+        obj = self._metadata(name)
+        if obj is None:
+            return False
+        if obj["sha"] != sha or obj["size"] != len(data):
+            raise CoreBlocked("cloud_immutable_artifact_conflict")
+        return True
+
     @timed("github_immutable")
     def immutable(self, name, data, *, attempts=6, sleep=time.sleep):
         # Parallel channel jobs commit to the same branch; GitHub then rejects a
         # create with 409/422 although the file does not exist yet. Retry those
         # instead of reporting an artifact conflict (owner decision 2026-11-29).
+        sha = blob_sha(data) if self._profile_storage else None
+        if self._profile_storage and self._confirm_known_immutable(name, data, sha):
+            return
         for attempt in range(attempts):
             try:
                 self.write(name, data, None)
+                self._remember_immutable(name, sha)
                 return
             except (Conflict, StorageUnavailable):
                 existing, _ = self.read(name)
                 if existing == data:
+                    self._remember_immutable(name, sha)
                     return
                 if existing is not None:
                     raise CoreBlocked("cloud_immutable_artifact_conflict") from None
