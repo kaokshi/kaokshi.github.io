@@ -2,6 +2,7 @@
 import argparse
 from concurrent.futures import ThreadPoolExecutor
 from copy import copy
+from collections import OrderedDict
 from contextlib import nullcontext
 from contextvars import copy_context
 import json
@@ -549,6 +550,11 @@ class Session:
         self.core, self.article, self.target = core, article, target
         self._assets = {}
         self._checkpoint_reads = {}
+        # Experimental only in an explicitly profiled, scoped production run.
+        self._reuse_local_checks = os.getenv("ZEN_CORE_PROFILE") == "true"
+        self._verified_media = OrderedDict()
+        self._media_bytes = 0
+        self._media_lock = Lock()
         self.paid_call_cutoff = None
         self.seedream_private = False
         self.seedream_only = False
@@ -572,18 +578,44 @@ class Session:
         if self.next_stage and self.mode == "manual" and self.target != self.next_stage:
             raise CoreBlocked("manual_next_stage_required")
 
+    def _remember_media(self, name, raw):
+        # Only accepted JPEG artifacts (not provider requests, responses, ledger
+        # or recovery metadata); confirmed content never crosses a stage boundary.
+        if (not self._reuse_local_checks or raw is None or
+                not re.fullmatch(r"(?:legends|science|cinema)/images/image-\d{2}\.jpg", name)
+                or len(raw) > 4_000_000):
+            return
+        with self._media_lock:
+            previous = self._verified_media.pop(name, None)
+            self._media_bytes -= len(previous) if previous is not None else 0
+            self._verified_media[name] = raw
+            self._media_bytes += len(raw)
+            while self._media_bytes > 24_000_000:
+                _, removed = self._verified_media.popitem(last=False)
+                self._media_bytes -= len(removed)
+
     def read(self, name):
         if name in self._checkpoint_reads:
             return self._checkpoint_reads[name]
+        if self._reuse_local_checks:
+            with self._media_lock:
+                if name in self._verified_media:
+                    self._verified_media.move_to_end(name)
+                    with measure("immutable_media_cache_hit"):
+                        return self._verified_media[name]
         raw = self.core.store.read(self.prefix + name)[0]
         if raw is not None and name.endswith((".json", ".md")) and len(raw) <= 128_000:
             self._checkpoint_reads[name] = raw
+        self._remember_media(name, raw)
         return raw
 
     def save(self, name, data):
+        # No writes are suppressed: preserve live privacy, immutable conflict
+        # detection, CAS and recovery evidence for every storage mutation.
         self.core.store.immutable(self.prefix + name, data)
         if name.endswith((".json", ".md")) and len(data) <= 128_000:
             self._checkpoint_reads[name] = data
+        self._remember_media(name, data)
 
     def evidence(self, filename, data):
         # Stage artifacts are immutable. Diagnostic records can contain nondeterministic metadata.
@@ -914,7 +946,13 @@ class Session:
 
     @timed("article_quality")
     def quality(self, raw, audit, records, history, rows):
-        report = qa(raw, self.channel, history, records, lambda *_: audit, lambda: 3600)
+        args = (raw, self.channel, history, records, lambda *_: audit, lambda: 3600)
+        if self._reuse_local_checks and hasattr(self.core, "local_text_checks"):
+            def local_checks(kind, text, evaluate, completed):
+                return self.core.local_text_checks.run(self.article, kind, text, evaluate, completed)
+            report = qa(*args, local_checks=local_checks)
+        else:
+            report = qa(*args)
         from html import escape
         from .editorial_enhancements import readability
         from .editorial_review import canonical
@@ -1021,7 +1059,8 @@ def execute(core, article, token, *, target=None, transport=call, balance=credit
     report = {"articles": {}}
     with tempfile.TemporaryDirectory() as directory:
         path = Path(directory)
-        titles, prose, photos = archive(path)
+        with measure("article_archive"):
+            titles, prose, photos = archive(path)
         if session.channel == "cinema":
             catalog = json.loads((ROOT / "config/movie_reference_index.json").read_bytes())
             titles["cinema"].extend(cinema_key({"original_title": row["film_title"],

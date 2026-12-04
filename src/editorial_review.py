@@ -370,17 +370,24 @@ def grammar(text):
         return {"status": "unavailable", "reason": type(exc).__name__}
 
 
-def qa(raw, channel, history, records, editorial_audit, left):
+def qa(raw, channel, history, records, editorial_audit, left, *, local_checks=None):
     article = parse_article(raw)
     text = canonical(article)
     checks = structural_checks(article, history)
     checks["issues"].extend(working_heading_issues(article))
-    detectors = measure_text(text) if text.strip() and left() >= 16 * 60 else {}
+    def local(kind, evaluate, completed):
+        return evaluate() if local_checks is None else local_checks(kind, text, evaluate, completed)
+
+    detectors = (local("detectors", lambda: measure_text(text),
+                       lambda result: threshold_review(result)["status"] == "completed")
+                 if text.strip() and left() >= 16 * 60 else {})
     for name, result in detectors.items():
         if result.get("status") != "completed":
             detectors[name] = {**result, "status": "unavailable"}
-    language = grammar(text) if text.strip() and left() >= 6 * 60 else {
-        "status": "unavailable", "reason": "deadline_or_empty"}
+    language = (local("grammar", lambda: grammar(text),
+                      lambda result: result.get("status") == "completed")
+                if text.strip() and left() >= 6 * 60 else {
+                    "status": "unavailable", "reason": "deadline_or_empty"})
     if text and left() >= 150:
         try:
             verdict = editorial_audit(text, language.get("issues", []))
