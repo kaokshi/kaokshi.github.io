@@ -315,14 +315,76 @@ class Spend:
         }, self.image_price, reserve=reserve, retain_image=retain_image)
 
 
-def object_response(text):
+def object_response(text, *, recover_repeated=False):
+    """Parse one JSON object from a model reply.
+
+    Strict by default: anything but a single object is refused. Only a caller
+    that knows the reply is a repeated body may ask for the recovery, because
+    an ambiguous reply is a real defect in some contexts.
+    """
     try:
         row = json.loads(text.removeprefix("```json").removesuffix("```").strip())
     except ValueError:
-        raise UnsafeToTest("editorial_json_invalid") from None
+        if not recover_repeated:
+            raise UnsafeToTest("editorial_json_invalid") from None
+        row = repeated_json_object(text)
+        if row is None:
+            raise UnsafeToTest("editorial_json_invalid") from None
     if not isinstance(row, dict):
         raise UnsafeToTest("editorial_object_required")
     return row
+
+
+def repeated_json_object(text):
+    """Recover one object from a reply that repeats its JSON body.
+
+    A streamed answer can contain the same object twice: once with placeholder
+    fields and once complete. Only a refinement of the same object is
+    accepted — every value present in both copies must be equal, and a copy
+    may only add keys. The copy with the most filled values wins, so a
+    placeholder never wins over the real field. Nothing is invented here.
+    """
+    body = text.removeprefix("```json").removesuffix("```").strip()
+    decoder = json.JSONDecoder()
+    objects = []
+    position = 0
+    while position < len(body):
+        if body[position] not in "{[":
+            position += 1
+            continue
+        try:
+            value, end = decoder.raw_decode(body, position)
+        except ValueError:
+            break
+        objects.append(value)
+        position = end
+        while position < len(body) and body[position].isspace():
+            position += 1
+    dictionaries = [row for row in objects if isinstance(row, dict)]
+    if len(dictionaries) < 2:
+        return None
+    if not all(compatible(dictionaries[0], other) for other in dictionaries[1:]):
+        # Different objects mean the reply is not a plain repetition.
+        return None
+    def filled(value):
+        if isinstance(value, dict):
+            return sum(filled(item) for item in value.values())
+        if isinstance(value, list):
+            return sum(filled(item) for item in value)
+        return 1 if value not in (None, "", [], {}, ()) else 0
+    return max(dictionaries, key=filled)
+
+
+def compatible(left, right):
+    """True when one value only adds keys to the other and never contradicts it."""
+    if isinstance(left, dict) and isinstance(right, dict):
+        return all(key in right and compatible(value, right[key])
+                   for key, value in left.items()) or \
+               all(key in left and compatible(value, left[key])
+                   for key, value in right.items())
+    if isinstance(left, list) and isinstance(right, list):
+        return len(left) == len(right) and all(compatible(a, b) for a, b in zip(left, right))
+    return left == right
 
 
 def field(row, key, maximum):
@@ -2808,7 +2870,7 @@ def evaluate_channel(channel, spend, save, report, index, path, catalogue, prior
             'Верни JSON с ключами "issues" (массив строк), "claims" (массив), "style" '
             '(общая визуальная инструкция), "images" (ровно 7 объектов subject и brief). '
             f"Тема: {title}. СТАТЬЯ:\n{canonical(candidate)}\nПЕРВИЧНЫЕ ИСТОЧНИКИ И ПРИМЕЧАНИЯ:\n{audit_sources}"
-        ), 7500, reserve=reserve))
+        ), 7500, reserve=reserve), recover_repeated=True)
     audit = resume["audit"] if resume and "audit" in resume else audit_text(article, "editorial_and_image_plan")
     issues = audit.get("issues")
     if not isinstance(issues, list) or any(not isinstance(issue, str) for issue in issues):
