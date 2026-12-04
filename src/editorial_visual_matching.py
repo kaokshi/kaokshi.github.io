@@ -6,7 +6,7 @@ from pathlib import Path
 import re
 from threading import RLock
 
-from .editorial_performance import timed
+from .editorial_performance import measure, timed
 from .editorial_http import Blocked
 
 SIGLIP = ("google/siglip2-base-patch16-224", "75de2d55ec2d0b4efc50b3e9ad70dba96a7b2fa2")
@@ -72,16 +72,64 @@ def visual_cache_capacity(channel, meminfo, cgroup_limit, cgroup_used):
         return 1
 
 
+def cgroup_headroom(root, membership, meminfo):
+    """Conservative available memory: apply every visible ancestor limit.
+
+    Caller must verify a unified cgroup2 mount with filesystem root /.
+    Unknown or unreadable layouts fail back to a one-model cache.
+    """
+    if not membership.startswith("0::/") or "\n" in membership:
+        return None
+    parts = membership[4:].split("/")
+    if any(part in (".", "..") for part in parts):
+        return None
+    try:
+        available = int(re.search(r"^MemAvailable:\s+(\d+)\s+kB$", meminfo, re.M)[1]) * 1024
+        root = root.resolve()
+        leaf = root.joinpath(*(part for part in parts if part)).resolve()
+        if not leaf.is_relative_to(root):
+            return None
+        for group in (leaf, *leaf.parents):
+            if not group.is_relative_to(root):
+                break
+            limit = (group / "memory.max").read_text().strip()
+            used = int((group / "memory.current").read_text())
+            if used < 0:
+                return None
+            if limit != "max":
+                maximum = int(limit)
+                if maximum <= 0:
+                    return None
+                available = min(available, maximum - used)
+            if group == root:
+                break
+        return available
+    except (OSError, ValueError, TypeError, IndexError, AttributeError):
+        return None
+
+
 def configured_visual_cache_capacity():
     if os.getenv("ZEN_CORE_CHANNEL") not in {"cinema", "legends", "science"}:
         return 1
     try:
         # Only trust the unified cgroup root of the isolated runner. Unknown
         # layouts and non-Linux hosts retain the original one-model cache.
-        if Path("/proc/self/cgroup").read_text().strip() != "0::/":
-            return 1
+        membership = Path("/proc/self/cgroup").read_text().strip()
         root = Path("/sys/fs/cgroup")
-        return visual_cache_capacity(os.getenv("ZEN_CORE_CHANNEL"), Path("/proc/meminfo").read_text(),
+        meminfo = Path("/proc/meminfo").read_text()
+        if os.getenv("ZEN_CORE_PROFILE") == "true":
+            # Never guess at a nested mount's invisible parent limits.
+            mounts = [line.split() for line in Path("/proc/self/mountinfo").read_text().splitlines()]
+            unified = any(len(row) > 8 and row[3] == "/" and row[4] == str(root)
+                          and "-" in row and row[row.index("-") + 1] == "cgroup2"
+                          for row in mounts)
+            if not unified:
+                return 1
+            available = cgroup_headroom(root, membership, meminfo)
+            return 2 if available is not None and available >= 6 * 1024 ** 3 else 1
+        if membership != "0::/":
+            return 1
+        return visual_cache_capacity(os.getenv("ZEN_CORE_CHANNEL"), meminfo,
                                      (root / "memory.max").read_text(),
                                      (root / "memory.current").read_text())
     except OSError:
@@ -89,6 +137,7 @@ def configured_visual_cache_capacity():
 
 
 @lru_cache(maxsize=configured_visual_cache_capacity())
+@timed("pixel_model_load")
 def load_model(kind):
     try:
         from transformers import AutoProcessor, CLIPModel, Florence2ForConditionalGeneration, SiglipModel
@@ -133,7 +182,7 @@ def describe_pixels(image):
 
     processor, model = load_model("florence")
     inputs = processor(text=FLORENCE_TASK, images=image, return_tensors="pt")
-    with torch.inference_mode():
+    with measure("pixel_caption_inference"), torch.inference_mode():
         sequence = model.generate(**inputs, max_new_tokens=48, num_beams=1, do_sample=False)
     raw = processor.batch_decode(sequence, skip_special_tokens=False)[0]
     parsed = processor.post_process_generation(raw, task=FLORENCE_TASK,
