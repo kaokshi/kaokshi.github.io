@@ -1,6 +1,7 @@
 """Synthetic offline checks for the private editorial evaluation."""
 import base64
 from decimal import Decimal
+import json
 import unittest
 from unittest.mock import Mock, patch
 
@@ -228,6 +229,28 @@ class TwoArticleTest(unittest.TestCase):
         self.assertEqual(checkpoint.save.call_args.args[0], "inputs/cinema-image-repair-final.json")
         self.assertEqual(spend.chat.call_args.args[1], "cinema-image-repair-final")
         self.assertIn("непроверенным", spend.chat.call_args.args[3])
+
+    def test_repeated_json_object_recovers_the_complete_copy_only(self):
+        # A streamed reply can repeat its JSON body. The complete copy wins
+        # over the one that still carries placeholder fields.
+        placeholder = ('{"issues":[],"claims":[],"style":"Synthetic style",'
+                       '"must_show_placeholder":true,"images":[{"subject":"A","brief":"b"}]}')
+        complete = ('{"issues":[],"claims":[],"style":"Synthetic style",'
+                    '"images":[{"subject":"A","brief":"b","must_show":[{"feature":"x","anchor":"y"}]}]}')
+        recovered = two.object_response(placeholder + "\n" + complete, recover_repeated=True)
+        self.assertEqual(recovered["images"][0]["must_show"][0]["feature"], "x")
+        self.assertNotIn("must_show_placeholder", recovered)
+        # A plain, single object still parses normally, with and without recovery.
+        self.assertEqual(two.object_response(complete), json.loads(complete))
+        self.assertEqual(two.object_response(complete, recover_repeated=True), json.loads(complete))
+        # Strict parsing stays strict: an ambiguous reply is refused by default.
+        with self.assertRaisesRegex(two.UnsafeToTest, "editorial_json_invalid"):
+            two.object_response(placeholder + "\n" + complete)
+        # Contradicting or unrelated objects are never merged into one.
+        for bad in ('{"a":1}\n{"a":2}', '{"a":1}\n{"b":2}', '{"a":1}\n[1,2]',
+                    'not json at all', '{"a":1}{"b":2}'):
+            with self.subTest(bad=bad), self.assertRaisesRegex(two.UnsafeToTest, "editorial_json_invalid"):
+                two.object_response(bad, recover_repeated=True)
 
     def test_scene_review_recovers_only_quotes_in_evidence_for_versioned_reviews(self):
         malformed = '{"passed":true,"issues":[],"evidence":"Synthetic "quoted words" visible."}'
