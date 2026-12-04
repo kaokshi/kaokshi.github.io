@@ -10,7 +10,7 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import quote
 from urllib.request import Request, build_opener
 
-from .editorial_performance import timed
+from .editorial_performance import LocalCheckCache, timed
 from .editorial_http import NoRedirect
 from .editorial_zen_core import Core, CoreBlocked
 
@@ -137,6 +137,7 @@ class CloudCore:
         self.store = store
         self.clock = clock
         self._access_lock = RLock()
+        self.local_text_checks = LocalCheckCache()
 
     @timed("ledger_access")
     def access(self, operation, *, change=False, expected_revision=None):

@@ -4,7 +4,9 @@ Only fixed metric names, counts and durations leave the process. Timings are
 inclusive and can overlap across threads; do not sum them as wall time.
 No checkpoint, request payload, credential, or ledger is changed.
 """
+from collections import OrderedDict
 from contextlib import contextmanager
+from copy import deepcopy
 from contextvars import ContextVar
 from functools import wraps
 import json
@@ -32,6 +34,36 @@ class Performance:
             return {name: {"count": row[0], "totalSeconds": round(row[1], 3),
                            "maxSeconds": round(row[2], 3)}
                     for name, row in sorted(self.rows.items())}
+
+
+class LocalCheckCache:
+    """Bounded, process-local cache of completed local text checks only.
+
+    The caller scopes each entry to the article and exact canonical text.
+    No cache is serialized or shared across runs. Failures are never reused.
+    Copies prevent downstream report normalization from changing saved evidence.
+    """
+    def __init__(self, capacity=8):
+        self.capacity = capacity
+        self.lock = Lock()
+        self.rows = OrderedDict()
+
+    def run(self, article, kind, text, evaluate, completed):
+        key = (article, kind, text)
+        with self.lock:
+            if key in self.rows:
+                self.rows.move_to_end(key)
+                with measure("local_text_cache_hit"):
+                    return deepcopy(self.rows[key])
+        with measure("local_text_" + kind):
+            result = evaluate()
+        if completed(result):
+            with self.lock:
+                self.rows[key] = deepcopy(result)
+                self.rows.move_to_end(key)
+                while len(self.rows) > self.capacity:
+                    self.rows.popitem(last=False)
+        return result
 
 
 @contextmanager
