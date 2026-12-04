@@ -3,6 +3,7 @@ import argparse
 from concurrent.futures import ThreadPoolExecutor
 from copy import copy
 from contextlib import nullcontext
+from contextvars import copy_context
 import json
 import os
 from pathlib import Path
@@ -32,6 +33,7 @@ from .editorial_routerai_two_articles import (ARCHIVED_DIAGRAM_ROUND, ARCHIVED_P
                                               SCIENCE_SOURCE_SECOND_OPINION, SEEDREAM_ASSIGNMENT,
                                               SYSTEM, ROUTERAI_LENGTH_RETRY_SUFFIX, Spend, chat_payload, cinema_key, evaluate_channel, json_bytes,
                                               money, safe_reason, usage_details)
+from .editorial_performance import measure, timed, profile_execution
 from .editorial_zen_cloud import CloudCore, GitHubStore
 from .editorial_zen_core import CONFIG, SEEDREAM_EDITOR_PLAN, SEEDREAM_EDITOR_ROUND, STAGES, CoreBlocked
 from .editorial_zen_recovery import release_blocked_stage
@@ -267,6 +269,7 @@ class MeteredRouter(Spend):
             raise UnsafeToTest(checked["reason"])
         return checked["text"]
 
+    @timed("claudy_request_total")
     def claudy_request(self, channel, stage, role, body, bound, *, reserve=0):
         """One Claudy call settled from the editorial key's monthly counter delta.
 
@@ -317,7 +320,8 @@ class MeteredRouter(Spend):
                     self.session.account_call("close", operation, "not_sent", lane=EDITORIAL_LANE)
                 raise
             try:
-                status, answer, request_id = self.claudy.send(body)
+                with measure("claudy_transport"):
+                    status, answer, request_id = self.claudy.send(body)
             except ClaudyUnconfirmed:
                 # Keep the reservation and the lane until the owner reconciles.
                 raise CoreBlocked("claudy_transport_unconfirmed") from None
@@ -409,7 +413,7 @@ class MeteredRouter(Spend):
         if not slots:
             return []
         with ThreadPoolExecutor(max_workers=min(workers, len(slots))) as pool:
-            futures = [pool.submit(run, slot) for slot in slots]
+            futures = [pool.submit(copy_context().run, run, slot) for slot in slots]
             # Do not let a sibling's fail-closed Pause hide the underlying error.
             results, pause = [], None
             for future in futures:
@@ -421,6 +425,7 @@ class MeteredRouter(Spend):
                 raise pause
             return results
 
+    @timed("routerai_request_total")
     def request(self, channel, stage, role, path, payload, bound, *, reserve=0, retain_image=None):
         if role == "image":
             if self.models["image"] == SUNBURST:
@@ -496,10 +501,11 @@ class MeteredRouter(Spend):
                 receipt_seconds += monotonic() - receipt_started
 
             started = monotonic()
-            answer = self.transport(path, self.token, body,
-                                    limit=12_000_000 if role == "image" else 350000,
-                                    timeout=180, exact_numbers=True,
-                                    on_generation_id=save_generation_id)
+            with measure("routerai_image_transport" if role == "image" else "routerai_text_transport"):
+                answer = self.transport(path, self.token, body,
+                                        limit=12_000_000 if role == "image" else 350000,
+                                        timeout=180, exact_numbers=True,
+                                        on_generation_id=save_generation_id)
             elapsed = round(monotonic() - started - receipt_seconds, 3)
             self.session.save(name, json.dumps({"fingerprint": fingerprint, "answer": answer,
                                                 "transport_seconds": elapsed},
@@ -627,6 +633,7 @@ class Session:
             "SELECT 1 FROM spend s JOIN bounded_uncertain_charges b ON b.request = s.id "
             "WHERE s.id=? AND s.article=? AND s.actual IS NULL", (operation, self.article)).fetchone() is not None)
 
+    @timed("account_control")
     def account_call(self, action, operation, outcome=None, *, lane=None, batch=None):
         if self.account is not None:
             if batch is not None:
@@ -635,12 +642,14 @@ class Session:
                 return self.account(action, self.article.split("/", 1)[0], operation, outcome)
             return self.account(action, self.article.split("/", 1)[0], operation, outcome, lane=lane)
 
+    @timed("emergency_control")
     def check_control(self):
         if self.guard is not None:
             revision = self.guard(self.article.split("/", 1)[0], self.mode)
             if revision != self.mode_revision:
                 raise CoreBlocked("control_mode_revision_changed")
 
+    @timed("stage_permission")
     def permit(self, stage):
         self.check_control()
         if self.target and STAGES.index(stage) > STAGES.index(self.target):
@@ -768,6 +777,7 @@ class Session:
             self.save(name, json_bytes(result))
         return result
 
+    @timed("document_assembly")
     def document(self, title, article, checks, rows, image_folder):
         from .editorial_package import dzen_upload_zip, package
         from .editorial_review import canonical
@@ -902,6 +912,7 @@ class Session:
             raise CoreBlocked("image_slots_incomplete")
         self.pass_stage("images", {f"slot_{n}": "passed" for n in range(len(rows))})
 
+    @timed("article_quality")
     def quality(self, raw, audit, records, history, rows):
         report = qa(raw, self.channel, history, records, lambda *_: audit, lambda: 3600)
         from html import escape
@@ -970,6 +981,7 @@ class Session:
         self.permit("package")
 
 
+@profile_execution
 def execute(core, article, token, *, target=None, transport=call, balance=credits, pipeline=evaluate_channel, guard=None, account=None, paid_call_cutoff=None, claudy=None, lane=None):
     if target is not None and target not in STAGES:
         raise CoreBlocked("unknown_target_stage")

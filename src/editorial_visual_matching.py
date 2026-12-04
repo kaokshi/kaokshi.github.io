@@ -6,6 +6,7 @@ from pathlib import Path
 import re
 from threading import RLock
 
+from .editorial_performance import timed
 from .editorial_http import Blocked
 
 SIGLIP = ("google/siglip2-base-patch16-224", "75de2d55ec2d0b4efc50b3e9ad70dba96a7b2fa2")
@@ -106,6 +107,7 @@ def load_model(kind):
 PIXEL_MODEL_LOCK = RLock()
 
 
+@timed("pixel_compare")
 def compare_pixels(kind, image, captions):
     import torch
 
@@ -125,6 +127,7 @@ def compare_pixels(kind, image, captions):
         return ([float(value) for value in scores.tolist()], embedding)
 
 
+@timed("pixel_caption")
 def describe_pixels(image):
     import torch
 
