@@ -1,4 +1,4 @@
-name: One private Sunburst performance validation
+name: One private optimized Sunburst performance validation
 on:
   push:
     branches: [main]
