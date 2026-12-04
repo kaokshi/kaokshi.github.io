@@ -137,6 +137,75 @@ class TestCycle(unittest.TestCase):
                 runner.main()
             synchronize.assert_called_once()
 
+    def test_future_jobs_advance_cursor_without_attempt_or_receipt(self):
+        jobs = [{"id": f"agent:{i:02}", "articles": [{
+            "id": f"agent:{i:02}/science/1", "stages": [{"status": "not_started"}]}]}
+                for i in range(19)]
+        class SnapshotCore:
+            store = self.store
+            def access(self, fn, **kwargs):
+                return fn(self)
+            def snapshot(self):
+                return {"jobs": jobs}
+        seen = []
+        def advance(_core, article, _token, **_kwargs):
+            seen.append(article)
+            if article != "agent:18/science/1":
+                raise CoreBlocked("scheduled_job_not_due")
+            return {"status": "attempt_finished"}
+        with patch.object(runner, "build_receipt", return_value={}):
+            first = runner.dispatch_cycle(SnapshotCore(), "", "", "", guard=None,
+                account=lambda *_: {"production": None}, advance=advance,
+                deliver=lambda *_: self.fail("future jobs must not send receipts"))
+            second = runner.dispatch_cycle(SnapshotCore(), "", "", "", guard=None,
+                account=lambda *_: {"production": None}, advance=advance, deliver=lambda *_: None,
+                per_cycle=1)
+        self.assertEqual(first, {"attempted": 0, "receipts": 0})
+        self.assertEqual(second, {"attempted": 1, "receipts": 1})
+        self.assertEqual(seen[-1], "agent:18/science/1")
+
+    def test_scoped_science_imports_only_the_confirmed_pilot(self):
+        pilot = "agent:00000000-0000-4000-8000-000000000001"
+        job = {"id": pilot, "items": [{"channel": "science", "count": 1}],
+               "articles": [{"id": pilot + "/science/1"}]}
+        class FakeCore:
+            store = self.store
+            imported = False
+            def access(self, fn, **kwargs):
+                return fn(self)
+            def snapshot(self):
+                return {"publicationAuthorized": False, "rssEnabled": False,
+                        "executionEnabled": True, "jobs": [job] if self.imported else []}
+        cloud = FakeCore()
+        env = {"ZEN_CORE_INTAKE_ENDPOINT": runner.ENDPOINT, "ZEN_CORE_INTAKE_SECRET": "a" * 64,
+               "EDITORIAL_PRIVATE_TOKEN": "fixture", "ROUTERAI_API_KEY": "fixture",
+               "ZEN_CORE_PRODUCTION_ENABLED": "true", "ZEN_CORE_CHANNEL": "science",
+               "ZEN_CORE_PILOT_JOB": pilot, "ZEN_CORE_PILOT_ARTICLES": "science/1"}
+        def accept(core, envelope, expected, **kwargs):
+            self.assertEqual((envelope, expected), ({"fixture": True}, pilot))
+            self.assertEqual(kwargs, {"production": True, "enforce_future_models": True})
+            core.imported = True
+        receipts = []
+        with (patch.dict(os.environ, env, clear=True),
+              patch.object(runner, "GitHubStore", return_value=self.store),
+              patch.object(runner, "CloudCore", return_value=cloud),
+              patch.object(runner, "owner_budget", return_value="300"),
+              patch.object(runner, "pull", return_value={"fixture": True}) as pull,
+              patch.object(runner, "accept", side_effect=accept),
+              patch.object(runner, "build_receipt", return_value={"schema": "zen-core/receipt-v1"}) as receipt,
+              patch.object(runner, "push_receipt", side_effect=lambda *args: receipts.append(args)) as push,
+              patch.object(runner, "accept_cycle") as intake,
+              patch.object(runner, "dispatch_passes", return_value={}),
+              patch.object(runner, "configured_guard", return_value=None),
+              patch.object(runner, "configured_account", return_value=None)):
+            runner.main()
+            pull.assert_called_once_with(runner.ENDPOINT, "a" * 64, pilot)
+            intake.assert_not_called()
+            # The Worker keeps a confirmed order queued until it sees a receipt.
+            receipt.assert_called_once()
+            self.assertEqual(len(receipts), 1)
+            self.assertEqual(receipts[0][2], {"schema": "zen-core/receipt-v1"})
+
     def test_saved_response_settles_without_transport(self):
         operation = self.article + "/plan"
         self.cloud.access(lambda c: c.reserve_call(operation, self.article, "plan", "new_article", 2), change=True)

@@ -843,16 +843,21 @@ class Session:
             self.save("delivery/dzen-upload.zip", upload)
         # The RSS feed must carry the whole article, images included, so the
         # same verified package also yields the feed body and its asset list.
+        # Assets live under this article's own namespace: two articles of the
+        # same channel both use image-00.jpg..image-06.jpg names, and a shared
+        # per-channel folder would let one article overwrite another's images.
         if self.read("delivery/rss-article.json") is None:
             from .editorial_rss_body import rss_article
             try:
-                feed = rss_article(existing, len(rows), self.channel, rows)
+                feed = rss_article(existing, len(rows), self.channel, rows,
+                                   namespace=digest(self.article))
             except (OSError, ValueError) as exc:
                 raise CoreBlocked("rss_body_packaging_failed") from exc
             self.save("delivery/rss-article.json", json_bytes({
                 "article": self.article, "body_html": feed["body_html"],
                 "image_paths": feed["image_paths"], "image_files": feed["image_files"],
                 "source_docx_sha256": digest(existing), "images": len(rows),
+                "asset_namespace": digest(self.article),
                 "publication_authorized": False,
             }))
         self.save("delivery/manifest.json", json_bytes({

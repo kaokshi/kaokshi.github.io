@@ -32,7 +32,13 @@ def main():
         raise SystemExit("verification_file_mismatch")
     destination = ROOT / "verification-site"
     if destination.exists():
-        raise SystemExit("staging_directory_already_exists")
+        # The staging directory is generated output, never a source of truth.
+        # A stale copy from an interrupted run must not block a rerun, but an
+        # unexpected tracked file would mean this script stopped owning it.
+        if subprocess.run(["git", "ls-files", "--error-unmatch", "verification-site"],
+                          cwd=ROOT, capture_output=True).returncode == 0:
+            raise SystemExit("staging_directory_is_tracked")
+        shutil.rmtree(destination)
     with tempfile.TemporaryDirectory(prefix="zen-pages-baseline-") as temp:
         work = Path(temp)
         for name in ("src/build.py", "config/site.json"):

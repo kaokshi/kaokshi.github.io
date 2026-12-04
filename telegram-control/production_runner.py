@@ -11,7 +11,7 @@ from urllib.error import HTTPError, URLError
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from document_delivery import deliver_documents
 from dzen_transfer_delivery import deliver_single_articles
-from intake_client import build_receipt, drain, push_receipt
+from intake_client import accept, build_receipt, drain, pull, push_receipt
 from settings_client import owner_budget, synchronize, publish_catalogue
 from intake_runner import CHECKPOINT, CURSOR, validate_checkpoint
 from src.editorial_memory import digest
@@ -108,6 +108,9 @@ def dispatch_cycle(core, endpoint, secret, token, *, guard, account, job_scope=N
             attempted += worked
         except (CoreBlocked, UnsafeToTest, Blocked) as exc:
             if str(exc) == "scheduled_job_not_due":
+                # Move the scan window without treating a future job as an attempt.
+                core.store.write(cursor, json.dumps({"after": article}).encode(), rev)
+                _, rev = core.store.read(cursor)
                 continue
             reason = str(exc)
             if reason in AUTO_RETRY:
@@ -388,6 +391,19 @@ def main():
             raise CoreBlocked("invalid_production_pilot_job")
         jobs = core.access(lambda c: c.snapshot())["jobs"]
         job = next((job for job in jobs if job["id"] == pilot), None)
+        if job is None and channel in ("legends", "science"):
+            # A single-channel workflow has no cinema intake job. Fetch only the
+            # explicitly scoped confirmed intent; do not race the shared cursor.
+            envelope = pull(endpoint, secret, pilot)
+            core.access(lambda c: accept(c, envelope, pilot, production=True,
+                                         enforce_future_models=True), change=True)
+            # The Worker keeps a confirmed order queued until it sees a receipt.
+            # Without this acknowledgement the accepted job would never leave
+            # the queue and no progress report would ever reach the owner.
+            receipt = core.access(lambda c: build_receipt(c, pilot, production=True))
+            push_receipt(endpoint, secret, receipt)
+            jobs = core.access(lambda c: c.snapshot())["jobs"]
+            job = next((job for job in jobs if job["id"] == pilot), None)
         # The confirmed order can hold the three-channel pilot or the nine-article follow-up.
         counts = {row["channel"]: row["count"] for row in job["items"]} if job else {}
         if (job is None or not counts or set(counts) - {"cinema", "legends", "science"}
