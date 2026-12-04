@@ -1,0 +1,86 @@
+name: Isolated RouterAI image benchmark for three channels
+on:
+  push:
+    branches: [experiment/routerai-three-channel-images-20261204]
+    paths: ['.github/workflows/routerai-three-channel-images-draft.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: routerai-three-channel-images-20261204
+  cancel-in-progress: false
+jobs:
+  benchmark:
+    if: github.repository == 'kaokshi/kaokshi.github.io' && github.ref == 'refs/heads/experiment/routerai-three-channel-images-20261204' && github.run_attempt == 1
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Read-only catalogue and shared budget preflight
+        env:
+          ROUTERAI_API_KEY: ${{ secrets.ROUTERAI_API_KEY }}
+          EDITORIAL_PRIVATE_TOKEN: ${{ secrets.EDITORIAL_PRIVATE_TOKEN }}
+          ZEN_CORE_INTAKE_SECRET: ${{ secrets.ZEN_CORE_INTAKE_SECRET }}
+        run: |
+          mkdir -p benchmark-out
+          python - <<'PY'
+          import json, os
+          from pathlib import Path
+          from decimal import Decimal
+          from src.editorial_routerai import call
+          from src.editorial_zen_chat_mailbox import read_data, GitHubStore
+          models = {
+              "openai/gpt-image-2.5-sunburst": {"quality":"medium"},
+              "openai/gpt-image-2.6-sunburst": {"quality":"medium"},
+              "black-forest-labs/flux-3-1-image": {"quality":"low","resolution":"1K"},
+              "bytedance-seed/seedream-5-5": {"resolution":"1K"},
+              "google/gemini-nano-banana-2.1": {"resolution":"1K"},
+          }
+          scenes = {
+              "science":"Научно-популярная иллюстрация нейтронной звезды в разрезе: тонкая твёрдая кора, плотная внутренняя область, магнитные силовые линии снаружи, чёрный космос. Научная наглядность, без текста и подписей; широкая композиция.",
+              "legends":"Заброшенный коридор советской больницы ночью, облупленная зелёная краска, холодный свет из окна, один открытый дверной проём, тревожная тишина. Реалистичная атмосферная фотография, без чудовищ и текста.",
+              "cinema":"Оригинальный вымышленный научно-фантастический кинематографический кадр: один человек в тёмной куртке стоит на переднем плане, за ним ночной футуристический город под дождём, естественная перспектива, реалистичный свет, без титров и логотипов. Не кадр из существующего фильма."
+          }
+          out = Path("benchmark-out/preflight.json")
+          report = {"scope":"isolated_draft","planned_calls":15,"max_test_rub":150,
+                    "models":models,"scenes":scenes,"status":"blocked","paid_calls":0}
+          try:
+              token = os.environ.get("ROUTERAI_API_KEY")
+              rows = call("/models", token, limit=8_000_000).get("data")
+              if not isinstance(rows,list):
+                  raise ValueError("catalogue_schema")
+              catalogue = {r["id"]:r for r in rows if isinstance(r,dict) and r.get("id") in models}
+              report["catalogue"] = {m: {"available":m in catalogue,
+                "image_output":"image" in catalogue.get(m,{}).get("architecture",{}).get("output_modalities",[]),
+                "pricing":catalogue.get(m,{}).get("pricing"),"pricing_units":catalogue.get(m,{}).get("pricing_units")}
+                for m in models}
+              budget = read_data(GitHubStore(os.environ.get("EDITORIAL_PRIVATE_TOKEN")), "get_budget",
+                                 os.environ.get("ZEN_CORE_INTAKE_SECRET"))["budget"]
+              report["budget"] = {k:budget.get(k) for k in ("day","mainDailyRub","mainRemainingRub","rollingRemainingRub","unsettledRequest","overrun","rollingOverrun")}
+              if budget.get("unsettledRequest") or budget.get("overrun") or budget.get("rollingOverrun") or min(Decimal(str(budget["mainRemainingRub"])),Decimal(str(budget["rollingRemainingRub"]))) < 150:
+                  report["blocker"] = "shared_budget_not_ready"
+              elif not all(v["available"] and v["image_output"] for v in report["catalogue"].values()):
+                  report["blocker"] = "catalogue_model_unavailable"
+              else:
+                  report["status"] = "preflight_passed"
+                  report["blocker"] = "separate_provider_capped_key_required_before_paid_calls"
+          except Exception as exc:
+              report["blocker"] = "preflight_" + type(exc).__name__
+          finally:
+              out.write_text(json.dumps(report,ensure_ascii=False,indent=2),encoding="utf-8")
+              print("Isolated preflight:",report["status"],report.get("blocker"))
+          if report["status"] != "preflight_passed":
+              raise SystemExit(1)
+          PY
+      - name: Store isolated report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: routerai-three-channel-preflight
+          path: benchmark-out/
+          retention-days: 7
