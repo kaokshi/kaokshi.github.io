@@ -306,6 +306,30 @@ class ChatResumeTest(unittest.TestCase):
             with self.assertRaisesRegex(CoreBlocked, "recovery_reason_not_releasable"):
                 preflight(Store(row, core.db.serialize()), row, "", bridge=bridge, guard_factory=guard)
 
+    def test_archived_science_ordered_visual_retry_uses_the_stored_reason(self):
+        # The whole-set review refuses in two ways. The ordered one leaves every
+        # accepted image in place too, so it must be resumable under its own code.
+        row = request(schema=SCIENCE_REVIEW_SCHEMA, command="retry_archived_science_visual",
+                      articles=["science/1"])
+        core = Core(":memory:", checkpoint=fixture_ledger())
+        with closing(core.db):
+            article = JOB + "/science/1"
+            for stage in ("plan", "draft", "edit", "visual_plan", "images"):
+                core.stage_result(article, stage, {"status": "passed"})
+            core.stage_result(article, "qa", {"status": "blocked",
+                                              "reason": "article_ordered_visual_review_rejected"})
+            with core.db:
+                for slot in range(7):
+                    core.db.execute("INSERT INTO images VALUES (?,?,?)", (article, slot, "{}"))
+                intent = json.loads(core.db.execute("SELECT intent FROM jobs WHERE id=?", (JOB,)).fetchone()[0])
+                intent["lengthPolicy"] = "v1"
+                core.db.execute("UPDATE jobs SET intent=? WHERE id=?", (json.dumps(intent), JOB))
+            guard = lambda *a: lambda *b: 0
+            payload = preflight(Store(row, core.db.serialize()), row, "",
+                                bridge=bridge, guard_factory=guard)
+            self.assertEqual(payload["inputs"]["release_stages"],
+                             "science/1:qa:article_ordered_visual_review_rejected")
+
     def test_scoped_paid_legends_replay(self):
         row = request(schema=LEGENDS_RETRY_SCHEMA, command="replay_legends_plan",
                       articles=["legends/1", "legends/2"])

@@ -44,18 +44,26 @@ def archived_photo_release_reason(plan, article, stage, reason):
                      and article == "agent:733d32d2-8818-4686-bf8c-69ff8e62172d/science/1")))
 
 
+# A whole-set visual review can be refused in two ways: the plain review and
+# the ordered one. Both mean every individual image passed its own check, so
+# neither is a reason to abandon the accepted image set.
+SCIENCE_VISUAL_REVIEW_REASONS = ("article_visual_review_rejected",
+                                 "article_ordered_visual_review_rejected")
+
+
 def archived_science_visual_release_reason(plan, article, stage, reason):
     return (plan.get("lengthPolicy", "v1") == "v1" and stage == "qa"
-            and article.split("/")[1:2] == ["science"] and reason == "article_visual_review_rejected")
+            and article.split("/")[1:2] == ["science"]
+            and reason in SCIENCE_VISUAL_REVIEW_REASONS)
 
 
 def release_archived_science_visual(core, article):
     """Owner-confirmed replay of completed legacy image sets, not new orders."""
     plan, stage = core.article_work(article)
     state = recovery_status(core, article)
-    reason = "article_visual_review_rejected"
+    reason = state.get("reason")
     if (not archived_science_visual_release_reason(plan, article, stage, reason)
-            or state.get("reason") != reason
+            or reason not in SCIENCE_VISUAL_REVIEW_REASONS
             or state.get("acceptedImageSlots") != list(range(7))):
         raise CoreBlocked("recovery_reason_not_releasable")
     return release_blocked_stage(core, article, "qa", reason, confirm=True)
