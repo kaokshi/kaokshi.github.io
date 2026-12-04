@@ -1,5 +1,9 @@
 name: One private Sunburst performance validation
 on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/zen-core-performance-validation.yml'
   schedule:
     - cron: '11,26,41,56 * * * *'
   workflow_dispatch:
@@ -17,7 +21,7 @@ concurrency:
   cancel-in-progress: false
 jobs:
   order:
-    if: github.repository == 'kaokshi/kaokshi.github.io' && github.ref == 'refs/heads/main' && github.run_attempt == 1 && ((github.event_name == 'workflow_dispatch' && inputs.confirm) || (github.event_name == 'schedule' && vars.ZEN_CHAT_RESUME_ENABLED == 'true'))
+    if: github.repository == 'kaokshi/kaokshi.github.io' && github.ref == 'refs/heads/main' && github.run_attempt == 1 && ((github.event_name == 'workflow_dispatch' && inputs.confirm) || ((github.event_name == 'schedule' || github.event_name == 'push') && vars.ZEN_CHAT_RESUME_ENABLED == 'true'))
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -31,5 +35,5 @@ jobs:
           TELEGRAM_OWNER_ID: ${{ secrets.TELEGRAM_OWNER_ID }}
           ROUTERAI_API_KEY: ${{ secrets.ROUTERAI_API_KEY }}
           ZEN_CHAT_DISPATCH_TOKEN: ${{ github.token }}
-          ZEN_PROFILE_SCHEDULED: ${{ github.event_name == 'schedule' }}
+          ZEN_PROFILE_SCHEDULED: ${{ github.event_name != 'workflow_dispatch' }}
         run: python -u telegram-control/performance_validation.py
