@@ -10,6 +10,7 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import quote
 from urllib.request import Request, build_opener
 
+from .editorial_performance import timed
 from .editorial_http import NoRedirect
 from .editorial_zen_core import Core, CoreBlocked
 
@@ -39,6 +40,7 @@ class GitHubStore:
         self.token = token
         self.opener = build_opener(NoRedirect)
 
+    @timed("github_api")
     def api(self, route, payload=None, *, missing=False):
         req = Request("https://api.github.com/repos/" + REPO + route,
                       method="PUT" if payload is not None else "GET",
@@ -70,6 +72,7 @@ class GitHubStore:
                 time.sleep(0.5 * (attempt + 1))
         raise StorageUnavailable("cloud_storage_unavailable")
 
+    @timed("github_privacy_check")
     def verified_path(self, name):
         if not re.fullmatch(r"[a-zA-Z0-9_./-]+", name) or ".." in name or name.startswith("/"):
             raise CoreBlocked("invalid_cloud_artifact_path")
@@ -78,6 +81,7 @@ class GitHubStore:
             raise CoreBlocked("cloud_repository_not_private")
         return ROOT + "/" + name
 
+    @timed("github_read")
     def read(self, name):
         path = self.verified_path(name)
         obj = self.api("/contents/" + path + "?ref=" + quote(self.branch), missing=True)
@@ -96,6 +100,7 @@ class GitHubStore:
             raise CoreBlocked("cloud_artifact_integrity_failed")
         return data, sha
 
+    @timed("github_write")
     def write(self, name, data, previous):
         path = self.verified_path(name)
         if len(data) > MAX_BYTES:
@@ -108,6 +113,7 @@ class GitHubStore:
         if receipt.get("path") != path or receipt.get("sha") != blob_sha(data):
             raise CoreBlocked("cloud_write_receipt_invalid")
 
+    @timed("github_immutable")
     def immutable(self, name, data, *, attempts=6, sleep=time.sleep):
         # Parallel channel jobs commit to the same branch; GitHub then rejects a
         # create with 409/422 although the file does not exist yet. Retry those
@@ -132,6 +138,7 @@ class CloudCore:
         self.clock = clock
         self._access_lock = RLock()
 
+    @timed("ledger_access")
     def access(self, operation, *, change=False, expected_revision=None):
         if not change:
             return self._access(operation, change=False, expected_revision=expected_revision)

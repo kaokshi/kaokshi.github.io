@@ -31,6 +31,10 @@ on:
         type: choice
         options: ['1', '2', '3']
         default: '1'
+      profile_performance:
+        description: Emit timing counters for an explicitly scoped pilot (no content or credentials).
+        type: boolean
+        default: false
       release_stages:
         description: 'Owner release of blocked pilot stages before the run, e.g. cinema/1:visual_plan:qwen_text_or_source_qa_failed (comma separated). No charge, nothing marked passed.'
         type: string
@@ -123,6 +127,7 @@ jobs:
           ZEN_CORE_PILOT_ARTICLES: ${{ github.ref == 'refs/heads/main' && inputs.pilot_articles || '' }}
           ZEN_CORE_PILOT_PASSES: ${{ inputs.pilot_passes || 'auto' }}
           ZEN_CORE_CHANNEL: ${{ matrix.channel }}
+          ZEN_CORE_PROFILE: ${{ github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && !inputs.settings_only && inputs.pilot_job != '' && inputs.pilot_channel != 'all' && matrix.channel != '' && inputs.profile_performance == true }}
           ZEN_CORE_IMAGE_WORKERS: ${{ inputs.pilot_job != '' && matrix.channel != '' && inputs.image_workers || '1' }}
           ZEN_CORE_WAIVE_LANE: ${{ github.ref == 'refs/heads/main' && inputs.pilot_job != '' && contains(format(',{0},', inputs.waive_lanes), format(',{0},', matrix.channel)) && matrix.channel || '' }}
           ZEN_CORE_RELEASE: ${{ github.ref == 'refs/heads/main' && inputs.pilot_job != '' && inputs.release_stages || '' }}
