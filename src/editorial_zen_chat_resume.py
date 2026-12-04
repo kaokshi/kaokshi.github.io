@@ -169,8 +169,9 @@ def preflight(store, row, secret, *, bridge=bridge_read, guard_factory=control_g
                 release_paid_legends_visual(store, core, article)
                 releases.append(f"{name}:visual_plan:{LEGENDS_VISUAL_REASON}")
             elif row["schema"] == SCIENCE_REVIEW_SCHEMA:
+                reason = recovery_status(core, article).get("reason")
                 release_archived_science_visual(core, article)
-                releases.append(f"{name}:qa:article_visual_review_rejected")
+                releases.append(f"{name}:qa:{reason}")
             elif row["schema"] == MARKER_RETRY_SCHEMA:
                 release_recovery(store, core, article)
                 releases.append(f"{name}:edit:{RECOVERY_REASON}")

@@ -20,7 +20,8 @@ from src.editorial_zen_control import configured_account, configured_guard
 from src.editorial_zen_core import CoreBlocked, amount, SCOPED_PILOT_MAIN_CEILING
 from src.editorial_zen_dispatch import dispatch_one
 from src.editorial_zen_executor import execute
-from src.editorial_zen_recovery import AUTO_RETRY, release_blocked_stage, cinema_scoped_release_reason
+from src.editorial_zen_recovery import (AUTO_RETRY, release_blocked_stage, cinema_scoped_release_reason,
+                                     SCIENCE_VISUAL_REVIEW_REASONS)
 from src.editorial_plan_contract import (LEGENDS_PLAN_REASON, LEGENDS_VISUAL_REASON,
                                          release_paid_legends_plan, release_paid_legends_visual)
 from src.editorial_routerai import UnsafeToTest
@@ -226,7 +227,16 @@ def chat_cinema_releases(core, raw, revision, job_scope, channel, article_scope,
         visual_replay = bool(raw) and set(raw.split(",")) == visual_expected
         expected = visual_expected if visual_replay else {a.split("/", 1)[1] + ":plan:" + LEGENDS_PLAN_REASON for a in article_scope}
     elif channel == "science":
-        expected = {a.split("/", 1)[1] + ":qa:article_visual_review_rejected" for a in article_scope}
+        # The whole-set review can refuse in two ways; both leave every accepted
+        # image in place, so the release request names the exact stored reason.
+        def stored_reason(article):
+            row = core.access(lambda c: c.db.execute(
+                "SELECT result FROM stages WHERE article=? AND stage='qa'", (article,)).fetchone())
+            state = json.loads(row[0] or "{}") if row else {}
+            if state.get("reason") not in SCIENCE_VISUAL_REVIEW_REASONS:
+                raise CoreBlocked("invalid_chat_cinema_release")
+            return state["reason"]
+        expected = {a.split("/", 1)[1] + ":qa:" + stored_reason(a) for a in article_scope}
     else:
         expected = set()
         cinema_reasons = {}
