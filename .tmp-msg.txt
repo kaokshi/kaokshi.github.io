@@ -1,20 +1,7 @@
-Report why a Studio collection failed and derive the order prompts
+Print the collection failure to stdout
 
-The Studio statistics collection has produced no new report since 24
-November: the last successful collection is the seed stored that day, and
-every run after it failed with a bare "workbook_invalid" or "session_failed".
-The reason was never visible, so a broken export could not be told apart
-from a broken report or an expired session.
-
-The importer now prints a fixed reason code to stderr, the sync script
-carries it into the diagnostic, and the browser's own message and the
-failing stage are reported too. Only those messages are used, never the
-report or any page content. The "period_not_selectable" code reaches the
-owner as "the period control was not found in Dzen" instead of being
-hidden behind a generic session failure.
-
-The order prompts follow the channel registry, so a new channel gets its
-own prompt without a second list. The cinema genre keeps its film-specific
-requirements; every other genre asks for original articles.
+The browser failure was written to stderr, which the workflow log did not
+show. The reason now goes to stdout next to the result, so the failing
+stage and its message are visible in the run.
 
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>

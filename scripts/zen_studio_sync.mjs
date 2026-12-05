@@ -271,8 +271,10 @@ export async function cloudSession({client, state, states, routes, scan, now = D
   // reported instead when there is one.
   error = failure?.message === "session_failed" ? browserFailure(failure)
    : SAFE.has(failure?.message) ? failure.message : browserFailure(failure);
-  console.error("studio_browser_failure:" + error);
-  console.error("studio_browser_stack:" + String(failure?.stack || "").split(String.fromCharCode(10)).slice(0, 4).join(" | ").slice(0, 400));
+  // The reason goes to stdout next to the result: the workflow log shows it.
+  console.log(JSON.stringify({studio_failure: "browser", code: error,
+   detail: String(failure?.message || "").split(String.fromCharCode(10))[0].slice(0, 160),
+   stage: String(failure?.stack || "").split(String.fromCharCode(10)).slice(1, 4).join(" | ").slice(0, 300)}));
  }
  let closed = !attempted;
  if (sessionId) {
