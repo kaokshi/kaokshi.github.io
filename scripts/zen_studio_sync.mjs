@@ -314,6 +314,15 @@ async function scanStudio(context, {selected, path, name}, step, contextFor = {}
    if (!opened || !await step(() => selectDailyPeriod(page))) {
     const seen = await step(() => periodLabelsOnPage(page));
     console.log(JSON.stringify({studio_period_labels: seen}));
+    // Dzen offers a custom range under its own wording. That dialog holds the
+    // date fields, so it is reported when the daily option is absent.
+    const custom = page.getByText(CUSTOM_PERIOD, {exact: true}).filter({visible: true});
+    if (await custom.count() === 1) {
+     await custom.first().click({timeout: 4000, noWaitAfter: true});
+     await step(() => pause(500));
+     const fields = await step(() => periodLabelsOnPage(page, 40, 8000));
+     console.log(JSON.stringify({studio_custom_period: fields}));
+    }
     throw Error("period_not_selectable");
    }
    try { bytes = await step(() => workbook(page.context(), page, path, name)); }
@@ -448,6 +457,8 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
 // unambiguous daily option exists the run fails closed: a monthly report must
 // never be shown as a daily one.
 export const DAILY_PERIOD_LABELS = Object.freeze(["За день", "Сегодня", "1 день", "День"]);
+// Dzen offers a custom date range under this wording.
+export const CUSTOM_PERIOD = "Другой период";
 
 // The exact wording of Dzen's period control is not verified from the live
 // page, so the labels can be corrected through the environment without a code

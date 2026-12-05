@@ -1,12 +1,8 @@
-Open Dzen's period menu before choosing the day
+Report the custom date range Dzen offers
 
-The period is a closed control that shows the current window, for example
-"30 days", and the choices live inside the menu it opens. The daily option
-was therefore never visible on the page, which is why the collection
-refused to continue.
-
-The control is now opened first and the day chosen from the menu. The
-pattern is anchored, so the report table and the export control are not
-mistaken for it.
+Dzen's period menu offers 7, 14, 30 and 90 days, all time and a custom
+range, but no single day. The custom dialog holds the date fields, so it
+is opened and reported when the daily option is absent, which shows
+whether a one-day window can be entered there.
 
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
