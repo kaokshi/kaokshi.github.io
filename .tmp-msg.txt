@@ -1,7 +1,7 @@
-Report the browser's own reason for a failed collection
+Report the failing stage of a Studio collection
 
-The bare session_failed came from a known code, so the browser's message
-was never reported. The reason is now carried into the diagnostic, with
-only the failure's own text and never the page content.
+A collection that failed for a concrete reason reported only "session_failed",
+which said nothing about where it stopped. The stage of the failure is now
+in the diagnostic as well, so the next run names the step that broke.
 
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>

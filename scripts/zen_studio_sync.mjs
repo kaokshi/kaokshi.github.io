@@ -272,6 +272,7 @@ export async function cloudSession({client, state, states, routes, scan, now = D
   error = failure?.message === "session_failed" ? browserFailure(failure)
    : SAFE.has(failure?.message) ? failure.message : browserFailure(failure);
   console.error("studio_browser_failure:" + error);
+  console.error("studio_browser_stack:" + String(failure?.stack || "").split(String.fromCharCode(10)).slice(0, 4).join(" | ").slice(0, 400));
  }
  let closed = !attempted;
  if (sessionId) {
