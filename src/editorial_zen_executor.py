@@ -1087,7 +1087,20 @@ def execute(core, article, token, *, target=None, transport=call, balance=credit
             if frozen is not None:
                 history["titles"] = json.loads(frozen)
         index = ImageIndex(SimpleNamespace(root=path, lock=Lock(), save=lambda: None), photos)
-        catalogue = json.loads((ROOT / "config/editorial_science_sources.json").read_text())
+        # The science catalogue lives in the private store, so a refreshed list
+        # of verified topics never has to be published with the source code.
+        # The checked-in file stays the fallback for a store without one.
+        catalogue = None
+        private = core.store.read("sources/science.json")[0]
+        if private is not None:
+            try:
+                rows = json.loads(private)
+            except ValueError:
+                rows = None
+            if isinstance(rows, list) and rows:
+                catalogue = rows
+        if catalogue is None:
+            catalogue = json.loads((ROOT / "config/editorial_science_sources.json").read_text())
         try:
             # Orders keep the length policy pinned at submission (legacy orders: v1).
             with length_policy(session.plan.get("lengthPolicy", DEFAULT_POLICY)):
