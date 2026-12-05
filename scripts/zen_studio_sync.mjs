@@ -323,6 +323,17 @@ async function scanStudio(context, {selected, path, name}, step, contextFor = {}
       .trim()).filter(value => value && value.length <= 40).slice(0, 40));
     console.log(JSON.stringify({studio_range_controls: controls}));
    }
+   if (opened && ranged) {
+    // Dzen has no one-day preset, so the same date is typed into both ends of
+    // the range. The importer still refuses a report whose printed window is
+    // longer than one day.
+    const day = new Date().toISOString().slice(0, 10);
+    if (await step(() => typeDailyRange(page, day))) {
+     await step(() => sleep(500));
+     const shown = await step(() => periodLabelsOnPage(page, 24, 6000));
+     console.log(JSON.stringify({studio_range_after: shown}));
+    }
+   }
    if (!opened || !ranged || !await step(() => selectDailyPeriod(page))) {
     const seen = await step(() => periodLabelsOnPage(page));
     console.log(JSON.stringify({studio_period_labels: seen}));
@@ -531,7 +542,45 @@ export async function openPeriodRange(page, {pause = sleep, attempts = 8} = {}) 
 
 // The range dialog holds two date fields. They are typed by their own
 // placeholder or label, so the wording is not guessed.
-export const DATE_FIELD = /^(с даты|по дату|from|to|начало|конец)/i;
+export const DATE_FIELD = /(с даты|по дату|from|to|начало|конец|дат)/i;
+
+// A single day is entered by typing the same date into both ends of the range.
+// The wording of the field is not verified, so both the plain and the Russian
+// date forms are tried, and the field's own value is checked afterwards.
+export function dateForms(day) {
+ const [year, month, date] = String(day).split("-");
+ if (!year || !month || !date) return [day];
+ return [day, `${date}.${month}.${year}`, `${date}/${month}/${year}`];
+}
+
+export async function typeDailyRange(page, day, {timeout = 8000} = {}) {
+ const fields = page.locator("input").filter({visible: true});
+ const count = await fields.count();
+ const filled = [];
+ const forms = dateForms(day);
+ for (let i = 0; i < count; i++) {
+  const field = fields.nth(i);
+  const hint = (await field.getAttribute("placeholder").catch(() => "")) || "";
+  const label = (await field.getAttribute("aria-label").catch(() => "")) || "";
+  if (!DATE_FIELD.test(hint + " " + label)) continue;
+  for (const form of forms) {
+   await field.fill(form).catch(() => {});
+   const value = await field.inputValue().catch(() => "");
+   if (value && value === form) break;
+  }
+  filled.push(i);
+ }
+ if (!filled.length) return false;
+ // The range is applied by its own confirm control.
+ for (const name of ["Применить", "Показать", "Показать отчёт", "OK", "ОК"]) {
+  const button = page.getByRole("button", {name, exact: true}).filter({visible: true});
+  if (await button.count() === 1) {
+   await button.first().click({timeout: 4000, noWaitAfter: true});
+   return true;
+  }
+ }
+ return true;
+}
 
 export async function dateFieldValues(page, {timeout = 8000} = {}) {
  try {

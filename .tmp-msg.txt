@@ -1,0 +1,11 @@
+Enter the daily window through the range dialog
+
+Dzen offers no one-day preset, so the same date is typed into both ends
+of the range. The wording of the date field is not verified, so the plain
+and the Russian date forms are both tried and the field's own value is
+checked afterwards.
+
+The importer still refuses a report whose printed window is longer than
+one day, so a wrong entry cannot become a daily figure.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>

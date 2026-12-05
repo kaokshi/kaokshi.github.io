@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import {AnalyticsHandler, DAILY_MS, RESERVATION_MS, STUDIO_CHANNELS, studioBridge} from "./studio-analytics.mjs";
 import {openStudioState, sealStudioState} from "./studio-auth.mjs";
 import {assertStudio, cloudSession, confirmReportMenu, dailyPeriodLabels, openPeriodControl,
-                PERIOD_CONTROL, routeConfig, selectDailyPeriod, syncStudio} from "../scripts/zen_studio_sync.mjs";
+                PERIOD_CONTROL, routeConfig, selectDailyPeriod, syncStudio, typeDailyRange} from "../scripts/zen_studio_sync.mjs";
 import {miniApp} from "./miniapp.mjs";
 import {HTML, CSS, JS} from "./ui.mjs";
 
@@ -264,6 +264,27 @@ test("the period control is recognised by the window it shows", () => {
  assert.equal(PERIOD_CONTROL.test("Отчёт"), false);
  assert.equal(PERIOD_CONTROL.test("Данные в таблице за период по 3 декабря"), false);
  assert.equal(PERIOD_CONTROL.test("Всего за 30 дней"), false);
+});
+
+test("the daily range is typed into both date fields", async () => {
+ const filled = [];
+ const fields = [{placeholder: "с даты", ariaLabel: ""}, {placeholder: "по дату", ariaLabel: ""},
+                 {placeholder: "Поиск публикаций", ariaLabel: ""}];
+ const values = new Map();
+ const page = {
+  locator: () => ({filter: () => ({count: async () => fields.length,
+   nth: i => ({getAttribute: async name => name === "placeholder" ? fields[i].placeholder : fields[i].ariaLabel,
+               fill: async value => { filled.push([i, value]); values.set(i, value); },
+               inputValue: async () => values.get(i) || ""})})}),
+  getByRole: () => ({filter: () => ({count: async () => 0})})};
+ assert.equal(await typeDailyRange(page, "2026-12-05"), true);
+ // Only the two date fields are filled; the search field is left alone.
+ assert.deepEqual(filled, [[0, "2026-12-05"], [1, "2026-12-05"]]);
+ // Without a date field nothing is typed and the window is not changed.
+ const none = {locator: () => ({filter: () => ({count: async () => 1,
+   nth: () => ({getAttribute: async () => "Поиск публикаций", fill: async () => {},
+               inputValue: async () => ""})})})};
+ assert.equal(await typeDailyRange(none, "2026-12-05"), false);
 });
 
 test("the period control is opened before the day is chosen", async () => {
