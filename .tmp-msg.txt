@@ -1,0 +1,8 @@
+Open the date range of the statistics window
+
+Dzen offers no one-day preset, but the window control shows the chosen
+range as two dates and opens the range dialog when clicked. The range is
+now opened, and its fields are reported so the daily window can be
+entered exactly.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>

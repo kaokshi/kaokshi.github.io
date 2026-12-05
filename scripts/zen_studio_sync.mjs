@@ -311,7 +311,9 @@ async function scanStudio(context, {selected, path, name}, step, contextFor = {}
    // The window is a closed control: it shows the current one and opens a
    // menu with the others.
    const opened = await step(() => openPeriodControl(page));
-   if (!opened || !await step(() => selectDailyPeriod(page))) {
+   // A preset of one day does not exist, so the window is set by its dates.
+   const ranged = await step(() => openPeriodRange(page));
+   if (!opened || !ranged || !await step(() => selectDailyPeriod(page))) {
     const seen = await step(() => periodLabelsOnPage(page));
     console.log(JSON.stringify({studio_period_labels: seen}));
     // Dzen offers a custom range under its own wording. That dialog holds the
@@ -335,6 +337,17 @@ async function scanStudio(context, {selected, path, name}, step, contextFor = {}
       .evaluateAll(nodes => nodes.map(node => (node.innerText || node.getAttribute("aria-label") || "")
        .trim()).filter(value => value && value.length <= 40).slice(0, 40));
      console.log(JSON.stringify({studio_custom_controls: controls}));
+     // The range dialog holds the two date fields; their names and
+     // placeholders show how the daily window is entered.
+     const rangeInputs = await page.locator("input").evaluateAll(nodes => nodes.map(node => ({
+      type: node.getAttribute("type") || "", name: node.getAttribute("name") || "",
+      placeholder: node.getAttribute("placeholder") || "", ariaLabel: node.getAttribute("aria-label") || "",
+      value: node.value || ""})));
+     console.log(JSON.stringify({studio_range_inputs: rangeInputs}));
+     const rangeControls = await page.locator("button, [role=button], [role=radio], label")
+      .evaluateAll(nodes => nodes.map(node => (node.innerText || node.getAttribute("aria-label") || "")
+       .trim()).filter(value => value && value.length <= 40).slice(0, 40));
+     console.log(JSON.stringify({studio_range_controls: rangeControls}));
     }
     throw Error("period_not_selectable");
    }
@@ -486,6 +499,25 @@ export function dailyPeriodLabels(env = process.env) {
 // The period is a closed control that shows the current window, for example
 // "30 дней". The choices live inside the menu it opens.
 export const PERIOD_CONTROL = /^\d+\s*(дн(?:ей|я|ь)?|день|недел(?:ь|я|и)?|месяц(?:а)?|год(?:а)?)$/iu;
+
+// The window control shows the chosen range as two dates, for example
+// "06 нояб — 05 дек 2026". Clicking it opens the date range.
+export const PERIOD_RANGE = /\d{1,2}\s+\p{L}{1,4}\s*[—-]\s*\d{1,2}\s+\p{L}{1,4}\s+\d{4}/u;
+
+export async function openPeriodRange(page, {pause = sleep, attempts = 8} = {}) {
+ for (let i = 0; i < attempts; i++) {
+  const control = page.getByText(PERIOD_RANGE).filter({visible: true});
+  const count = await control.count();
+  if (count === 1) {
+   await control.first().click({timeout: 4000, noWaitAfter: true});
+   await pause(400);
+   return true;
+  }
+  if (count > 1) return false;
+  await pause(250);
+ }
+ return false;
+}
 
 export async function openPeriodControl(page, {pause = sleep, attempts = 8} = {}) {
  for (let i = 0; i < attempts; i++) {
