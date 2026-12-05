@@ -8,7 +8,10 @@ const LEASE_MS = 180000;
 const METRICS = ["impressions", "opens", "reads_and_views", "watch_minutes", "comments", "subscriptions", "likes"];
 const ERRORS = new Set(["auth_missing", "invalid_auth", "auth_expired", "challenge", "route_unconfigured",
  "channel_mismatch", "export_unverified", "download_failed", "workbook_invalid", "quota_unknown",
- "quota_low", "active_session", "session_failed", "closure_unconfirmed", "sync_failed", "auth_revoked"]);
+ "quota_low", "active_session", "session_failed", "closure_unconfirmed", "sync_failed", "auth_revoked",
+ // The period control of Dzen was not found: the daily window could not be
+ // selected, so no report was exported.
+ "period_not_selectable"]);
 const INIT = {auth: "missing", acceptance: 0, notification: null, latest: {}, lastSuccess: null};
 const noStore = {"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"};
 const reply = (body, status = 200) => Response.json(body, {status, headers: noStore});

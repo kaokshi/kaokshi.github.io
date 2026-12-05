@@ -116,4 +116,7 @@ jobs:
           DZEN_CINEMA_STATS_URL: ${{ secrets.DZEN_CINEMA_STATS_URL }}
           DZEN_STUDIO_EXPORT_PATH: ${{ vars.DZEN_STUDIO_EXPORT_PATH }}
           DZEN_STUDIO_EXPORT_LABEL: ${{ vars.DZEN_STUDIO_EXPORT_LABEL }}
+          # The visible wording of Dzen's period control, separated by a pipe.
+          # Empty keeps the built-in labels.
+          DZEN_STUDIO_DAILY_PERIOD_LABELS: ${{ vars.DZEN_STUDIO_DAILY_PERIOD_LABELS }}
         run: node scripts/zen_studio_sync.mjs

@@ -21,5 +21,9 @@ if __name__ == "__main__":
         print(json.dumps(compact_report(sys.stdin.buffer.read(MAX_BYTES + 1), channel, channel_id,
                                         period_days),
                          separators=(",", ":"), allow_nan=False))
-    except Exception:
+    except Exception as exc:
+        # The reason goes to stderr as a fixed code, so a failing collection can
+        # be diagnosed without printing the report or any private content.
+        reason = str(exc) if isinstance(exc, ValueError) else type(exc).__name__
+        print("studio_import_rejected:" + reason[:80], file=sys.stderr)
         raise SystemExit(1)

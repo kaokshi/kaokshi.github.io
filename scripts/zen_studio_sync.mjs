@@ -21,7 +21,7 @@ const UTC = now => new Date(now).toISOString().slice(0, 10);
 const SAFE = new Set(["auth_missing", "invalid_auth", "auth_expired", "challenge", "route_unconfigured",
  "channel_mismatch", "export_unverified", "download_failed", "workbook_invalid", "quota_unknown", "quota_low",
  "active_session", "session_failed", "closure_unconfirmed", "sync_failed", "auth_revoked", "acceptance_required",
- "duplicate_run", "studio_unavailable"]);
+ "duplicate_run", "studio_unavailable", "period_not_selectable"]);
 
 export function workerOrigin(value) {
  const url = new URL(value);
@@ -200,18 +200,27 @@ export async function workbook(context, page, path, name, origin = ORIGIN) {
 
 export async function importWorkbook(bytes, channel, expectedId, periodDays = PERIOD_DAYS) {
  const child = spawn("python", ["-m", "src.zen_dzen_sync_import", channel, expectedId, String(periodDays)],
-                     {stdio: ["pipe", "pipe", "ignore"]});
+                     {stdio: ["pipe", "pipe", "pipe"]});
  const output = [];
+ const errors = [];
  const deadline = setTimeout(() => child.kill(), 3500);
  try {
   child.stdout.on("data", data => output.push(data));
+  // The importer prints a fixed reason code, so a failing collection can be
+  // diagnosed without the report or any private content.
+  child.stderr.on("data", data => errors.push(data));
   child.stdin.on("error", () => {});
   child.stdin.end(bytes);
   const [code] = await once(child, "close");
-  if (code !== 0) throw Error("workbook_invalid");
+  if (code !== 0) {
+   const reason = Buffer.concat(errors).toString("utf8").trim().split(String.fromCharCode(10)).pop() || "";
+   throw Error(reason.startsWith("studio_import_rejected:") ? reason : "workbook_invalid");
+  }
   return JSON.parse(Buffer.concat(output).toString("utf8"));
- } catch { throw Error("workbook_invalid"); }
- finally { clearTimeout(deadline); }
+ } catch (failure) {
+  throw Error(failure instanceof Error && failure.message.startsWith("studio_import_rejected:")
+   ? failure.message : "workbook_invalid");
+ } finally { clearTimeout(deadline); }
 }
 
 function bounded(task, limit) {
@@ -220,6 +229,16 @@ function bounded(task, limit) {
  return Promise.race([Promise.resolve().then(task), new Promise((_, reject) => {
   timer = setTimeout(() => reject(Error("session_failed")), limit);
  })]).finally(() => clearTimeout(timer));
+}
+
+// The browser failure is named so a broken collection can be diagnosed. Only
+// the failure's own message is used, never the page content.
+function browserFailure(failure) {
+ if (failure && typeof failure.message === "string") {
+  const first = failure.message.split(String.fromCharCode(10)).find(line => line.trim());
+  if (first && first.length < 120) return "browser_failed:" + first.replace(/[^a-zA-Z0-9 _.:/-]/g, "");
+ }
+ return "browser_failed:unknown";
 }
 
 export async function cloudSession({client, state, states, routes, scan, now = Date.now, pause = sleep}) {
@@ -247,7 +266,14 @@ export async function cloudSession({client, state, states, routes, scan, now = D
   }
   const first = contexts.values().next().value;
   rows = await step(() => scan(first, routes, step, contextFor));
- } catch (failure) { error = SAFE.has(failure?.message) ? failure.message : "session_failed"; }
+ } catch (failure) {
+  // A bare session_failed hides the reason, so the browser's own message is
+  // reported instead when there is one.
+  error = failure?.message === "session_failed" ? browserFailure(failure)
+   : SAFE.has(failure?.message) ? failure.message : browserFailure(failure);
+  console.error("studio_browser_failure:" + error);
+  console.error("studio_browser_stack:" + String(failure?.stack || "").split(String.fromCharCode(10)).slice(0, 4).join(" | ").slice(0, 400));
+ }
  let closed = !attempted;
  if (sessionId) {
   try {
@@ -369,7 +395,11 @@ export async function syncStudio({mode, env, request, client, scan = scanStudio,
   error = result.error;
   rows = result.rows;
   channelIds = Object.fromEntries(Object.entries(routes.selected).map(([channel, route]) => [channel, route.id]));
- } catch (failure) { error = SAFE.has(failure?.message) ? failure.message : "sync_failed"; }
+ } catch (failure) {
+  error = SAFE.has(failure?.message) ? failure.message : "sync_failed";
+  console.log(JSON.stringify({studio_failure: "sync_stage", code: error,
+   detail: String(failure?.message || "").slice(0, 160)}));
+ }
  if (claimed) {
   try {
    const finish = await request("finish", {run, closed: report.closed, elapsedMs: report.elapsedMs,
@@ -410,7 +440,17 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
 // never be shown as a daily one.
 export const DAILY_PERIOD_LABELS = Object.freeze(["За день", "Сегодня", "1 день", "День"]);
 
-export async function selectDailyPeriod(page, {labels = DAILY_PERIOD_LABELS, pause = sleep,
+// The exact wording of Dzen's period control is not verified from the live
+// page, so the labels can be corrected through the environment without a code
+// change. An empty or unparsable value keeps the verified default.
+export function dailyPeriodLabels(env = process.env) {
+ const raw = (env.DZEN_STUDIO_DAILY_PERIOD_LABELS || "").trim();
+ if (!raw) return DAILY_PERIOD_LABELS;
+ const labels = raw.split("|").map(label => label.trim()).filter(Boolean);
+ return labels.length ? Object.freeze(labels) : DAILY_PERIOD_LABELS;
+}
+
+export async function selectDailyPeriod(page, {labels = dailyPeriodLabels(), pause = sleep,
                                                 attempts = 10} = {}) {
   // The control that holds the current period is the one that offers the
   // period options; the export control repeats its own label, so it is left
