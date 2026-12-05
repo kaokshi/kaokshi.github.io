@@ -1,7 +1,0 @@
-Describe the controls of the custom range
-
-A date field can be hidden behind a control, so the whole form is
-described by its own labels and placeholders. Only the wording is
-collected.
-
-Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
