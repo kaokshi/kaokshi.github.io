@@ -1,8 +1,7 @@
-Report the custom date range Dzen offers
+Report the date fields of the custom range
 
-Dzen's period menu offers 7, 14, 30 and 90 days, all time and a custom
-range, but no single day. The custom dialog holds the date fields, so it
-is opened and reported when the daily option is absent, which shows
-whether a one-day window can be entered there.
+The custom range holds the date fields, so their names and placeholders
+are reported when the daily option is absent. Only the field names are
+collected, never a value.
 
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>

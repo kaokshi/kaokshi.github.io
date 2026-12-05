@@ -322,6 +322,13 @@ async function scanStudio(context, {selected, path, name}, step, contextFor = {}
      await step(() => pause(500));
      const fields = await step(() => periodLabelsOnPage(page, 40, 8000));
      console.log(JSON.stringify({studio_custom_period: fields}));
+     // The date fields of the custom range are reported by their own names and
+     // placeholders, so the daily window can be entered without guessing.
+     const inputs = await page.locator("input").evaluateAll(nodes => nodes.map(node => ({
+      type: node.getAttribute("type") || "", name: node.getAttribute("name") || "",
+      placeholder: node.getAttribute("placeholder") || "", ariaLabel: node.getAttribute("aria-label") || "",
+      value: node.value || ""})));
+     console.log(JSON.stringify({studio_custom_inputs: inputs}));
     }
     throw Error("period_not_selectable");
    }
