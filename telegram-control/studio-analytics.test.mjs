@@ -165,6 +165,38 @@ test("budget exhaustion skips allocation, accounts for unconfirmed time, and kee
  assert.equal((await f.call("refresh", {})).status, 409);
 });
 
+test("the reservation of a timed-out lease is returned", async () => {
+ // An interrupted run cannot be finished, so its reserved time must go back
+ // to the day. Otherwise the daily limit is exhausted by reservations that
+ // were never spent.
+ const storage = new Storage();
+ const env = {ZEN_STUDIO_SYNC_ENABLED: "true", ZEN_STUDIO_DISPATCH_TOKEN: "fixture-dispatch",
+  TELEGRAM_OWNER_ID: "42", TELEGRAM_BOT_TOKEN: "fixture-telegram", ZEN_STUDIO_VAULT_KEY: key,
+  DZEN_STUDIO_EXPORT_PATH: "/fixture/export", DZEN_STUDIO_EXPORT_LABEL: "Скачать XLSX"};
+ for (const channel of STUDIO_CHANNELS) env["DZEN_" + channel.toUpperCase() + "_STATS_URL"] = routes[channel];
+ let clock = now;
+ const handler = new AnalyticsHandler({storage}, env, async () => Response.json({ok: true}), () => clock);
+ const call = async (verb, payload) => (await handler.fetch(new Request("https://studio.internal/analytics/" + verb,
+  payload === undefined ? {} : {method: "POST", body: JSON.stringify(payload)}))).json();
+ const status = async () => (await handler.fetch(new Request("https://studio.internal/analytics/status"))).json();
+ const f = {env, storage, body: call, status};
+ await enroll(f);
+ const run = crypto.randomUUID();
+ assert.ok((await f.body("claim", {mode: "science", run})).envelope);
+ const today = new Date(now).toISOString().slice(0, 10);
+ assert.ok((await f.body("reserve", {run, day: today, usedMs: 0})).ok);
+ assert.equal((await status()).quota.remainingMs, DAILY_MS - RESERVATION_MS);
+ // The lease times out without a finish. The next claim returns the reserved
+ // time, because it was never spent.
+ clock = now + 200000;
+ const next = crypto.randomUUID();
+ assert.ok((await f.body("claim", {mode: "science", run: next})).envelope);
+ assert.equal((await status()).quota.remainingMs, DAILY_MS);
+ // The next reservation books the time again.
+ assert.ok((await f.body("reserve", {run: next, day: today, usedMs: 0})).ok);
+ assert.equal((await status()).quota.remainingMs, DAILY_MS - RESERVATION_MS);
+});
+
 test("expiry notifies once, challenge stops, and an uncertain close blocks the next lease", async () => {
  const f = fixture();
  await enroll(f);

@@ -171,7 +171,17 @@ export class AnalyticsHandler {
     case "/analytics/claim": {
      const mode = data.mode;
      if (!(["all", "hourly"].includes(mode) || validChannel(mode)) || !id(data.run)) return {status: 400, error: "invalid_request"};
-     if (state.lease?.expires <= now && !state.lease.reserved) delete state.lease;
+     if (state.lease?.expires <= now) {
+      // A lease that timed out cannot be finished, so its reservation is
+      // returned. Without this the reserved time of every interrupted run
+      // stays booked for the whole day, and the daily limit is exhausted
+      // long before the time is actually spent.
+      if (state.lease.reserved && state.reservations?.day === day(now)) {
+       state.reservations.ms = Math.max(0, state.reservations.ms - RESERVATION_MS);
+       state.lease.reserved = false;
+      }
+      if (!state.lease.reserved) delete state.lease;
+     }
      if (state.lease || state.closeHold) return {status: 409, error: "closure_unconfirmed"};
      if (await tx.get("run:" + data.run)) return {status: 409, error: "duplicate_run"};
      const vault = await tx.get("vault");
