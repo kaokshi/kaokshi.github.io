@@ -1,6 +1,0 @@
-Name the stage of a failed Studio collection
-
-The failure could also come from the enclosing step, where it surfaced as
-a bare code. The stage is now reported alongside the result.
-
-Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>

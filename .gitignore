@@ -5,3 +5,4 @@ verification-site/
 __pycache__/
 *.py[cod]
 .pytest_cache/
+.tmp-*.txt
