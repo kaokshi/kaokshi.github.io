@@ -21,7 +21,7 @@ const UTC = now => new Date(now).toISOString().slice(0, 10);
 const SAFE = new Set(["auth_missing", "invalid_auth", "auth_expired", "challenge", "route_unconfigured",
  "channel_mismatch", "export_unverified", "download_failed", "workbook_invalid", "quota_unknown", "quota_low",
  "active_session", "session_failed", "closure_unconfirmed", "sync_failed", "auth_revoked", "acceptance_required",
- "duplicate_run", "studio_unavailable"]);
+ "duplicate_run", "studio_unavailable", "period_not_selectable"]);
 
 export function workerOrigin(value) {
  const url = new URL(value);
