@@ -2,7 +2,8 @@ import {test} from "node:test";
 import assert from "node:assert/strict";
 import {AnalyticsHandler, DAILY_MS, RESERVATION_MS, STUDIO_CHANNELS, studioBridge} from "./studio-analytics.mjs";
 import {openStudioState, sealStudioState} from "./studio-auth.mjs";
-import {assertStudio, cloudSession, confirmReportMenu, routeConfig, syncStudio} from "../scripts/zen_studio_sync.mjs";
+import {assertStudio, cloudSession, confirmReportMenu, dailyPeriodLabels, routeConfig,
+                selectDailyPeriod, syncStudio} from "../scripts/zen_studio_sync.mjs";
 import {miniApp} from "./miniapp.mjs";
 import {HTML, CSS, JS} from "./ui.mjs";
 
@@ -252,6 +253,33 @@ test("statistics uses the existing themed app, owner endpoint and accessible con
  assert.match(CSS, /\.analytics-metrics[^}]+var\(--txt\)/);
  assert.match(JS, /\/api\/analytics\/refresh/);
  assert.doesNotThrow(() => new Function(JS));
+});
+
+test("the daily period is selected only when one visible option matches", async () => {
+ // A stub of the page API: a label is visible only when it is listed, and a
+ // label listed twice is ambiguous.
+ const page = labels => {
+  const clicks = [];
+  return {clicks, getByText: text => ({filter: () => ({
+    count: async () => labels.filter(label => label === text).length,
+    first: () => ({click: async () => clicks.push(text)})})})};
+ };
+ const pause = async () => {};
+ const single = page(["За день"]);
+ assert.equal(await selectDailyPeriod(single, {pause}), true);
+ assert.deepEqual(single.clicks, ["За день"]);
+ // No daily option at all: the run fails closed instead of exporting a monthly
+ // report and presenting it as a daily one.
+ const none = page(["За месяц"]);
+ assert.equal(await selectDailyPeriod(none, {pause}), false);
+ assert.deepEqual(none.clicks, []);
+ // An ambiguous label is not clicked either.
+ const twice = page(["За день", "За день"]);
+ assert.equal(await selectDailyPeriod(twice, {pause}), false);
+ assert.deepEqual(twice.clicks, []);
+ // The wording can be corrected through the environment without a code change.
+ assert.deepEqual(dailyPeriodLabels({DZEN_STUDIO_DAILY_PERIOD_LABELS: "Сутки|День"}), ["Сутки", "День"]);
+ assert.deepEqual(dailyPeriodLabels({DZEN_STUDIO_DAILY_PERIOD_LABELS: "  "}), dailyPeriodLabels({}));
 });
 
 test("Dzen report menu: confirm exactly one other same-label item, refuse ambiguity", async () => {
