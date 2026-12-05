@@ -1,8 +1,7 @@
-Name the browser failure in a Studio collection
+Report the browser's own reason for a failed collection
 
-A broken browser session was reported as a bare "session_failed", so a
-collection that failed for a concrete reason could not be told apart from
-one that timed out. The failure's own message is now carried into the
-diagnostic. Only that message is used, never the page content.
+The bare session_failed came from a known code, so the browser's message
+was never reported. The reason is now carried into the diagnostic, with
+only the failure's own text and never the page content.
 
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>

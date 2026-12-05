@@ -267,8 +267,10 @@ export async function cloudSession({client, state, states, routes, scan, now = D
   const first = contexts.values().next().value;
   rows = await step(() => scan(first, routes, step, contextFor));
  } catch (failure) {
-  error = SAFE.has(failure?.message) ? failure.message
-   : browserFailure(failure);
+  // A bare session_failed hides the reason, so the browser's own message is
+  // reported instead when there is one.
+  error = failure?.message === "session_failed" ? browserFailure(failure)
+   : SAFE.has(failure?.message) ? failure.message : browserFailure(failure);
   console.error("studio_browser_failure:" + error);
  }
  let closed = !attempted;
