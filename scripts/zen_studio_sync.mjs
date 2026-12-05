@@ -329,6 +329,12 @@ async function scanStudio(context, {selected, path, name}, step, contextFor = {}
       placeholder: node.getAttribute("placeholder") || "", ariaLabel: node.getAttribute("aria-label") || "",
       value: node.value || ""})));
      console.log(JSON.stringify({studio_custom_inputs: inputs}));
+     // A date field can be hidden behind a control, so the whole form is
+     // described by its own labels and placeholders.
+     const controls = await page.locator("button, [role=button], [role=radio], [role=combobox], label")
+      .evaluateAll(nodes => nodes.map(node => (node.innerText || node.getAttribute("aria-label") || "")
+       .trim()).filter(value => value && value.length <= 40).slice(0, 40));
+     console.log(JSON.stringify({studio_custom_controls: controls}));
     }
     throw Error("period_not_selectable");
    }

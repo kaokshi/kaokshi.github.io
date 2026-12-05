@@ -1,6 +1,7 @@
-Fix the wait in the custom range report
+Describe the controls of the custom range
 
-The wait referred to a name that does not exist in that scope, so the
-diagnostic of the custom range never ran.
+A date field can be hidden behind a control, so the whole form is
+described by its own labels and placeholders. Only the wording is
+collected.
 
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
