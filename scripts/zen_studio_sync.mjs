@@ -14,6 +14,8 @@ const CAP = 60000;
 const KEEP_ALIVE = 10000;
 const WORK = 33000;
 const STATS_VIEW = "?statType=publications";
+// The owner sees the daily figure by default, not the three-month window.
+const PERIOD_DAYS = 1;
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 const UTC = now => new Date(now).toISOString().slice(0, 10);
 const SAFE = new Set(["auth_missing", "invalid_auth", "auth_expired", "challenge", "route_unconfigured",
@@ -196,8 +198,9 @@ export async function workbook(context, page, path, name, origin = ORIGIN) {
  }
 }
 
-export async function importWorkbook(bytes, channel, expectedId) {
- const child = spawn("python", ["-m", "src.zen_dzen_sync_import", channel, expectedId], {stdio: ["pipe", "pipe", "ignore"]});
+export async function importWorkbook(bytes, channel, expectedId, periodDays = PERIOD_DAYS) {
+ const child = spawn("python", ["-m", "src.zen_dzen_sync_import", channel, expectedId, String(periodDays)],
+                     {stdio: ["pipe", "pipe", "ignore"]});
  const output = [];
  const deadline = setTimeout(() => child.kill(), 3500);
  try {
@@ -275,6 +278,9 @@ async function scanStudio(context, {selected, path, name}, step, contextFor = {}
   let bytes;
   try {
    await step(() => dismissOverlays(page));
+   // The daily window is selected before the report is exported, and the
+   // importer refuses any workbook whose printed period is longer.
+   if (!await step(() => selectDailyPeriod(page))) throw Error("period_not_selectable");
    try { bytes = await step(() => workbook(page.context(), page, path, name)); }
    catch (failure) {
     // An onboarding dialog can appear after the page is ready and cover the control.
@@ -285,7 +291,7 @@ async function scanStudio(context, {selected, path, name}, step, contextFor = {}
   }
   catch (error) { await step(() => assertStudio(page, route)); throw error; }
   await step(() => assertStudio(page, route));
-  return step(() => importWorkbook(bytes, channel, route.id));
+  return step(() => importWorkbook(bytes, channel, route.id, PERIOD_DAYS));
  }));
 }
 
@@ -392,4 +398,30 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
    error: SAFE.has(error?.message) ? error.message : "sync_failed"}));
   process.exitCode = 1;
  });
+}
+
+// The statistics window Dzen shows by default covers three months. The owner
+// asked for the daily figure, so the period control is set to one day before
+// the report is exported.
+//
+// The exact wording of Dzen's period control is not verified, so the control is
+// located by its own visible text and every candidate is confirmed. When no
+// unambiguous daily option exists the run fails closed: a monthly report must
+// never be shown as a daily one.
+export const DAILY_PERIOD_LABELS = Object.freeze(["За день", "Сегодня", "1 день", "День"]);
+
+export async function selectDailyPeriod(page, {labels = DAILY_PERIOD_LABELS, pause = sleep,
+                                                attempts = 10} = {}) {
+  // The control that holds the current period is the one that offers the
+  // period options; the export control repeats its own label, so it is left
+  // alone.
+  for (const label of labels) {
+    const option = page.getByText(label, {exact: true}).filter({visible: true});
+    const count = await option.count();
+    if (count !== 1) continue;
+    await option.first().click({timeout: 4000, noReturnWait: true});
+    await pause(300);
+    return true;
+  }
+  return false;
 }

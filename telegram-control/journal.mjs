@@ -1,5 +1,6 @@
 // Private append-only editorial review log; never drives paid generation or publication.
-const CHANNELS=new Set(["legends","science","cinema"]);
+import {CHANNELS as CHANNEL_KEYS} from "./editorial-channels.mjs";
+const CHANNELS=new Set(CHANNEL_KEYS);
 const ACTIONS=new Set(["approve","revise"]);
 export function validateDecision(data,review){
  if(!data||!ACTIONS.has(data.action)||!CHANNELS.has(data.channel)||!/^[a-f0-9]{40}$/.test(data.revision||"")||!/^[0-9]{8,20}$/.test(data.run||"")||!/^[a-f0-9-]{36}$/.test(data.id||""))return {error:"invalid",status:400};

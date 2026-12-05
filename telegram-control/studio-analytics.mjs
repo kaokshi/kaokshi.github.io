@@ -48,8 +48,12 @@ function project(state, now, enabled) {
  const remainingMs = quota ? Math.max(0, DAILY_MS - quota.usedMs - allocated) : null;
  const busy = !!((state.lease && state.lease.expires > now) || state.requestUntil > now);
  const error = state.lease?.expires <= now ? "closure_unconfirmed" : state.error;
+ // The window length is shown with the figures, so a daily number is never
+ // read as a monthly one.
+ const windowDays = item => (Date.parse(item.end + "T00:00:00Z")
+  - Date.parse(item.start + "T00:00:00Z")) / 86400000 + 1;
  const view = item => item ? {start: item.start, end: item.end, observedAt: item.observedAt,
-  all: item.all, dzen: item.dzen} : null;
+  days: windowDays(item), all: item.all, dzen: item.dzen} : null;
  return {
   authorization: state.auth, acceptedChannels: state.acceptance, lastSuccess: state.lastSuccess,
   lastAttempt: state.lastAttempt || null, error: error || null, notification: state.notification, busy,

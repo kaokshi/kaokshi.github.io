@@ -11,10 +11,10 @@ import zipfile
 from datetime import date, datetime, timedelta
 from xml.etree import ElementTree as ET
 
-# Channel titles as printed in Studio workbooks, from the shared channel registry
-# (config/zen_studio_channels.json, kept identical to telegram-control/studio-channels.mjs).
-CHANNELS = {row["key"]: row["title"] for row in json.loads(
-    (Path(__file__).resolve().parents[1] / "config" / "zen_studio_channels.json").read_text(encoding="utf-8"))["channels"]}
+# Channel titles as printed in Studio workbooks, from the shared channel registry.
+from .editorial_channels import CHANNEL_KEYS, studio_title
+
+CHANNELS = {key: studio_title(key) for key in CHANNEL_KEYS}
 HEADERS = ("Дата публикации", "Платформа", "Тип публикации", "Публикация",
            "Ссылка на публикацию", "Показы", "Открытия", "Дочитывания и просмотры",
            "Время просмотра в минутах", "Комментарии", "Подписки", "Лайки")
@@ -112,9 +112,17 @@ def parse_sheet(rows, channel, name):
             "publications": [publications[k] for k in sorted(publications)],
             "total_minus_publication_sum": {k: totals[k]-sums[k] for k in keys}}
 
-def import_report(data, channel, expected_channel_id=None):
+def import_report(data, channel, expected_channel_id=None, *, period_days=1):
+    """Import one Studio workbook.
+
+    `period_days` is the exact window the owner asked to see. A report whose
+    printed period is longer is refused rather than shown as a shorter one:
+    a daily figure must never be read out of a ninety-day report.
+    """
     if channel not in CHANNELS or not isinstance(data, bytes) or len(data) > MAX_BYTES:
         raise ValueError("invalid_input")
+    if type(period_days) is not int or not 1 <= period_days <= 366:
+        raise ValueError("invalid_period_days")
     with zipfile.ZipFile(io.BytesIO(data)) as z:
         entries = z.infolist()
         if len(entries) > 100 or sum(e.file_size for e in entries) > 50_000_000 or len({e.filename for e in entries}) != len(entries):
@@ -151,6 +159,11 @@ def import_report(data, channel, expected_channel_id=None):
         raise ValueError("sheet_identity_mismatch")
     if expected_channel_id is not None and main["channel_id"] != expected_channel_id:
         raise ValueError("channel_binding_mismatch")
+    # The workbook prints its own window. A report for a longer window must not
+    # be presented as the shorter one the owner asked for.
+    window = (date.fromisoformat(main["end"]) - date.fromisoformat(main["start"])).days + 1
+    if window != period_days:
+        raise ValueError("unexpected_report_period")
     result = {"schema": "zen-dzen-studio/v1", "source": "dzen_studio_xlsx",
               "channel": channel, "period_basis": "event_time", "granularity": "period",
               "channel_binding": "expected_id_matched" if expected_channel_id is not None else "title_and_internal_id_only",

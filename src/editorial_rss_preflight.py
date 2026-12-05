@@ -9,6 +9,7 @@ from .editorial_dzen_transfer import transfer_zip
 from .editorial_memory import digest
 from .editorial_review import canonical
 from .editorial_rss_body import rss_article
+from .editorial_channels import LEGENDS_CHANNELS
 
 
 class PreflightBlocked(ValueError):
@@ -43,7 +44,7 @@ def preflight(article_id, word, report_bytes, rows, image_bytes):
                 or report.get("editorial", {}).get("issues")
                 or report.get("facts", {}).get("issues")
                 or report.get("facts", {}).get("status") not in
-                ({"not_applicable"} if channel == "legends" else {"completed"})):
+                ({"not_applicable"} if channel in LEGENDS_CHANNELS else {"completed"})):
             raise PreflightBlocked("quality_incomplete")
         for row, raw in zip(rows, image_bytes):
             if not isinstance(raw, bytes) or digest(raw) != row["sha256"]:

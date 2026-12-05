@@ -12,7 +12,8 @@ from .editorial_http import NoRedirect
 from .editorial_zen_chat_mailbox import UUID, encode, bridge_read, read_data
 from .editorial_zen_cloud import GitHubStore, STATE
 from .editorial_zen_control import control_guard
-from .editorial_zen_core import Core, CoreBlocked, SCOPED_PILOT_MAIN_CEILING
+from .editorial_zen_core import (Core, CoreBlocked, MAX_ARTICLES_PER_ORDER,
+                              SCOPED_PILOT_MAIN_CEILING)
 from .editorial_zen_dispatch import select_stage
 from .editorial_zen_recovery import (release_blocked_stage, recovery_status, cinema_scoped_release_reason,
                                      release_archived_science_visual)
@@ -91,7 +92,7 @@ def validate(raw):
         articles = row["articles"]
         # A confirmed order holds up to nine articles; the resume request must
         # be able to name every one of them.
-        if (not isinstance(articles, list) or not 1 <= len(articles) <= 9
+        if (not isinstance(articles, list) or not 1 <= len(articles) <= MAX_ARTICLES_PER_ORDER
                 or any(not isinstance(a, str) or not re.fullmatch(r"(cinema|science|legends)/[1-9]", a) for a in articles)
                 or len(set(articles)) != len(articles)
                 or len({a.split("/")[0] for a in articles}) != 1):

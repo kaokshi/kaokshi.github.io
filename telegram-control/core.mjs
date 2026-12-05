@@ -18,13 +18,13 @@ import {readAgentSettings,writeAgentSettings,agentSettingsHistory,AGENT_MODELS,A
 import {chatBilling} from "./account.mjs";
 import {diagnose} from "./diagnostics.mjs";
 import {recoverTimer,recoverInterrupted} from "./recovery.mjs";
+import {CHANNELS} from "./editorial-channels.mjs";
 // ZEN CORE v0.1: persistent owner plan, deterministic cloud scheduler, dry-run only.
 // No calls to RouterAI, editorial workflows, or publishing systems.
-export const CHANNELS=["cinema","legends","science"];
 const MIN=60000,DAY=86400000,MSK=3*60*MIN;
 export const initial=()=>({version:0,timezone:"Europe/Moscow",paused:true,leadMinutes:360,channels:CHANNELS.map(channel=>({channel,enabled:false,times:[]})),updatedAt:null});
 export function validateSchedule(value){
- if(!value||!Array.isArray(value.channels)||value.channels.length!==3||value.timezone!=="Europe/Moscow"||typeof value.paused!=="boolean"||!Number.isInteger(value.leadMinutes)||value.leadMinutes<60||value.leadMinutes>1440)return null;
+ if(!value||!Array.isArray(value.channels)||value.channels.length!==CHANNELS.length||value.timezone!=="Europe/Moscow"||typeof value.paused!=="boolean"||!Number.isInteger(value.leadMinutes)||value.leadMinutes<60||value.leadMinutes>1440)return null;
  const rows=[];
  for(const id of CHANNELS){
   const matches=value.channels.filter(r=>r?.channel===id);if(matches.length!==1)return null;

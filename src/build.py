@@ -18,10 +18,19 @@ else:
 BASE = Path(__file__).resolve().parents[1]
 OUT = BASE / "site"
 ARTICLES = BASE / "content" / "articles"
+# The site follows the shared channel registry, so a new channel gets its
+# page, its feed and its sitemap entry without a second list here.
+if __package__:
+    from .editorial_channels import CHANNEL_KEYS, CHANNELS as REGISTRY
+else:
+    from editorial_channels import CHANNEL_KEYS, CHANNELS as REGISTRY
+
+# The glyph is decoration only and stays outside the registry.
+GLYPHS = {"cinema": "🎬", "legends": "☾", "science": "✦"}
 CHANNELS = {
-    "cinema": ("Кадр за Кадром", "Кино и детали, которые остаются после титров.", "🎬", "#e8bc6a"),
-    "legends": ("Легенды тёмных улиц", "Авторские городские истории с холодком.", "☾", "#c8a9dc"),
-    "science": ("За гранью очевидного", "Наука, космос и необычные явления природы.", "✦", "#79d0e8"),
+    key: (REGISTRY[key]["title"], REGISTRY[key]["blurb"],
+          GLYPHS.get(key, "✦"), REGISTRY[key]["accent"])
+    for key in CHANNEL_KEYS
 }
 def esc(s):
     return html.escape(str(s), quote=True)

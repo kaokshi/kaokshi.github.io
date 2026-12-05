@@ -4,10 +4,10 @@ import json
 from datetime import datetime, timezone
 from .zen_dzen_xlsx import import_report
 
-def import_to_db(db, raw, channel, expected_channel_id):
+def import_to_db(db, raw, channel, expected_channel_id, period_days=1):
     if not expected_channel_id:
         raise ValueError("expected_channel_binding_required")
-    report = import_report(raw, channel, expected_channel_id)
+    report = import_report(raw, channel, expected_channel_id, period_days=period_days)
     db.execute("""CREATE TABLE IF NOT EXISTS studio_snapshots (
         id TEXT PRIMARY KEY, channel TEXT NOT NULL, channel_id TEXT NOT NULL,
         start TEXT NOT NULL, end TEXT NOT NULL, imported_at TEXT NOT NULL,

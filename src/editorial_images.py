@@ -12,6 +12,7 @@ from . import editorial_commons_images as commons
 from .editorial_memory import digest, read_json, write, write_json
 from .editorial_http import Blocked, ProviderError, request
 from .editorial_performance import timed
+from .editorial_channels import CINEMA_CHANNELS, SCIENCE_CHANNELS
 
 COMMONS = ("commons.wikimedia.org", "upload.wikimedia.org")
 NASA = ("images-api.nasa.gov", "images-assets.nasa.gov", "images.nasa.gov")
@@ -49,13 +50,13 @@ def validate_plan(plan, section_count, channel, settings, *, licensed_photos=Fal
         raise Blocked("image_plan_subject")
     sections, descriptions, kinds = set(), set(), set()
     # Mirror the media rules the production route applies in plan_images.
-    if channel == "cinema":
+    if channel in CINEMA_CHANNELS:
         allowed, required = {"photo"}, {"photo"}
-    elif licensed_photos and channel == "science":
+    elif licensed_photos and channel in SCIENCE_CHANNELS:
         allowed, required = {"photo", "diagram"}, {"photo", "diagram"}
     elif licensed_photos:
         allowed, required = {"photo"}, {"photo"}
-    elif channel == "science":
+    elif channel in SCIENCE_CHANNELS:
         allowed, required = {"illustration", "photo", "diagram"}, {"illustration", "photo", "diagram"}
     else:
         allowed, required = {"illustration"}, {"illustration"}

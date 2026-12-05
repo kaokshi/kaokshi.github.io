@@ -4,7 +4,7 @@ import zipfile
 from xml.sax.saxutils import escape
 from src.zen_dzen_xlsx import HEADERS, CHANNELS, import_report
 
-def fixture(channel="science", duplicate=False, wrong_total=False, extra=None):
+def fixture(channel="science", duplicate=False, wrong_total=False, extra=None, start="2026-11-25", end="2026-11-25"):
     out=io.BytesIO()
     with zipfile.ZipFile(out,"w") as z:
         z.writestr("xl/workbook.xml", '<workbook xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="Статистика" r:id="r1"/><sheet name="Дзен" r:id="r2"/>'+(f'<sheet name="{extra}" r:id="r3"/>' if extra else '')+'</sheets></workbook>')
@@ -14,7 +14,7 @@ def fixture(channel="science", duplicate=False, wrong_total=False, extra=None):
             plat="Все платформы" if i==1 else "Дзен"
             total=["Всего",plat,None,None,None,10,2,1,3,0,4,1][:n]
             row=[46349.2,plat,"Статья","Synthetic fixture","https://dzen.ru/media/id/"+"a"*24+"/"+"b"*24,10,2,1,3,0,0,1][:n]
-            table={1:['Публикации канала "'+CHANNELS[channel]+'", по времени события, период 2026-08-29 - 2026-11-26'],3:HEADERS[:n],4:total,5:row}
+            table={1:['Публикации канала "'+CHANNELS[channel]+'", по времени события, период '+start+' - '+end],3:HEADERS[:n],4:total,5:row}
             if duplicate: table[6]=row
             xml='<worksheet><sheetData>'
             for r, vals in table.items():
@@ -37,6 +37,22 @@ class ImportTest(unittest.TestCase):
             self.assertEqual(r["all_platforms"]["publication_count"],1)
             self.assertIsNone(r["ctr"])
             self.assertIsNone(r["revenue"])
+    def test_a_longer_report_window_is_refused(self):
+        # The owner sees the daily figure. A workbook printed for a longer
+        # window must not be accepted as the daily one.
+        with self.assertRaisesRegex(ValueError, "unexpected_report_period"):
+            import_report(fixture(start="2026-08-29", end="2026-11-26"), "science")
+        with self.assertRaisesRegex(ValueError, "unexpected_report_period"):
+            import_report(fixture(start="2026-11-25", end="2026-11-26"), "science")
+        # The exact window the owner asked for is accepted.
+        report = import_report(fixture(), "science", period_days=1)
+        self.assertEqual(report["all_platforms"]["start"], "2026-11-25")
+        self.assertEqual(report["all_platforms"]["end"], "2026-11-25")
+        # A longer window can still be requested explicitly.
+        longer = import_report(fixture(start="2026-11-01", end="2026-11-25"),
+                               "science", period_days=25)
+        self.assertEqual(longer["all_platforms"]["start"], "2026-11-01")
+
     def test_replay(self):
         self.assertEqual(import_report(fixture(),"science")["snapshot_id"],import_report(fixture(),"science")["snapshot_id"])
     def test_binding(self):

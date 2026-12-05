@@ -21,7 +21,10 @@ else:
     from editorial_ai_check import extract_text, ROOT, CONTENT
     from editorial_length import check_html_length
 
-CHANNELS = {"cinema", "legends", "science"}
+from editorial_channels import (CHANNEL_KEYS, CINEMA_CHANNELS, LEGENDS_CHANNELS,
+                                SCIENCE_CHANNELS)
+
+CHANNELS = set(CHANNEL_KEYS)
 STOPWORDS = {"который", "которая", "которые", "потому", "однако", "сейчас", "только", "после", "перед", "через", "когда", "потом", "снова", "можно", "очень", "этого", "также"}
 CLICHES = ("не просто", "на самом деле", "стоит отметить", "важно понимать",
            "в современном мире", "таким образом", "в заключение", "погрузимся в")
@@ -121,16 +124,16 @@ def inspect_article(path):
         problems.append("missing_image_files")
     if imgs and (not article.get("rights_reviewed") or not article.get("rights_basis")):
         problems.append("image_rights_need_manual_review")
-    if channel == "cinema":
+    if channel in CINEMA_CHANNELS:
         # Fact-checking plot details and licensing film stills remain HUMAN tasks.
         if not sources or any(s not in photo_refs for s in imgs):
             problems.append("film_still_source_traceability_incomplete")
         if not article.get("rights_reviewed"):
             problems.append("film_still_rights_unverified")
-    elif channel == "science":
+    elif channel in SCIENCE_CHANNELS:
         if not article_urls(article):
             problems.append("science_sources_not_recorded")
-    elif channel == "legends":
+    elif channel in LEGENDS_CHANNELS:
         if re.search(r"\b(основано на реальных событиях|подлинная история)\b", text.lower()):
             problems.append("fiction_claim_of_reality_review")
     return {

@@ -4,8 +4,8 @@ import sys
 from .zen_dzen_xlsx import MAX_BYTES, import_report
 
 
-def compact_report(data, channel, channel_id):
-    report = import_report(data, channel, channel_id)
+def compact_report(data, channel, channel_id, period_days=1):
+    report = import_report(data, channel, channel_id, period_days=period_days)
     main, dzen = report["all_platforms"], report["dzen_platform"]
     return {"channel": channel, "channelId": channel_id,
             "digest": report["snapshot_id"], "start": main["start"], "end": main["end"],
@@ -14,8 +14,12 @@ def compact_report(data, channel, channel_id):
 
 if __name__ == "__main__":
     try:
-        channel, channel_id = sys.argv[1:]
-        print(json.dumps(compact_report(sys.stdin.buffer.read(MAX_BYTES + 1), channel, channel_id),
+        channel, channel_id = sys.argv[1:3]
+        # The window the owner asked for. A report for a different window is
+        # refused by the importer rather than shown under the wrong label.
+        period_days = int(sys.argv[3]) if len(sys.argv) > 3 else 1
+        print(json.dumps(compact_report(sys.stdin.buffer.read(MAX_BYTES + 1), channel, channel_id,
+                                        period_days),
                          separators=(",", ":"), allow_nan=False))
     except Exception:
         raise SystemExit(1)

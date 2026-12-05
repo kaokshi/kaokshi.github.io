@@ -7,12 +7,11 @@ import re
 from pathlib import Path
 from urllib.parse import urlsplit
 
+from .editorial_channels import CHANNEL_KEYS, channel_title
+
 ROOT = Path(__file__).resolve().parents[1]
-CHANNELS = {
-    "science": "За гранью очевидного",
-    "legends": "Легенды тёмных улиц",
-    "cinema": "Кадр за Кадром",
-}
+
+CHANNELS = {key: channel_title(key) for key in CHANNEL_KEYS}
 
 
 def channel_from_folder(folder):

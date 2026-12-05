@@ -3,7 +3,9 @@ from .editorial_ai_check import CONTENT, ROOT, extract_text
 from .editorial_memory import read_json
 from .editorial_no_repeat import words
 
-CHANNELS = ("legends", "science", "cinema")
+from .editorial_channels import CHANNEL_KEYS
+
+CHANNELS = tuple(CHANNEL_KEYS)
 
 
 def archive(root, exclude_day=None):

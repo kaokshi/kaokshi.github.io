@@ -40,6 +40,7 @@ from .editorial_zen_core import CONFIG, SEEDREAM_EDITOR_PLAN, SEEDREAM_EDITOR_RO
 from .editorial_zen_recovery import release_blocked_stage
 from .editorial_zen_control import configured_guard, configured_account
 from .editorial_seedream_billing import image_bound
+from .editorial_channels import CINEMA_CHANNELS, LEGENDS_CHANNELS
 
 SEED_ROUTE = "/models/" + MODELS["image"] + "/endpoints"
 
@@ -622,7 +623,7 @@ class Session:
         if filename.endswith("-qa.json"):
             filename = "reports/" + digest(data) + "/" + filename
         self.save(filename, data)
-        if filename.endswith("/qwen-plan.json") and self.channel == "legends":
+        if filename.endswith("/qwen-plan.json") and self.channel in LEGENDS_CHANNELS:
             # The paid plan response is already checkpointed. A malformed body must
             # surface as the pipeline's own validation error, not as an uncaught
             # KeyError/ValueError that writes no stage record and repeats forever.
@@ -991,7 +992,7 @@ class Session:
                                 row.get("rights_status") in {"license_metadata_verified",
                                                              "original_programmatic_graphic"} for row in rows),
                   "image_review": True}
-        if self.channel == "cinema":
+        if self.channel in CINEMA_CHANNELS:
             del checks["rights"]
             evidence = json.loads(self.read("inputs/cinema-evidence.json"))
             checks["film_still_provenance"] = all(
@@ -1050,7 +1051,7 @@ def execute(core, article, token, *, target=None, transport=call, balance=credit
     channels = image_config.get("seedream_channels", [])
     if not isinstance(channels, list) or any(c not in ("legends", "science") for c in channels):
         raise CoreBlocked("invalid_seedream_channels")
-    session.seedream_only = session.channel == "legends"
+    session.seedream_only = session.channel in LEGENDS_CHANNELS
     session.seedream_private = image_policy != "seedream" and (
         session.seedream_only or (session.channel in channels and session.plan.get("lengthPolicy") in {"v2", "v3"}))
     if (session.seedream_only and session.pinned_image_model() == MODELS["image"]

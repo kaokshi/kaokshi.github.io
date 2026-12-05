@@ -17,7 +17,8 @@ from intake_runner import CHECKPOINT, CURSOR, validate_checkpoint
 from src.editorial_memory import digest
 from src.editorial_zen_cloud import CloudCore, GitHubStore, STATE
 from src.editorial_zen_control import configured_account, configured_guard
-from src.editorial_zen_core import CoreBlocked, amount, SCOPED_PILOT_MAIN_CEILING
+from src.editorial_zen_core import (CoreBlocked, MAX_ARTICLES_PER_ORDER, amount,
+                               SCOPED_PILOT_MAIN_CEILING)
 from src.editorial_zen_dispatch import dispatch_one
 from src.editorial_zen_executor import execute
 from src.editorial_zen_recovery import (AUTO_RETRY, release_blocked_stage, cinema_scoped_release_reason,
@@ -170,7 +171,7 @@ def pilot_scope(job, raw):
     names = raw.split(",")
     # A confirmed order holds up to nine articles, so the scope must accept
     # every one of them; a narrower limit would strand confirmed work.
-    if len(names) > 9 or len(set(names)) != len(names) or any(
+    if len(names) > MAX_ARTICLES_PER_ORDER or len(set(names)) != len(names) or any(
             not re.fullmatch(r"(cinema|legends|science)/[1-9]", item) for item in names):
         raise CoreBlocked("invalid_pilot_article_scope")
     ids = {f"{job['id']}/{name}" for name in names}
@@ -417,8 +418,8 @@ def main():
         # The confirmed order can hold the three-channel pilot or the nine-article follow-up.
         counts = {row["channel"]: row["count"] for row in job["items"]} if job else {}
         if (job is None or not counts or set(counts) - {"cinema", "legends", "science"}
-                or any(type(n) is not int or not 1 <= n <= 9 for n in counts.values())
-                or sum(counts.values()) > 9):
+                or any(type(n) is not int or not 1 <= n <= MAX_ARTICLES_PER_ORDER for n in counts.values())
+                or sum(counts.values()) > MAX_ARTICLES_PER_ORDER):
             raise CoreBlocked("confirmed_pilot_order_required")
     scope = pilot_scope(job, os.getenv("ZEN_CORE_PILOT_ARTICLES", ""))
     if scope is not None:
