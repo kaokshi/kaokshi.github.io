@@ -1,7 +1,6 @@
-Report the date fields of the custom range
+Fix the wait in the custom range report
 
-The custom range holds the date fields, so their names and placeholders
-are reported when the daily option is absent. Only the field names are
-collected, never a value.
+The wait referred to a name that does not exist in that scope, so the
+diagnostic of the custom range never ran.
 
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>

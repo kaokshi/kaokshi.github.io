@@ -319,7 +319,7 @@ async function scanStudio(context, {selected, path, name}, step, contextFor = {}
     const custom = page.getByText(CUSTOM_PERIOD, {exact: true}).filter({visible: true});
     if (await custom.count() === 1) {
      await custom.first().click({timeout: 4000, noWaitAfter: true});
-     await step(() => pause(500));
+     await step(() => sleep(500));
      const fields = await step(() => periodLabelsOnPage(page, 40, 8000));
      console.log(JSON.stringify({studio_custom_period: fields}));
      // The date fields of the custom range are reported by their own names and
