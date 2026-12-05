@@ -477,15 +477,29 @@ export async function selectDailyPeriod(page, {labels = dailyPeriodLabels(), pau
 // wording is collected, never a number or a metric.
 const PERIOD_WORD = /(дн|ден|недел|месяц|год|вс[её] время|времена|период|сегодня|вчера)/i;
 
-export async function periodLabelsOnPage(page, limit = 24) {
+export async function periodLabelsOnPage(page, limit = 24, timeout = 12000) {
  const found = new Set();
+ let texts = "";
  try {
-  const texts = await page.locator("body").innerText({timeout: 2500});
-  for (const line of String(texts || "").split(String.fromCharCode(10))) {
-   const value = line.trim();
-   if (value && value.length <= 40 && PERIOD_WORD.test(value)) found.add(value);
-   if (found.size >= limit) break;
-  }
- } catch { return []; }
+  // The page is an application that renders after the navigation, so the text
+  // is read once it appears.
+  await page.locator("body").filter({hasText: /./}).waitFor({state: "visible", timeout}).catch(() => {});
+  texts = await page.locator("body").innerText({timeout});
+ } catch (error) {
+  console.log(JSON.stringify({studio_period_read_failed: String(error?.message || "").slice(0, 120)}));
+  return [];
+ }
+ for (const line of String(texts || "").split(String.fromCharCode(10))) {
+  const value = line.trim();
+  if (value && value.length <= 40 && PERIOD_WORD.test(value)) found.add(value);
+  if (found.size >= limit) break;
+ }
+ if (!found.size) {
+  // Nothing that looks like a period: the visible wording is reported so the
+  // owner can see what the page actually offers.
+  const visible = String(texts || "").split(String.fromCharCode(10))
+   .map(line => line.trim()).filter(line => line && line.length <= 40).slice(0, 30);
+  console.log(JSON.stringify({studio_period_visible: visible}));
+ }
  return [...found];
 }

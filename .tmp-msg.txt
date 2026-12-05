@@ -1,9 +1,8 @@
-Report the period wording Dzen actually shows
+Show what the statistics page actually offers
 
-The collection refused a longer window because the daily option was not
-found, but the wording it looked for was a guess. The labels that are
-actually on the page are now reported when the daily option is missing,
-so the correct wording can be set in the environment without a code
-change. Only the wording is collected.
+The page is an application that renders after the navigation, so reading it
+too early found no period wording at all. The text is now read once it
+appears, and when no period wording is found the visible lines are
+reported, so the correct label can be set in the environment.
 
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>

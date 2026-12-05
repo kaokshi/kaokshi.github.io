@@ -4,6 +4,7 @@ import json
 from pathlib import Path
 import re
 from editorial_ai_check import CONTENT, extract_text
+from editorial_channels import CHANNEL_KEYS
 
 output = Path("editorial-quality-reports/vale-input")
 output.mkdir(parents=True, exist_ok=True)
