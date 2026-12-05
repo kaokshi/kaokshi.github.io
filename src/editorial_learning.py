@@ -5,6 +5,7 @@ import re
 
 from .editorial_memory import digest, read_json
 from .editorial_review import canonical, parse_article, structural_checks
+from .editorial_channels import CHANNEL_KEYS
 
 CATEGORIES = {
     "missing_cta": "Before submitting, compare the last paragraph with the original and preserve a natural channel-specific subscription CTA.",
@@ -18,7 +19,7 @@ SHA = re.compile(r"[a-f0-9]{64}")
 
 def valid(row):
     return (isinstance(row, dict) and row.get("owner_verified") is True
-            and row.get("channel") in {"legends", "science", "cinema"}
+            and row.get("channel") in CHANNEL_KEYS
             and row.get("issue") in CATEGORIES and isinstance(row.get("article_id"), str)
             and isinstance(row.get("provenance"), str) and bool(row["provenance"].strip())
             and all(isinstance(row.get(k), str) and SHA.fullmatch(row[k])

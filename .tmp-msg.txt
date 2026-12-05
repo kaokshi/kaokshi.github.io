@@ -1,7 +1,9 @@
-Print the collection failure to stdout
+Report the period wording Dzen actually shows
 
-The browser failure was written to stderr, which the workflow log did not
-show. The reason now goes to stdout next to the result, so the failing
-stage and its message are visible in the run.
+The collection refused a longer window because the daily option was not
+found, but the wording it looked for was a guess. The labels that are
+actually on the page are now reported when the daily option is missing,
+so the correct wording can be set in the environment without a code
+change. Only the wording is collected.
 
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>

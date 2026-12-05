@@ -13,11 +13,11 @@ from pathlib import Path
 import re
 
 from editorial_ai_check import ROOT, CONTENT
-try:
-    from .editorial_channels import LEGENDS_CHANNELS, SCIENCE_CHANNELS
-except ImportError:  # imported flat from src/
-    from editorial_channels import LEGENDS_CHANNELS, SCIENCE_CHANNELS
 from editorial_length import check_html_length
+try:
+    from .editorial_channels import CHANNEL_KEYS, LEGENDS_CHANNELS, SCIENCE_CHANNELS
+except ImportError:  # imported flat from src/
+    from editorial_channels import CHANNEL_KEYS, LEGENDS_CHANNELS, SCIENCE_CHANNELS
 
 DEFAULT_ACTIVE_CHANNELS = frozenset({"legends", "science"})
 DEFAULT_PAUSED_CHANNELS = frozenset({"cinema"})
@@ -42,9 +42,9 @@ def release_settings():
         return active, paused, threshold
     configured = settings.get("auto_release_active_channels")
     if isinstance(configured, list) and configured and all(
-            isinstance(name, str) and name in {"legends", "science", "cinema"} for name in configured):
+            isinstance(name, str) and name in CHANNEL_KEYS for name in configured):
         active = frozenset(configured)
-        paused = frozenset({"legends", "science", "cinema"} - active)
+        paused = frozenset(CHANNEL_KEYS) - active
     value = settings.get("auto_release_risk_threshold")
     if type(value) is int and 0 <= value <= 100:
         threshold = value

@@ -308,7 +308,11 @@ async function scanStudio(context, {selected, path, name}, step, contextFor = {}
    await step(() => dismissOverlays(page));
    // The daily window is selected before the report is exported, and the
    // importer refuses any workbook whose printed period is longer.
-   if (!await step(() => selectDailyPeriod(page))) throw Error("period_not_selectable");
+   if (!await step(() => selectDailyPeriod(page))) {
+    const seen = await step(() => periodLabelsOnPage(page));
+    console.log(JSON.stringify({studio_period_labels: seen}));
+    throw Error("period_not_selectable");
+   }
    try { bytes = await step(() => workbook(page.context(), page, path, name)); }
    catch (failure) {
     // An onboarding dialog can appear after the page is ready and cover the control.
@@ -466,4 +470,22 @@ export async function selectDailyPeriod(page, {labels = dailyPeriodLabels(), pau
     return true;
   }
   return false;
+}
+
+// The visible wording of Dzen's period control is not verified, so the labels
+// that were actually on the page are reported when none matched. Only the
+// wording is collected, never a number or a metric.
+const PERIOD_WORD = /(дн|ден|недел|месяц|год|вс[её] время|времена|период|сегодня|вчера)/i;
+
+export async function periodLabelsOnPage(page, limit = 24) {
+ const found = new Set();
+ try {
+  const texts = await page.locator("body").innerText({timeout: 2500});
+  for (const line of String(texts || "").split(String.fromCharCode(10))) {
+   const value = line.trim();
+   if (value && value.length <= 40 && PERIOD_WORD.test(value)) found.add(value);
+   if (found.size >= limit) break;
+  }
+ } catch { return []; }
+ return [...found];
 }

@@ -8,6 +8,7 @@ from threading import RLock
 
 from .editorial_performance import measure, timed
 from .editorial_http import Blocked
+from .editorial_channels import CHANNEL_KEYS
 
 SIGLIP = ("google/siglip2-base-patch16-224", "75de2d55ec2d0b4efc50b3e9ad70dba96a7b2fa2")
 FLORENCE = ("florence-community/Florence-2-base", "00921df66db728a9ceb750f5eca43e5c203a2051")
@@ -60,7 +61,7 @@ def verify_caption(scene, caption):
 
 def visual_cache_capacity(channel, meminfo, cgroup_limit, cgroup_used):
     """Use two models only in an isolated channel lane with known RAM headroom."""
-    if channel not in {"cinema", "legends", "science"}:
+    if channel not in CHANNEL_KEYS:
         return 1
     try:
         available = int(re.search(r"^MemAvailable:\s+(\d+)\s+kB$", meminfo, re.M)[1]) * 1024
@@ -109,7 +110,7 @@ def cgroup_headroom(root, membership, meminfo):
 
 
 def configured_visual_cache_capacity():
-    if os.getenv("ZEN_CORE_CHANNEL") not in {"cinema", "legends", "science"}:
+    if os.getenv("ZEN_CORE_CHANNEL") not in CHANNEL_KEYS:
         return 1
     try:
         # Only trust the unified cgroup root of the isolated runner. Unknown
