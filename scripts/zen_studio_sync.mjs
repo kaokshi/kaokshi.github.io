@@ -308,7 +308,10 @@ async function scanStudio(context, {selected, path, name}, step, contextFor = {}
    await step(() => dismissOverlays(page));
    // The daily window is selected before the report is exported, and the
    // importer refuses any workbook whose printed period is longer.
-   if (!await step(() => selectDailyPeriod(page))) {
+   // The window is a closed control: it shows the current one and opens a
+   // menu with the others.
+   const opened = await step(() => openPeriodControl(page));
+   if (!opened || !await step(() => selectDailyPeriod(page))) {
     const seen = await step(() => periodLabelsOnPage(page));
     console.log(JSON.stringify({studio_period_labels: seen}));
     throw Error("period_not_selectable");
@@ -454,6 +457,25 @@ export function dailyPeriodLabels(env = process.env) {
  if (!raw) return DAILY_PERIOD_LABELS;
  const labels = raw.split("|").map(label => label.trim()).filter(Boolean);
  return labels.length ? Object.freeze(labels) : DAILY_PERIOD_LABELS;
+}
+
+// The period is a closed control that shows the current window, for example
+// "30 дней". The choices live inside the menu it opens.
+export const PERIOD_CONTROL = /^\d+\s*(дн(?:ей|я|ь)?|день|недел(?:ь|я|и)?|месяц(?:а)?|год(?:а)?)$/iu;
+
+export async function openPeriodControl(page, {pause = sleep, attempts = 8} = {}) {
+ for (let i = 0; i < attempts; i++) {
+  const control = page.getByText(PERIOD_CONTROL).filter({visible: true});
+  const count = await control.count();
+  if (count === 1) {
+   await control.first().click({timeout: 4000, noWaitAfter: true});
+   await pause(400);
+   return true;
+  }
+  if (count > 1) return false;
+  await pause(250);
+ }
+ return false;
 }
 
 export async function selectDailyPeriod(page, {labels = dailyPeriodLabels(), pause = sleep,

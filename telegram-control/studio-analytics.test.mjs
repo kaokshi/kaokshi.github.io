@@ -2,8 +2,8 @@ import {test} from "node:test";
 import assert from "node:assert/strict";
 import {AnalyticsHandler, DAILY_MS, RESERVATION_MS, STUDIO_CHANNELS, studioBridge} from "./studio-analytics.mjs";
 import {openStudioState, sealStudioState} from "./studio-auth.mjs";
-import {assertStudio, cloudSession, confirmReportMenu, dailyPeriodLabels, routeConfig,
-                selectDailyPeriod, syncStudio} from "../scripts/zen_studio_sync.mjs";
+import {assertStudio, cloudSession, confirmReportMenu, dailyPeriodLabels, openPeriodControl,
+                PERIOD_CONTROL, routeConfig, selectDailyPeriod, syncStudio} from "../scripts/zen_studio_sync.mjs";
 import {miniApp} from "./miniapp.mjs";
 import {HTML, CSS, JS} from "./ui.mjs";
 
@@ -253,6 +253,32 @@ test("statistics uses the existing themed app, owner endpoint and accessible con
  assert.match(CSS, /\.analytics-metrics[^}]+var\(--txt\)/);
  assert.match(JS, /\/api\/analytics\/refresh/);
  assert.doesNotThrow(() => new Function(JS));
+});
+
+test("the period control is recognised by the window it shows", () => {
+ assert.equal(PERIOD_CONTROL.test("30 дней"), true);
+ assert.equal(PERIOD_CONTROL.test("7 дней"), true);
+ assert.equal(PERIOD_CONTROL.test("1 день"), true);
+ assert.equal(PERIOD_CONTROL.test("3 месяца"), true);
+ // The export control and the report table must not be mistaken for it.
+ assert.equal(PERIOD_CONTROL.test("Отчёт"), false);
+ assert.equal(PERIOD_CONTROL.test("Данные в таблице за период по 3 декабря"), false);
+ assert.equal(PERIOD_CONTROL.test("Всего за 30 дней"), false);
+});
+
+test("the period control is opened before the day is chosen", async () => {
+ const clicks = [];
+ const control = {getByText: pattern => ({filter: () => ({
+   count: async () => 1,
+   first: () => ({click: async () => clicks.push(String(pattern))})})})};
+ assert.equal(await openPeriodControl(control, {pause: async () => {}}), true);
+ assert.equal(clicks.length, 1);
+ // Two matching controls are ambiguous and are not clicked.
+ const twice = {getByText: () => ({filter: () => ({
+   count: async () => 2,
+   first: () => ({click: async () => clicks.push("ambiguous")})})})};
+ assert.equal(await openPeriodControl(twice, {pause: async () => {}}), false);
+ assert.equal(clicks.length, 1);
 });
 
 test("the daily period is selected only when one visible option matches", async () => {
