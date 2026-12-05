@@ -22,7 +22,7 @@ from urllib.parse import urlsplit
 from .editorial_http import Blocked, request
 from .editorial_images import commons_photos
 from .editorial_memory import digest
-from .editorial_review import sources
+from .editorial_review import ExtractSource, sources
 from .editorial_routerai_two_articles import photo_queries
 
 DOMAINS = "config/editorial_production.json"
@@ -41,18 +41,18 @@ SOURCES = (
      "subject": "Earth from space",
      "query": "earth planet from space blue"},
     {"title": "Mars",
-     "url": "https://science.nasa.gov/solar-system/mars/",
-     "confirm": "https://science.nasa.gov/earth/",
+     "url": "https://science.nasa.gov/mars/facts/",
+     "confirm": "https://science.nasa.gov/earth/facts/",
      "subject": "Mars",
      "query": "mars planet surface craters rover"},
     {"title": "Jupiter",
-     "url": "https://science.nasa.gov/solar-system/jupiter/",
-     "confirm": "https://science.nasa.gov/earth/",
+     "url": "https://science.nasa.gov/jupiter/",
+     "confirm": "https://science.nasa.gov/earth/facts/",
      "subject": "Jupiter",
      "query": "jupiter planet gas giant clouds"},
     {"title": "Saturn",
-     "url": "https://science.nasa.gov/solar-system/saturn/",
-     "confirm": "https://science.nasa.gov/earth/",
+     "url": "https://science.nasa.gov/saturn/",
+     "confirm": "https://science.nasa.gov/earth/facts/",
      "subject": "Saturn",
      "query": "saturn planet rings moon"},
     {"title": "Plate tectonics",
@@ -67,9 +67,14 @@ SOURCES = (
      "query": "tide ocean shore water level"},
     {"title": "Earth Observatory",
      "url": "https://science.nasa.gov/earth/earth-observatory/",
-     "confirm": "https://science.nasa.gov/earth/",
+     "confirm": "https://science.nasa.gov/earth/facts/",
      "subject": "Earth from space",
      "query": "earth from space satellite"},
+    {"title": "Asteroid Facts",
+     "url": "https://science.nasa.gov/solar-system/asteroids/facts/",
+     "confirm": "https://science.nasa.gov/earth/facts/",
+     "subject": "Asteroid",
+     "query": "asteroid rock space"},
     {"title": "Near-Earth objects and planetary defence",
      "url": "https://www.esa.int/Space_Safety/Planetary_Defence",
      "confirm": "https://science.nasa.gov/solar-system/asteroids/facts/",
@@ -86,6 +91,45 @@ MIN_VERIFIED = 2
 
 def clean_text(value):
     return re.sub(r"\s+", " ", html_module.unescape(value or "")).strip()
+
+
+# The publisher page carries the topic in its content region. The navigation
+# above it is not material, and an angle written from the navigation describes
+# the website instead of the subject.
+CONTENT_MARKERS = ("entry-content", "ArticleTextGroup", "inner_content", "site-main", "main")
+
+# Page furniture that means the content region was not found.
+NAVIGATION_MARKERS = ("who we are", "mission leadership", "member states", "governance",
+                      "esa directorates", "suggested searches", "site menu", "skip to",
+                      "main navigation", "footer__text", "cookie preferences")
+
+
+def looks_like_navigation(text):
+    """True when the extracted text is site furniture rather than a subject."""
+    lowered = text.casefold()
+    hits = sum(1 for marker in NAVIGATION_MARKERS if marker in lowered)
+    return hits >= 2
+
+
+def content_region(html):
+    """The text of the page's content element, found by tag balance."""
+    for marker in CONTENT_MARKERS:
+        match = re.search(rf"<(\w+)[^>]*class=[^ >]*['\"][^'\"]*\b{re.escape(marker)}\b[^'\"]*['\"][^>]*>",
+                          html, re.I)
+        if not match:
+            continue
+        tag, start = match.group(1), match.end()
+        depth = 1
+        for hit in re.finditer(rf"</?{tag}\b", html[start:], re.I):
+            if hit.group(0).startswith("</"):
+                depth -= 1
+                if depth == 0:
+                    parser = ExtractSource()
+                    parser.feed(html[start:start + hit.start()])
+                    return clean_text("".join(parser.parts))
+            else:
+                depth += 1
+    return ""
 
 
 def page_title(html):
@@ -157,9 +201,11 @@ def build_candidates(domains, source_list=SOURCES, photos=photo_candidates, fetc
         except (Blocked, ValueError, OSError):
             continue
         title = page_title(html) or entry["title"]
-        # The angle is written from the source text itself, not from a teaser.
-        material = clean_text(records[0].get("text", ""))
-        if not title or len(material) < 400:
+        # The angle is written from the page's own content region, so it can
+        # never describe the navigation instead of the subject.
+        material = content_region(html)
+        # A page that is still navigation has no topic to offer.
+        if not title or len(material) < 400 or looks_like_navigation(material):
             continue
         verified = photos(entry["query"])
         if len(verified) < MIN_VERIFIED:

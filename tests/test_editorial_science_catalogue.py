@@ -13,7 +13,8 @@ DOMAINS = ("nasa.gov", "noaa.gov", "nps.gov", "esa.int")
 def page(title, description, body="Source body " * 120):
     return (f"<html><head><title>{title}</title>"
             f"<meta name='description' content='{description}'></head>"
-            f"<body><p>{body}</p></body></html>").encode()
+            f"<body><nav>Suggested Searches</nav>"
+            f"<div class='entry-content'><p>{body}</p></div></body></html>").encode()
 
 
 def records(urls, domains, status="accessible", text="Source body " * 120):
