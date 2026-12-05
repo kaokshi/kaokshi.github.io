@@ -209,6 +209,30 @@ class TwoArticleTest(unittest.TestCase):
         self.assertIn("Fixture title", two.title_contract_instruction("Fixture title", True))
         self.assertEqual(two.title_contract_instruction("Fixture title", False), "")
 
+    def test_a_rejected_correction_becomes_the_base_of_the_next_attempt(self):
+        # A correction that is refused, for example because it fell below the
+        # minimum length, still shows what the editor changed. The next attempt
+        # must receive that text, otherwise it repeats the same mistake with the
+        # same remark until every attempt is spent.
+        revised = "исходный текст"
+        article = {"sections": []}
+        checks = {"issues": []}
+        issues = ["старая проблема"]
+        reviewed = "сокращённый текст"
+        candidate = {"sections": [{"heading": "S", "paragraphs": ["текст"]}]}
+        candidate_checks = {"issues": ["article_length: 100 (short_text)"],
+                            "chars_without_spaces": 100}
+
+        base, candidate_article, candidate_result, problems = two.carry_correction(
+            revised, article, checks, issues, reviewed, candidate, candidate_checks)
+
+        self.assertEqual(base, reviewed)
+        self.assertEqual(candidate_article, candidate)
+        self.assertEqual(candidate_result, candidate_checks)
+        # The remaining problem of the refused version is passed on.
+        self.assertIn("article_length: 100 (short_text)", problems)
+        self.assertIn("старая проблема", problems)
+
     def test_final_cinema_evidence_correction_has_an_independent_pinned_request(self):
         film = {"original_title": "Synthetic Film", "year": 2001}
         article = {"intro": ["Synthetic introduction."],

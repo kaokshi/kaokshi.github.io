@@ -2467,6 +2467,21 @@ def may_defer_editorial_issues(strict_title_contract, fact_issues, issues, attem
             and not fact_issues and bool(issues) and attempts >= 5)
 
 
+def carry_correction(revised, article, checks, issues, reviewed, candidate, candidate_checks):
+    """Keep a refused correction as the base of the next attempt.
+
+    A correction that is refused, for example because it fell below the
+    minimum length, still shows what the editor changed and which problems
+    remain. Without it the next attempt receives the same text and the same
+    remark, and the editor spends every attempt on the same mistake. The
+    remaining problems of the refused version are added to the list, so the
+    next attempt is told about them too.
+    """
+    remaining = [issue for issue in candidate_checks.get("issues", [])
+                 if issue not in issues]
+    return reviewed, candidate, candidate_checks, issues + remaining
+
+
 def improves_review(previous, previous_facts, candidate, candidate_facts):
     return (len(candidate) <= len(previous) and len(candidate_facts) <= len(previous_facts)
             and (len(candidate) < len(previous) or len(candidate_facts) < len(previous_facts)))
@@ -2958,6 +2973,14 @@ def evaluate_channel(channel, spend, save, report, index, path, catalogue, prior
                                                      standard_cinema=cinema_review_contract, reader_headings=reader_headings)
             if digest(reviewed) == digest(revised) or len(candidate["sections"]) != 6 or candidate_checks["issues"]:
                 save(f"{channel}/audit-correction-{edit_attempts}-qa.json", json_bytes(candidate_checks))
+                # A rejected correction is still progress: it shows what the
+                # editor changed and which problems remain. Without it the next
+                # attempt receives the same text and the same remark, and the
+                # editor spends every attempt on the same mistake. An already
+                # paid attempt is left alone, so its exact replay is preserved.
+                if not paid and len(candidate["sections"]) == 6 and digest(reviewed) != digest(revised):
+                    revised, article, checks, issues = carry_correction(
+                        revised, article, checks, issues, reviewed, candidate, candidate_checks)
                 continue
             fresh = audit_text(candidate, operation + "-qa")
             fresh_issues = fresh.get("issues")

@@ -1,0 +1,12 @@
+Keep a refused correction as the base of the next attempt
+
+A correction that the structural check refuses, for example because it fell
+below the minimum length, still shows what the editor changed and which
+problems remain. It was discarded, so the next attempt received the same
+text and the same remark, and the editor spent every attempt on the same
+mistake: an observed article fell from 3913 to 2793 characters across five
+attempts and was blocked as short.
+
+A refused correction now becomes the base of the next attempt and its
+remaining problems are passed on. An already paid attempt is left alone, so
+its exact replay is preserved.
