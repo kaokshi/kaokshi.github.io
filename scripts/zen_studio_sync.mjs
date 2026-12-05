@@ -313,6 +313,16 @@ async function scanStudio(context, {selected, path, name}, step, contextFor = {}
    const opened = await step(() => openPeriodControl(page));
    // A preset of one day does not exist, so the window is set by its dates.
    const ranged = await step(() => openPeriodRange(page));
+   if (ranged) {
+    // The range dialog is open: its date fields are described, so the daily
+    // window can be entered with the exact wording Dzen uses.
+    const fields = await step(() => dateFieldValues(page));
+    console.log(JSON.stringify({studio_range_inputs: fields}));
+    const controls = await page.locator("button, [role=button], [role=radio], label")
+     .evaluateAll(nodes => nodes.map(node => (node.innerText || node.getAttribute("aria-label") || "")
+      .trim()).filter(value => value && value.length <= 40).slice(0, 40));
+    console.log(JSON.stringify({studio_range_controls: controls}));
+   }
    if (!opened || !ranged || !await step(() => selectDailyPeriod(page))) {
     const seen = await step(() => periodLabelsOnPage(page));
     console.log(JSON.stringify({studio_period_labels: seen}));
@@ -517,6 +527,20 @@ export async function openPeriodRange(page, {pause = sleep, attempts = 8} = {}) 
   await pause(250);
  }
  return false;
+}
+
+// The range dialog holds two date fields. They are typed by their own
+// placeholder or label, so the wording is not guessed.
+export const DATE_FIELD = /^(с даты|по дату|from|to|начало|конец)/i;
+
+export async function dateFieldValues(page, {timeout = 8000} = {}) {
+ try {
+  const values = await page.locator("input").evaluateAll(nodes => nodes.map(node => ({
+   type: node.getAttribute("type") || "", name: node.getAttribute("name") || "",
+   placeholder: node.getAttribute("placeholder") || "", ariaLabel: node.getAttribute("aria-label") || "",
+   value: node.value || ""})));
+  return values;
+ } catch { return []; }
 }
 
 export async function openPeriodControl(page, {pause = sleep, attempts = 8} = {}) {

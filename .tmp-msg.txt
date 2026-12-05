@@ -1,8 +1,7 @@
-Open the date range of the statistics window
+Describe the date fields of the statistics range
 
-Dzen offers no one-day preset, but the window control shows the chosen
-range as two dates and opens the range dialog when clicked. The range is
-now opened, and its fields are reported so the daily window can be
-entered exactly.
+The range dialog is opened before the report, so its date fields are
+described as soon as it opens. Only the field names and placeholders are
+collected.
 
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
