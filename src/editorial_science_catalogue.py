@@ -245,7 +245,7 @@ def angle_for(candidate, token, model, ask):
     return {"title": row["title"].strip(), "angle": row["angle"].strip()}
 
 
-def refresh_catalogue(domains, token=None, ask=None, source_list=SOURCES):
+def refresh_catalogue(domains, token=None, ask=None, source_list=SOURCES, model=None):
     """Rebuild the science catalogue from verified sources.
 
     With a provider transport the editorial model writes the Russian topic and
@@ -259,7 +259,7 @@ def refresh_catalogue(domains, token=None, ask=None, source_list=SOURCES):
     topics = []
     for candidate in candidates:
         try:
-            angle = angle_for(candidate, token, None, ask)
+            angle = angle_for(candidate, token, model, ask)
         except (ValueError, KeyError, TypeError, IndexError):
             continue
         topics.append({**candidate, **angle})
@@ -298,12 +298,14 @@ if __name__ == "__main__":
     domains = configuration["science_source_domains"]
     api_key = os.environ.get("ROUTERAI_API_KEY")
 
+    model = "anthropic/claude-sonnet-5.5"
+
     def ask(model, prompt):
         return call("/chat/completions", api_key,
-                    chat_payload(prompt, 600, "off"), timeout=120)
+                    {"model": model, **chat_payload(prompt, 600, "off")}, timeout=120)
 
     report = refresh_catalogue(domains, token=api_key,
-                               ask=ask if api_key else None)
+                               ask=ask if api_key else None, model=model)
     if report["written"]:
         store_catalogue(GitHubStore(os.environ["EDITORIAL_PRIVATE_TOKEN"]), report["topics"])
     print(json.dumps({"candidates": report["candidates"], "written": report["written"],
