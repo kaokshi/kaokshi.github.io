@@ -1,9 +1,8 @@
-Keep the period failure visible instead of hiding it
+Name the browser failure in a Studio collection
 
-A refused period selection was reported as a generic session failure, so a
-collection that could not find Dzen's period control looked like a broken
-browser session. The code is now carried through to the owner as
-"the period control was not found in Dzen", which says that the daily
-window could not be selected and no report was exported.
+A broken browser session was reported as a bare "session_failed", so a
+collection that failed for a concrete reason could not be told apart from
+one that timed out. The failure's own message is now carried into the
+diagnostic. Only that message is used, never the page content.
 
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>

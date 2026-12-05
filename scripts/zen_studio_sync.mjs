@@ -231,6 +231,16 @@ function bounded(task, limit) {
  })]).finally(() => clearTimeout(timer));
 }
 
+// The browser failure is named so a broken collection can be diagnosed. Only
+// the failure's own message is used, never the page content.
+function browserFailure(failure) {
+ if (failure && typeof failure.message === "string") {
+  const first = failure.message.split(String.fromCharCode(10)).find(line => line.trim());
+  if (first && first.length < 120) return "browser_failed:" + first.replace(/[^a-zA-Z0-9 _.:/-]/g, "");
+ }
+ return "browser_failed:unknown";
+}
+
 export async function cloudSession({client, state, states, routes, scan, now = Date.now, pause = sleep}) {
  const started = now();
  let attempted = false, browser, sessionId, error = null, rows;
@@ -256,7 +266,11 @@ export async function cloudSession({client, state, states, routes, scan, now = D
   }
   const first = contexts.values().next().value;
   rows = await step(() => scan(first, routes, step, contextFor));
- } catch (failure) { error = SAFE.has(failure?.message) ? failure.message : "session_failed"; }
+ } catch (failure) {
+  error = SAFE.has(failure?.message) ? failure.message
+   : browserFailure(failure);
+  console.error("studio_browser_failure:" + error);
+ }
  let closed = !attempted;
  if (sessionId) {
   try {
