@@ -13,7 +13,10 @@ from pathlib import Path
 import re
 
 from editorial_ai_check import ROOT, CONTENT
-from editorial_channels import LEGENDS_CHANNELS, SCIENCE_CHANNELS
+try:
+    from .editorial_channels import LEGENDS_CHANNELS, SCIENCE_CHANNELS
+except ImportError:  # imported flat from src/
+    from editorial_channels import LEGENDS_CHANNELS, SCIENCE_CHANNELS
 from editorial_length import check_html_length
 
 DEFAULT_ACTIVE_CHANNELS = frozenset({"legends", "science"})

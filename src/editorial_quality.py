@@ -21,7 +21,11 @@ else:
     from editorial_ai_check import extract_text, ROOT, CONTENT
     from editorial_length import check_html_length
 
-from editorial_channels import (CHANNEL_KEYS, CINEMA_CHANNELS, LEGENDS_CHANNELS,
+try:
+    from .editorial_channels import (CHANNEL_KEYS, CINEMA_CHANNELS, LEGENDS_CHANNELS,
+                                    SCIENCE_CHANNELS)
+except ImportError:  # imported flat from src/
+    from editorial_channels import (CHANNEL_KEYS, CINEMA_CHANNELS, LEGENDS_CHANNELS,
                                 SCIENCE_CHANNELS)
 
 CHANNELS = set(CHANNEL_KEYS)
