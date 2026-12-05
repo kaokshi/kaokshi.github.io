@@ -16,6 +16,7 @@ from intake_client import accept, build_receipt, pull, push_receipt
 from src.editorial_zen_chat_mailbox import read_data, model_readiness
 from src.editorial_zen_chat_resume import dispatch
 from src.editorial_zen_cloud import CloudCore, GitHubStore, STATE
+from src.editorial_channels import CHANNEL_KEYS, channel_title, genre
 from src.editorial_zen_core import CoreBlocked
 from src.editorial_zen_control import control_guard
 from src.editorial_zen_transport import bridge_opener
@@ -27,23 +28,24 @@ ROOT = "https://zen-editorial-control.kvasrapr.workers.dev"
 ENDPOINT = ROOT + "/internal/zen-core/intake"
 CONTROL = ROOT + "/internal/zen-core/control"
 ROUTES = {"/api/core/jobs", "/api/core/models", "/api/core/agent", "/api/core/agent/chat", "/api/core/agent/apply"}
-QUESTIONS = {"legends": ("Подготовь предложение отдельного приватного заказа: {articles} "
-            "для канала «Легенды тёмных улиц» (legends), без повторов прошлых тем. "
-            "Только job с items [{{channel: legends, count: {count}}}], day: null. "
-            "Не меняй расписание, лимиты и модели. Публикация запрещена."),
-    "science": ("Подготовь предложение отдельного приватного заказа: {articles} "
-                "для научно-популярного канала (science), без повторов прошлых тем. "
-                "Только job с items [{{channel: science, count: {count}}}], day: null. "
-                "Не меняй расписание, лимиты и модели. Публикация запрещена."),
-    "cinema": ("Предложи отдельный приватный заказ на {reviews} для «Кадр за Кадром». "
-               "Только job с items [{{channel: cinema, count: {count}}}], day: null. "
-               "В instructions сохрани требования: разные ранее не использованные фильмы от 1999 года, "
-               "приоритет новинкам, 3000–6000 знаков без пробелов, живой голос кинокритика, "
-               "конкретный разбор и аргументированная оценка без служебного фактчека. "
-               "Семь подлинных кадров по разделам, проверки и активная подписка. "
-               "При слабых источниках найти дополнительные или заменить фильм. "
-               "Не выбирай фильмы в этом предложении. Не меняй расписание, модели и бюджет. "
-               "Публикация и RSS запрещены.")}
+# The order question follows the channel registry, so a new channel gets its
+# own prompt without a second list. The cinema genre keeps its film-specific
+# requirements; every other genre asks for original articles.
+QUESTIONS = {
+    key: ("Предложи отдельный приватный заказ на {reviews} для «{title}». "
+          "Только job с items [{{channel: {key}, count: {count}}}], day: null. "
+          + ("В instructions сохрани требования: разные ранее не использованные фильмы от 1999 года, "
+             "приоритет новинкам, 3000–6000 знаков без пробелов, живой голос кинокритика, "
+             "конкретный разбор и аргументированная оценка без служебного фактчека. "
+             "Семь подлинных кадров по разделам, проверки и активная подписка. "
+             "При слабых источниках найди дополнительные или замени фильм. "
+             "Не выбирай фильмы в этом предложении. Не меняй расписание, модели и бюджет. "
+             "Публикация и RSS запрещены."
+             if genre(key) == "cinema" else
+             "Только оригинальные новые статьи без повторов прошлых тем. "
+             "Не меняй расписание, лимиты и модели. Публикация запрещена."))
+    for key, title in ((key, channel_title(key)) for key in CHANNEL_KEYS)
+}
 
 
 def validate(raw, now):

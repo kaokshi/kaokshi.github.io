@@ -1,7 +1,6 @@
-Report the failing stage of a Studio collection
+Name the stage of a failed Studio collection
 
-A collection that failed for a concrete reason reported only "session_failed",
-which said nothing about where it stopped. The stage of the failure is now
-in the diagnostic as well, so the next run names the step that broke.
+The failure could also come from the enclosing step, where it surfaced as
+a bare code. The stage is now reported alongside the result.
 
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>

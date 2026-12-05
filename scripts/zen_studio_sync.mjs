@@ -395,7 +395,11 @@ export async function syncStudio({mode, env, request, client, scan = scanStudio,
   error = result.error;
   rows = result.rows;
   channelIds = Object.fromEntries(Object.entries(routes.selected).map(([channel, route]) => [channel, route.id]));
- } catch (failure) { error = SAFE.has(failure?.message) ? failure.message : "sync_failed"; }
+ } catch (failure) {
+  error = SAFE.has(failure?.message) ? failure.message : "sync_failed";
+  console.log(JSON.stringify({studio_failure: "sync_stage", code: error,
+   detail: String(failure?.message || "").slice(0, 160)}));
+ }
  if (claimed) {
   try {
    const finish = await request("finish", {run, closed: report.closed, elapsedMs: report.elapsedMs,
