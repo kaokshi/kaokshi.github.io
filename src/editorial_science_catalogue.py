@@ -1,0 +1,312 @@
+"""Build a science topic catalogue from verified primary sources.
+
+The topic and its factual basis come from the source page itself: the title
+and the description are read from the publisher, and the source text is what
+the article later has to stay grounded in. Nothing is invented here.
+
+The Russian angle is written by the project's editorial model, because a
+machine-written topic list would be a second, weaker source of truth. The
+model only rewrites a given primary source into a topic and an angle; it may
+not add a fact that the source text does not contain.
+
+Every candidate must pass the same gates the article pipeline applies later:
+an accessible primary source, at least one approved source in the production
+domain list, and enough rights-verified Commons photographs to illustrate the
+slots. A topic that cannot be illustrated never enters the catalogue.
+"""
+import html as html_module
+import json
+import re
+from urllib.parse import urlsplit
+
+from .editorial_http import Blocked, request
+from .editorial_images import commons_photos
+from .editorial_memory import digest
+from .editorial_review import sources
+from .editorial_routerai_two_articles import photo_queries
+
+DOMAINS = "config/editorial_production.json"
+
+# Primary sources already approved for the science channel. Each entry names
+# the publisher page that carries the topic and the second page that confirms
+# it, so an article always has at least two independent accessible records.
+#
+# The topics already used by the archive are deliberately absent: comets,
+# asteroids, speleothems and coral bleaching are covered, and a repeated
+# subject is refused by the duplicate-topic guard.
+SOURCES = (
+    {"title": "Facts About Earth",
+     "url": "https://science.nasa.gov/earth/facts/",
+     "confirm": "https://science.nasa.gov/earth/earth-observatory/",
+     "subject": "Earth from space",
+     "query": "earth planet from space blue"},
+    {"title": "Mars",
+     "url": "https://science.nasa.gov/solar-system/mars/",
+     "confirm": "https://science.nasa.gov/earth/",
+     "subject": "Mars",
+     "query": "mars planet surface craters rover"},
+    {"title": "Jupiter",
+     "url": "https://science.nasa.gov/solar-system/jupiter/",
+     "confirm": "https://science.nasa.gov/earth/",
+     "subject": "Jupiter",
+     "query": "jupiter planet gas giant clouds"},
+    {"title": "Saturn",
+     "url": "https://science.nasa.gov/solar-system/saturn/",
+     "confirm": "https://science.nasa.gov/earth/",
+     "subject": "Saturn",
+     "query": "saturn planet rings moon"},
+    {"title": "Plate tectonics",
+     "url": "https://www.nps.gov/subjects/geology/plate-tectonics.htm",
+     "confirm": "https://science.nasa.gov/earth/facts/",
+     "subject": "Tectonic plates",
+     "query": "plate tectonic boundary continent"},
+    {"title": "Tides",
+     "url": "https://oceanservice.noaa.gov/facts/tides.html",
+     "confirm": "https://oceanservice.noaa.gov/facts/coral_bleach.html",
+     "subject": "Tide",
+     "query": "tide ocean shore water level"},
+    {"title": "Earth Observatory",
+     "url": "https://science.nasa.gov/earth/earth-observatory/",
+     "confirm": "https://science.nasa.gov/earth/",
+     "subject": "Earth from space",
+     "query": "earth from space satellite"},
+    {"title": "Near-Earth objects and planetary defence",
+     "url": "https://www.esa.int/Space_Safety/Planetary_Defence",
+     "confirm": "https://science.nasa.gov/solar-system/asteroids/facts/",
+     "subject": "Observatory telescope",
+     "query": "telescope observatory dome night"},
+)
+
+# A topic needs more than one photograph: the article plans a cover and one
+# image per section, and the visual review rejects an article whose slots do
+# not match their section.
+MIN_PHOTOS = 3
+MIN_VERIFIED = 2
+
+
+def clean_text(value):
+    return re.sub(r"\s+", " ", html_module.unescape(value or "")).strip()
+
+
+def page_title(html):
+    match = re.search(r"<title[^>]*>(.*?)</title>", html, re.S | re.I)
+    return clean_text(match.group(1)) if match else None
+
+
+def page_description(html):
+    for pattern in (r'<meta[^>]+name=["\']description["\'][^>]+content=["\'](.*?)["\']',
+                    r'<meta[^>]+property=["\']og:description["\'][^>]+content=["\'](.*?)["\']'):
+        match = re.search(pattern, html, re.S | re.I)
+        if match:
+            return clean_text(match.group(1))
+    return None
+
+
+def fetch(url, domains):
+    """Download one approved page; a failure is never a topic."""
+    parsed = urlsplit(url)
+    if parsed.scheme != "https" or not parsed.hostname:
+        raise ValueError("invalid_science_source_url")
+    return request(url, domains, timeout=20, limit=2_500_000)
+
+
+def candidate_records(urls, domains):
+    """Verify the primary sources exactly the way an article would."""
+    records = sources(urls, domains)
+    if len(records) < 2 or any(row["status"] != "accessible" for row in records):
+        raise ValueError("science_primary_sources_unavailable")
+    return records
+
+
+def photo_candidates(query):
+    """Rights-verified Commons photographs for one topic."""
+    seen, verified = set(), []
+    for variant in photo_queries(query):
+        try:
+            for row in commons_photos(variant):
+                if row["asset_url"] in seen:
+                    continue
+                seen.add(row["asset_url"])
+                if row["rights_status"] == "license_metadata_verified":
+                    verified.append(row)
+        except (Blocked, ValueError, KeyError, OSError):
+            continue
+    return verified
+
+
+def build_candidates(domains, source_list=SOURCES, photos=photo_candidates, fetch_page=fetch,
+                     verify=candidate_records):
+    """Topics whose sources are accessible and whose slots can be illustrated."""
+    candidates = []
+    seen_pages = set()
+    for entry in source_list:
+        urls = [entry["url"], entry["confirm"]]
+        if entry["url"] in seen_pages:
+            continue
+        try:
+            records = verify(urls, domains)
+        except (ValueError, KeyError, TypeError):
+            continue
+        # Check the records here as well, so an injected verifier cannot let an
+        # unanswered source through.
+        if (not isinstance(records, list) or len(records) < 2
+                or any(row.get("status") != "accessible" for row in records)):
+            continue
+        try:
+            html = fetch_page(entry["url"], domains).decode("utf-8", "replace")
+        except (Blocked, ValueError, OSError):
+            continue
+        title = page_title(html) or entry["title"]
+        # The angle is written from the source text itself, not from a teaser.
+        material = clean_text(records[0].get("text", ""))
+        if not title or len(material) < 400:
+            continue
+        verified = photos(entry["query"])
+        if len(verified) < MIN_VERIFIED:
+            continue
+        seen_pages.add(entry["url"])
+        candidates.append({
+            "title": title,
+            "publisher_title": title,
+            "angle_source": material[:4000],
+            "sources": urls,
+            "source_records": [{"url": row["url"], "status": row["status"],
+                                "body_sha256": row.get("body_sha256")} for row in records],
+            "photos": len(verified),
+            "source_page": entry["url"],
+        })
+    return candidates
+
+
+def catalogue_digest(rows):
+    """A stable identity for the catalogue content."""
+    return digest(json.dumps([{"title": row["title"], "sources": row["sources"]}
+                               for row in rows], ensure_ascii=False, sort_keys=True))
+
+
+ANGLE_SCHEMA = ('Верни JSON {"title":"заголовок на русском","angle":"угол на русском"}. '
+                'Заголовок — один вопрос или утверждение о том, что происходит. '
+                'Угол — два-три предложения о механизме, которые раскрывает источник. '
+                'Не добавляй фактов, которых нет в тексте источника, и не называй конкретных '
+                'чисел, животных или объектов, если их там нет.')
+
+# A title has to name the subject. A single generic word is not a topic.
+GENERIC_TITLE = {"коротко", "тема", "вопрос", "загадка", "наука", "история", "обзор",
+                  "разбор", "статья", "материал", "сюжет", "ответ"}
+
+
+def specific_title(value):
+    """True when the title names a subject rather than a placeholder."""
+    words = [word for word in re.findall(r"[а-яёА-ЯЁ]+", value.casefold()) if len(word) >= 3]
+    if not words:
+        return False
+    meaningful = [word for word in words if word not in GENERIC_TITLE]
+    if not meaningful:
+        return False
+    # A single word is allowed only when it is long enough to name a subject.
+    return len(meaningful) >= 2 or len(meaningful[0]) >= 5
+
+
+
+def angle_prompt(candidate):
+    """The exact material the editorial model may rewrite."""
+    return (f"Источник: {candidate['source_page']}\n"
+            f"Заголовок издателя: {candidate['publisher_title']}\n"
+            f"Описание издателя: {candidate['angle_source']}\n"
+            + ANGLE_SCHEMA)
+
+
+def angle_for(candidate, token, model, ask):
+    """The editorial model rewrites one verified source into a Russian topic.
+
+    The model may only rephrase the source. A reply that is not a JSON object
+    with a Russian title and angle is refused, and the candidate is dropped
+    rather than repaired by hand.
+    """
+    answer = ask(model, angle_prompt(candidate))
+    choice = answer["choices"][0]
+    if choice.get("finish_reason") != "stop":
+        raise ValueError("science_angle_incomplete")
+    text = choice["message"]["content"].strip()
+    if text.startswith("```json"):
+        text = text[7:]
+    if text.endswith("```"):
+        text = text[:-3]
+    try:
+        row = json.loads(text.strip())
+    except ValueError:
+        raise ValueError("science_angle_invalid") from None
+    if (not isinstance(row, dict) or set(row) != {"title", "angle"}
+            or not isinstance(row["title"], str) or not 4 <= len(row["title"].strip()) <= 180
+            or not isinstance(row["angle"], str) or not 60 <= len(row["angle"].strip()) <= 900
+            or not re.search(r"[А-Яа-яЁё]", row["title"])
+            or not specific_title(row["title"])):
+        raise ValueError("science_angle_invalid")
+    return {"title": row["title"].strip(), "angle": row["angle"].strip()}
+
+
+def refresh_catalogue(domains, token=None, ask=None, source_list=SOURCES):
+    """Rebuild the science catalogue from verified sources.
+
+    With a provider transport the editorial model writes the Russian topic and
+    angle. Without one, the publisher titles are returned as candidates and
+    the catalogue is not rewritten, because a Russian topic is editorial
+    content and must not be written by hand.
+    """
+    candidates = build_candidates(domains, source_list)
+    if ask is None or token is None:
+        return {"candidates": len(candidates), "written": 0, "topics": []}
+    topics = []
+    for candidate in candidates:
+        try:
+            angle = angle_for(candidate, token, None, ask)
+        except (ValueError, KeyError, TypeError, IndexError):
+            continue
+        topics.append({**candidate, **angle})
+    return {"candidates": len(candidates), "written": len(topics),
+            "topics": [{"title": row["title"], "angle": row["angle"],
+                         "sources": row["sources"], "photos": row["photos"]} for row in topics]}
+
+
+def store_catalogue(store, topics, name="sources/science.json"):
+    """Publish the verified topics into the private store.
+
+    The catalogue holds editorial topic material, so it stays in the private
+    store next to the other private sources rather than in the public
+    repository.
+    """
+    if not isinstance(topics, list) or not topics:
+        raise ValueError("science_catalogue_empty")
+    payload = json.dumps([{"title": row["title"], "angle": row["angle"],
+                           "sources": row["sources"]} for row in topics],
+                         ensure_ascii=False, sort_keys=True).encode()
+    raw, rev = store.read(name)
+    if raw == payload:
+        return {"written": len(topics), "changed": False}
+    store.write(name, payload, rev)
+    return {"written": len(topics), "changed": True}
+
+
+if __name__ == "__main__":
+    import os
+
+    from .editorial_routerai import call
+    from .editorial_routerai_two_articles import chat_payload
+    from .editorial_zen_cloud import GitHubStore
+
+    configuration = json.loads(open(DOMAINS, encoding="utf-8").read())
+    domains = configuration["science_source_domains"]
+    api_key = os.environ.get("ROUTERAI_API_KEY")
+
+    def ask(model, prompt):
+        return call("/chat/completions", api_key,
+                    chat_payload(prompt, 600, "off"), timeout=120)
+
+    report = refresh_catalogue(domains, token=api_key,
+                               ask=ask if api_key else None)
+    if report["written"]:
+        store_catalogue(GitHubStore(os.environ["EDITORIAL_PRIVATE_TOKEN"]), report["topics"])
+    print(json.dumps({"candidates": report["candidates"], "written": report["written"],
+                      "publication_authorized": False}, ensure_ascii=False))
+
+

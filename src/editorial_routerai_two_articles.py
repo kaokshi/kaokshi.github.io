@@ -2830,6 +2830,16 @@ def evaluate_channel(channel, spend, save, report, index, path, catalogue, prior
         verify += " Не выдавай авторскую оценку другого критика за факт или за наблюдение автора статьи."
     audit_sources = ("\n\n".join(f"S{i} {row['url']}\n{row['text'][:6500]}"
                                   for i, row in enumerate(records, 1)) if records else facts)
+    # Only the templates whose verified source backs this article may be offered.
+    # A template for another subject would render a false schematic.
+    diagram_templates = []
+    if channel == "science":
+        from .editorial_routerai_diagrams import TEMPLATES as DIAGRAM_TEMPLATES
+        cited = {row["url"].rstrip("/") for row in (records or [])}
+        cited |= {row["url"].rstrip("/") for row in
+                  (next((entry for entry in catalogue if entry["title"] == title), None) or {}).get("sources", [])}
+        diagram_templates = sorted(name for name, entry in DIAGRAM_TEMPLATES.items()
+                                   if entry.source.rstrip("/") in cited)
     def audit_text(candidate, operation):
         return object_response(spend.chat(channel, operation, "brain", (
             f"Канал «{name}». {verify} Оцени весь текст после правки DeepSeek на живой русский "
@@ -2848,9 +2858,13 @@ def evaluate_channel(channel, spend, save, report, index, path, catalogue, prior
             + ("Для мистики используй kind photo и отдельный короткий английский query для поиска на Wikimedia Commons. "
                "Фотографии иллюстрируют атмосферу или обстановку, а не служат доказательством вымышленных событий. "
                if licensed_photos and channel == "legends" else "")
-            + ("Для научпопа используй разные kind: photo с query для документальных объектов, "
-               "diagram с template comet-tails или comet-cold-storage для комет, cave-formations "
-               "для пещерных образований или asteroid-observations для астероидных орбит. "
+            + (f"Для научпопа используй разные kind: photo с query для документальных объектов"
+               + (f", diagram с template из списка: {', '.join(diagram_templates)}." if diagram_templates else ". Схемы для этой темы недоступны, используй только photo с query.")
+               + " Схему выбирай только под тему: comet-tails и comet-cold-storage — про кометы, "
+               "cave-formations, cave-groundwater-zones, cave-dripstone-growth и cave-speleothem-types — "
+               "про пещерные образования, asteroid-observations, asteroid-tracking-network, "
+               "asteroid-orbit-data, asteroid-kinetic-deflection и asteroid-orbit-risk — про астероиды и их орбиты. "
+               "Для другой темы схему не используй."
                + ("Используй оба вида, фотографии и схемы. " if licensed_photos else
                   "Включи illustration для художественных сцен. Используй все три вида. ")
                if channel == "science" else "Для кино используй только подтверждённые кадры фильма. " if film else "")
