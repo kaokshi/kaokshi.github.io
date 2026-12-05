@@ -1,0 +1,57 @@
+{
+  "comment": "Single registry of editorial channels. Every consumer - the Worker, the Python pipeline, the site build, the Studio statistics - reads this file. To add a channel: append one entry here, add its Studio route to the DZEN_STUDIO_ROUTES secret, and set its subscription URL in config/channel_subscription_urls.json. The genre drives the editorial rules, so a new channel must name one of the known genres.",
+  "version": 1,
+  "primary": "science",
+  "channels": [
+    {
+      "key": "science",
+      "title": "За гранью очевидного",
+      "studioTitle": "За гранью очевидного",
+      "genre": "science",
+      "enabled": true,
+      "blurb": "Наука, космос и необычные явления природы.",
+      "accent": "#79d0e8"
+    },
+    {
+      "key": "legends",
+      "title": "Легенды тёмных улиц",
+      "studioTitle": "Легенды темных улиц",
+      "genre": "legends",
+      "enabled": true,
+      "blurb": "Авторские городские истории с холодком.",
+      "accent": "#c8a9dc"
+    },
+    {
+      "key": "cinema",
+      "title": "Кадр за Кадром",
+      "studioTitle": "Кадр за Кадром",
+      "genre": "cinema",
+      "enabled": true,
+      "blurb": "Кино и детали, которые остаются после титров.",
+      "accent": "#e8bc6a"
+    }
+  ],
+  "genres": {
+    "science": {
+      "label": "научно-популярный",
+      "mode": "Научпоп. Выбери тему из предложенного каталога первичных источников.",
+      "acceptsPhotos": true,
+      "acceptsDiagrams": true,
+      "acceptsIllustrations": true
+    },
+    "legends": {
+      "label": "художественная городская мистика",
+      "mode": "Оригинальная вымышленная городская мистика без псевдодокументальных ссылок.",
+      "acceptsPhotos": true,
+      "acceptsDiagrams": false,
+      "acceptsIllustrations": true
+    },
+    "cinema": {
+      "label": "кинообзор",
+      "mode": "Редакционный материал о фильме. Выбери фильм только из каталога проверенных кадров.",
+      "acceptsPhotos": true,
+      "acceptsDiagrams": false,
+      "acceptsIllustrations": false
+    }
+  }
+}

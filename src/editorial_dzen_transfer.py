@@ -10,6 +10,7 @@ from urllib.parse import urlsplit
 from zipfile import ZIP_DEFLATED, ZipFile, ZipInfo
 
 from .editorial_memory import digest
+from .editorial_channels import LEGENDS_CHANNELS
 
 
 def transfer_zip(word, image_count, *, channel=None):
@@ -47,7 +48,7 @@ def transfer_zip(word, image_count, *, channel=None):
             continue
         if not p.text.strip():
             raise ValueError("dzen_transfer_empty_paragraph")
-        if (channel == "legends" and p.style.name == "Caption" and p.text.strip() == "ИИ-иллюстрация"
+        if (channel in LEGENDS_CHANNELS and p.style.name == "Caption" and p.text.strip() == "ИИ-иллюстрация"
                 and blocks and blocks[-1]["kind"] == "image"):
             # A legacy decorative Word paragraph. Preserve the source DOCX and
             # its image metadata, plus any other caption or marking.

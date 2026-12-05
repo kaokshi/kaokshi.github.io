@@ -10,13 +10,15 @@ export const STAGES=[
  {id:"package",model:null,role:"Приватная сборка и фиксация версии",requires:["qa"]},
  {id:"rss",model:null,role:"RSS только после запуска и всех проверок",requires:["package"]}
 ];
-const channels=["cinema","legends","science"];
+import {CHANNELS as channels} from "./editorial-channels.mjs";
+// One order holds up to three articles per registered channel.
+const MAX_ARTICLES_PER_ORDER = 3 * channels.length;
 export function validateJob(value){
  if(!value||!Array.isArray(value.items)||value.items.length<1||value.items.length>3||typeof value.instructions!=="string"||value.instructions.length>1000)return null;
  if(value.day!==null&&(typeof value.day!=="string"||!/^\d{4}-\d{2}-\d{2}$/.test(value.day)||!Number.isFinite(Date.parse(value.day+"T00:00:00Z"))||new Date(value.day+"T00:00:00Z").toISOString().slice(0,10)!==value.day))return null;
  const items=[];
- for(const row of value.items){if(!channels.includes(row?.channel)||items.some(x=>x.channel===row.channel)||!Number.isInteger(row.count)||row.count<1||row.count>10)return null;items.push({channel:row.channel,count:row.count});}
- if(items.reduce((n,x)=>n+x.count,0)>9)return null;
+ for(const row of value.items){if(!channels.includes(row?.channel)||items.some(x=>x.channel===row.channel)||!Number.isInteger(row.count)||row.count<1||row.count>MAX_ARTICLES_PER_ORDER)return null;items.push({channel:row.channel,count:row.count});}
+ if(items.reduce((n,x)=>n+x.count,0)>MAX_ARTICLES_PER_ORDER)return null;
  return {items,day:value.day,instructions:value.instructions.trim()};
 }
 export function makeJob(id,plan,now,origin="owner",releaseAt=null){

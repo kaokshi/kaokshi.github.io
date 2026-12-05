@@ -6,7 +6,9 @@ import io
 import json
 import re
 
-CHANNELS = {"cinema", "science", "legends"}
+from .editorial_channels import CHANNEL_KEYS
+
+CHANNELS = set(CHANNEL_KEYS)
 MAX_RAW = 10_000_000
 MAX_ENVELOPE = 15_000_000
 
@@ -31,7 +33,7 @@ def decode_seed(raw):
     if seed.get("schema")!="zen-studio-owner-seed/v1" or seed.get("source")!="owner_uploaded_xlsx" or seed.get("usable_for_editorial_advice") is not False:
         raise ValueError("invalid_seed_payload")
     reports=seed.get("reports")
-    if not isinstance(reports,list) or len(reports)!=3 or not all(isinstance(r,dict) for r in reports) or {r.get("channel") for r in reports}!=CHANNELS:
+    if not isinstance(reports,list) or len(reports)!=len(CHANNELS) or not all(isinstance(r,dict) for r in reports) or {r.get("channel") for r in reports}!=CHANNELS:
         raise ValueError("invalid_seed_channels")
     ids=set()
     for r in reports:

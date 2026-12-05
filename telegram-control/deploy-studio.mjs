@@ -11,6 +11,9 @@ const BASE = "c6ec6392aa617f52e6115a1dd36875ba3c6145f6";
 const MAIN = "entry.mjs";
 const CHANGED = ["entry.mjs", "worker.mjs", "miniapp.mjs", "ui.mjs"];
 const ADDED = ["studio-analytics.mjs", "studio-auth.mjs", "studio-channels.mjs"];
+// A shared module: the ordinary deployment uploads it, so the Studio upload
+// keeps the live copy when it is already there and adds it when it is not.
+const SHARED = ["editorial-channels.mjs"];
 const uuid = value => typeof value === "string" && /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i.test(value);
 const verify = (value, error) => { if (!value) throw Error(error); };
 
@@ -42,6 +45,12 @@ export async function studioUpload(live, base, candidate, recovery = false) {
    "worker_base_mismatch_" + name.replace(".mjs", "").replaceAll("-", "_"));
  }
  for (const name of [...CHANGED, ...ADDED]) {
+  const source = candidate.get(name);
+  verify(typeof source === "string" && source.length > 0, "candidate_source_missing");
+  upload.set(name, new Blob([source], {type: "application/javascript+module"}), name);
+ }
+ for (const name of SHARED) {
+  if (live.has(name)) continue;
   const source = candidate.get(name);
   verify(typeof source === "string" && source.length > 0, "candidate_source_missing");
   upload.set(name, new Blob([source], {type: "application/javascript+module"}), name);
@@ -134,7 +143,7 @@ export async function main(env, fetcher = fetch) {
   const content = await cloud(script + "/content/v2");
   const live = await readModules(content);
   const base = new Map(CHANGED.map(name => [name, execFileSync("git", ["show", BASE + ":telegram-control/" + name], {encoding: "utf8"})]));
-  const candidate = new Map(await Promise.all([...CHANGED, ...ADDED].map(async name =>
+  const candidate = new Map(await Promise.all([...CHANGED, ...ADDED, ...SHARED].map(async name =>
    [name, await readFile(new URL("./" + name, import.meta.url), "utf8")])));
   let recovery = false;
   if (latest !== current.version) {

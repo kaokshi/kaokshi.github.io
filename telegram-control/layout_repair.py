@@ -15,7 +15,7 @@ from document_delivery import send_document
 from src.editorial_memory import digest, json_bytes
 from src.editorial_package import compact_word_layout, assert_compact_word_layout, dzen_clipboard_html
 from src.editorial_zen_cloud import CloudCore, GitHubStore, Conflict
-from src.editorial_zen_core import STAGES, CoreBlocked
+from src.editorial_zen_core import (STAGES, CoreBlocked, MAX_ARTICLES_PER_ORDER)
 
 REQUEST = "layout-repair/request.json"
 VERSION = "layout-v2"
@@ -85,7 +85,7 @@ def process(store, token, owner, *, clock=lambda: int(time()*1000), send=send_do
         raise CoreBlocked("layout_repair_delivery_not_configured")
     job = req["jobId"]
     articles = CloudCore(store).access(lambda c: next((j["articles"] for j in c.snapshot()["jobs"] if j["id"] == job), []))
-    if not 1 <= len(articles) <= 9 or any(
+    if not 1 <= len(articles) <= MAX_ARTICLES_PER_ORDER or any(
             [(s["id"], s["status"]) for s in a["stages"]] != [(s, "passed") for s in STAGES]
             for a in articles):
         raise CoreBlocked("layout_repair_job_not_ready")

@@ -56,10 +56,13 @@ async function finish(f, mode, rows) {
  return f.body("finish", {run, channelIds: ids, reports: rows, error: null, closed: true, elapsedMs: 2});
 }
 
-test("the JS registry and the Python importer registry are identical", () => {
- const json = JSON.parse(readFileSync(new URL("../config/zen_studio_channels.json", import.meta.url), "utf8"));
- assert.deepEqual(json.channels, STUDIO_CHANNEL_REGISTRY.map(row => ({...row})));
- assert.equal(PRIMARY_CHANNEL, "science");
+test("the Studio registry follows the shared editorial channel registry", () => {
+ // One registry serves the Worker, the Python importer and the site, so a new
+ // channel needs no second list of names.
+ const config = JSON.parse(readFileSync(new URL("../config/editorial_channels.json", import.meta.url), "utf8"));
+ assert.deepEqual(STUDIO_CHANNEL_REGISTRY.map(row => ({...row})),
+                  config.channels.map(channel => ({key: channel.key, title: channel.studioTitle})));
+ assert.equal(PRIMARY_CHANNEL, config.primary);
  assert.equal(vaultKey(PRIMARY_CHANNEL), "vault", "the primary keeps the original storage key");
  assert.equal(vaultKey("cinema"), "vault:cinema");
 });

@@ -13,6 +13,10 @@ from pathlib import Path
 import re
 
 from editorial_ai_check import ROOT, CONTENT
+try:
+    from .editorial_channels import LEGENDS_CHANNELS, SCIENCE_CHANNELS
+except ImportError:  # imported flat from src/
+    from editorial_channels import LEGENDS_CHANNELS, SCIENCE_CHANNELS
 from editorial_length import check_html_length
 
 DEFAULT_ACTIVE_CHANNELS = frozenset({"legends", "science"})
@@ -158,10 +162,10 @@ def decide(article, evidence):
     if not valid_evidence(facts, dg):
         blockers.append("factual_report_missing_or_stale")
     else:
-        required = LEGEND_SAFETY if channel == "legends" else SCIENTIFIC_SAFETY
+        required = LEGEND_SAFETY if channel in LEGENDS_CHANNELS else SCIENTIFIC_SAFETY
         if any(facts.get(flag) is not True for flag in required):
             blockers.append("fiction_or_science_not_verified")
-        if channel == "science":
+        if channel in SCIENCE_CHANNELS:
             claims = article.get("claims") or []
             checked = facts.get("verified_claim_ids") or []
             if (not claims or not isinstance(claims, list) or

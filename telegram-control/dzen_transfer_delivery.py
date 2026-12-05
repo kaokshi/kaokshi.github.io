@@ -13,7 +13,7 @@ from document_delivery import send_document
 from src.editorial_dzen_transfer import transfer_zip, single_article_html
 from src.editorial_memory import digest, json_bytes
 from src.editorial_zen_cloud import CloudCore, GitHubStore, Conflict
-from src.editorial_zen_core import STAGES, CoreBlocked
+from src.editorial_zen_core import (STAGES, CoreBlocked, MAX_ARTICLES_PER_ORDER)
 
 REQUEST = "dzen-transfer/request.json"
 VERSION = "transfer-v3"
@@ -90,7 +90,7 @@ def main():
             raise CoreBlocked("dzen_transfer_request_invalid")
         articles = CloudCore(store).access(lambda c: next((j["articles"] for j in c.snapshot()["jobs"]
                                                           if j["id"] == row["jobId"]), []))
-        if not 1 <= len(articles) <= 9 or any(
+        if not 1 <= len(articles) <= MAX_ARTICLES_PER_ORDER or any(
                 [(s["id"], s["status"]) for s in a["stages"]] != [(s, "passed") for s in STAGES]
                 for a in articles):
             raise CoreBlocked("dzen_transfer_job_not_ready")

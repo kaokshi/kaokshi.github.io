@@ -4,7 +4,9 @@ import json
 from datetime import datetime, timezone
 from pathlib import Path
 
-CHANNELS = frozenset(("science", "legends", "cinema"))
+from .editorial_channels import CHANNEL_KEYS
+
+CHANNELS = frozenset(CHANNEL_KEYS)
 
 def canonical(value):
     return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False).encode("utf-8")

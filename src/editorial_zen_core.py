@@ -15,7 +15,11 @@ from .editorial_no_repeat import topic_duplicate_reason
 
 CONFIG = Path(__file__).resolve().parents[1] / "config/zen_core.json"
 STAGES = ("plan", "draft", "edit", "visual_plan", "images", "qa", "package")
-CHANNELS = {"cinema", "legends", "science"}
+from .editorial_channels import CHANNEL_KEYS
+
+CHANNELS = set(CHANNEL_KEYS)
+# One order holds up to three articles per registered channel.
+MAX_ARTICLES_PER_ORDER = 3 * len(CHANNELS)
 # Owner-confirmed scoped pilot ceiling, 2026-12-02; live owner settings may be lower.
 SCOPED_PILOT_MAIN_CEILING = Decimal("500")
 RESERVE_REASONS = {"images": {"missing_image", "image_correction", "required_check"},
@@ -115,7 +119,8 @@ def validate_plan(plan, release_at, enabled_channels=CHANNELS):
                 raise ValueError
         if (not rows or len(set(channels)) != len(rows) or set(channels) - enabled_channels
                 or any(type(count) is not int or count < 1 for count in counts)
-                or sum(counts) > 9 or not isinstance(instructions, str) or len(instructions) > 1000):
+                or sum(counts) > MAX_ARTICLES_PER_ORDER
+                or not isinstance(instructions, str) or len(instructions) > 1000):
             raise ValueError
     except (TypeError, ValueError, KeyError, AttributeError):
         raise CoreBlocked("invalid_core_intent") from None

@@ -12,6 +12,7 @@ from .editorial_memory import digest
 from .editorial_no_repeat import normalize, words
 from .editorial_http import Blocked, ProviderError, check_url, request
 from .editorial_quality import text_style
+from .editorial_channels import LEGENDS_CHANNELS
 
 HEADING = re.compile(r"\*\*([^*\n]{2,125})\*\*")
 CTA = re.compile(
@@ -402,7 +403,7 @@ def qa(raw, channel, history, records, editorial_audit, left, *, local_checks=No
         verdict = {}
         editorial = {"status": "unavailable", "reason": "deadline_or_empty"}
     facts, fact_issues = fact_evidence(text, verdict, records) if channel in {"science", "cinema"} else ([], [])
-    fact_status = ("not_applicable" if channel == "legends" else "unavailable"
+    fact_status = ("not_applicable" if channel in LEGENDS_CHANNELS else "unavailable"
                    if editorial["status"] != "completed" else "findings" if fact_issues else "completed")
     threshold = threshold_review(detectors)
     return {**checks, "article": article, "text_sha256": digest(text), "detectors": detectors,

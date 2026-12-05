@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import {readModules, relevantSettings, studioUpload, verifyPrivateEndpoints} from "./deploy-studio.mjs";
 
 const shared = ["entry.mjs", "worker.mjs", "miniapp.mjs", "ui.mjs"];
-const add = ["studio-analytics.mjs", "studio-auth.mjs", "studio-channels.mjs"];
+const add = ["studio-analytics.mjs", "studio-auth.mjs", "studio-channels.mjs", "editorial-channels.mjs"];
 
 test("content upload includes only Studio changes and retains every other live module", async () => {
  const live = new Map(shared.map(name => [name, new Blob([name])]));
@@ -17,6 +17,18 @@ test("content upload includes only Studio changes and retains every other live m
  assert.equal(await upload.get("unknown-live-extension.mjs").text(), "extra");
  for (const name of [...shared, ...add]) assert.equal(await upload.get(name).text(), next.get(name));
  await assert.rejects(studioUpload(live, new Map(), next), /worker_base_mismatch_entry/);
+});
+
+test("a shared module is added when the live Worker does not have it yet", async () => {
+ const live = new Map(shared.map(name => [name, new Blob([name])]));
+ const base = new Map(shared.map(name => [name, name]));
+ const candidate = new Map([...shared, ...add, "editorial-channels.mjs"].map(name => [name, "v " + name]));
+ const upload = await studioUpload(live, base, candidate);
+ assert.equal(await upload.get("editorial-channels.mjs").text(), "v editorial-channels.mjs");
+ // Once it is live, the Studio upload keeps the live copy.
+ const withModule = new Map([...live, ["editorial-channels.mjs", new Blob(["live"])]]);
+ const second = await studioUpload(withModule, base, candidate);
+ assert.equal(await second.get("editorial-channels.mjs").text(), "live");
 });
 
 test("content parser requires named modules with a valid entry point", async () => {
