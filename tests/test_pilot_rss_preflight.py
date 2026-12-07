@@ -42,11 +42,11 @@ class PilotRssPreflight(unittest.TestCase):
                 xml = rss(channel, CHANNELS[channel], [draft], site_url)
                 root = ET.fromstring(xml)
                 self.assertEqual(root.tag, "rss")
-                entries = root.findall("./channel/item")
-                self.assertEqual(len(entries), 1)
-                self.assertEqual(entries[0].findtext("title"), article["title"])
-                self.assertEqual(entries[0].findtext("link"), site_url + draft["path"])
-                self.assertIsNotNone(entries[0].find("{http://purl.org/rss/1.0/modules/content/}encoded"))
+                # These pilots carry no illustration at all. Dzen requires a
+                # cover and rejects an item whose images are narrower than
+                # 700 pixels, so an incomplete material stays out of the feed
+                # instead of appearing in a broken form.
+                self.assertEqual(root.findall("./channel/item"), [])
                 # Preview format passes, but release readiness does not:
                 # image licenses, images and editorial evidence remain incomplete.
                 self.assertLess(len(article["image_files"]), 7)

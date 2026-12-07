@@ -39,12 +39,9 @@ class SixArticlePreflight(unittest.TestCase):
    xml=rss(channel,CHANNELS[channel],draft,site)
    parsed=ET.fromstring(xml)
    self.assertEqual(parsed.tag,"rss")
-   entries=parsed.findall("./channel/item")
-   self.assertEqual(len(entries),2)
-   for item in entries:
-    self.assertTrue(item.findtext("title"))
-    self.assertTrue(item.findtext("link").startswith(site+"/"))
-    self.assertIsNotNone(item.find("{http://purl.org/rss/1.0/modules/content/}encoded"))
-    self.assertIsNotNone(item.findtext("guid"))
+   # These six pilots carry no illustration, so the Dzen contract keeps them
+   # out of the feed: an item without a cover and without images of the
+   # required width is incomplete material.
+   self.assertEqual(parsed.findall("./channel/item"),[])
 if __name__=="__main__":
  unittest.main()

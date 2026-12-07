@@ -22,8 +22,10 @@ ARTICLES = BASE / "content" / "articles"
 # page, its feed and its sitemap entry without a second list here.
 if __package__:
     from .editorial_channels import CHANNEL_KEYS, CHANNELS as REGISTRY
+    from . import editorial_dzen_feed as dzen_feed
 else:
     from editorial_channels import CHANNEL_KEYS, CHANNELS as REGISTRY
+    import editorial_dzen_feed as dzen_feed
 
 # The glyph is decoration only and stays outside the registry.
 GLYPHS = {"cinema": "🎬", "legends": "☾", "science": "✦"}
@@ -172,25 +174,72 @@ def shell(title, body, desc, canonical, site_url):
         '<a href="/about/">О проекте</a></div></footer></body></html>' )
 def abs_content(raw, url):
     return re.sub(r'(src|href)="/', lambda m: m.group(1)+'="'+url+'/', raw)
-def rss(channel_key, channel, posts, site_url):
+def image_widths(posts):
+    """The real pixel width of every image of every published post.
+
+    Dzen rejects an image narrower than 700 pixels, so the feed must be built
+    from measured files, never from the declared sizes in the article. The
+    result is keyed by the published path of the image, the same key the body
+    of the item uses.
+    """
+    widths = {}
+    for post in posts:
+        for name in post.get("image_files") or []:
+            path = BASE / name
+            if not path.is_file():
+                continue
+            size = dzen_feed.jpeg_size(path.read_bytes())
+            if size:
+                widths["/" + name.replace("content/assets/", "assets/")] = size[0]
+    return widths
+def rss(channel_key, channel, posts, site_url, widths=None):
+    """A Dzen-compatible RSS 2.0 feed for one channel.
+
+    The item structure follows the Dzen specification: the publication method,
+    the format, the indexing and the commenting mode travel in `category`,
+    the headline is duplicated inside `content:encoded`, and the body keeps
+    only the elements Dzen renders. A post whose images are narrower than
+    Dzen's minimum, or whose body carries an unsupported element, is refused
+    instead of being published in a broken form.
+    """
     name, desc, icon, color = channel
-    root = ET.Element("rss", {"version":"2.0", "xmlns:content":"http://purl.org/rss/1.0/modules/content/"})
-    c = ET.SubElement(root,"channel")
-    for k,v in (("title",name),("link",site_url+"/"+channel_key+"/"),("description",desc),("language","ru"),("lastBuildDate",format_datetime(datetime.now(timezone.utc)))):
-        ET.SubElement(c,k).text=v
-    for post in posts[:500]:
-        i=ET.SubElement(c,"item")
-        for k,v in (("title",post["title"]),("link",site_url+post["path"]),("guid",site_url+post["path"]),("description",strip_tags(post["body_html"])[:320]),("pubDate",format_datetime(post["date"]))):
-            ET.SubElement(i,k).text=v
-        ET.SubElement(i,"{http://purl.org/rss/1.0/modules/content/}encoded").text=abs_content(post["body_html"],site_url)
+    widths = widths if widths is not None else {}
+    items = []
+    for post in posts[:dzen_feed.MAX_ITEMS_PER_SUBMISSION]:
+        # The width check runs on the site-relative paths, the same keys the
+        # measured widths use; the body itself is made absolute afterwards.
+        _, images = dzen_feed.sanitize_body(post["body_html"])
+        images = [path for path in images if path]
+        if not dzen_feed.image_widths_ok(images, widths):
+            continue
+        cover = None
+        cover_length = None
         if post["image_files"]:
-            image=post["image_files"][0].replace("content/assets/","assets/")
-            ET.SubElement(i,"enclosure",{"url":site_url+"/"+image,"type":"image/jpeg","length":str((BASE/post["image_files"][0]).stat().st_size)})
-    return '<?xml version="1.0" encoding="utf-8"?>\n'+ET.tostring(root,encoding="unicode")
+            cover_name = post["image_files"][0]
+            cover = site_url + "/" + cover_name.replace("content/assets/", "assets/")
+            cover_file = BASE / cover_name
+            cover_length = cover_file.stat().st_size if cover_file.is_file() else None
+        try:
+            item = dzen_feed.build_item(
+                title=post["title"], link=site_url + post["path"],
+                guid=site_url + post["path"], date=post["date"],
+                description=strip_tags(post["body_html"])[:320],
+                body_html=abs_content(post["body_html"], site_url),
+                cover_url=cover, cover_length=cover_length)
+        except dzen_feed.FeedContractError:
+            continue
+        problems = dzen_feed.check_item(item)
+        if problems:
+            continue
+        items.append("<item>" + item + "</item>")
+    return dzen_feed.build_feed(
+        title=name, link=site_url + "/" + channel_key + "/", description=desc,
+        items=items, last_build=datetime.now(timezone.utc))
 def build(now=None):
     now=now or datetime.now(timezone.utc)
     _,url=config()
     posts=read_posts(now)
+    widths=image_widths(posts)
     OUT.mkdir(parents=True,exist_ok=True)
     write(OUT/"styles.css",CSS)
     cards=''.join(f'<a class="card" href="/{k}/"><div class="art {k}">{v[2]}</div><div class="info"><span class="chip">Направление</span><h2>{esc(v[0])}</h2><p>{esc(v[1])}</p></div></a>' for k,v in CHANNELS.items())
@@ -205,7 +254,7 @@ def build(now=None):
         for p in subset:
             body=f'<main class="container"><article class="article"><p class="date">{p["date"].strftime("%d.%m.%Y")}</p><h1>{esc(p["title"])}</h1><div class="article-body">{p["body_html"]}</div></article></main>'
             write(OUT/key/p["slug"]/"index.html",shell(p["title"],body,strip_tags(p["body_html"])[:150],url+p["path"],url))
-        feed=rss(key,ch,subset,url)
+        feed=rss(key,ch,subset,url,widths)
         ET.fromstring(feed)
         write(OUT/"feeds"/(key+".xml"),feed)
     write(OUT/"rss"/"index.html",shell("RSS",'<main class="container"><h1>RSS-ленты</h1>'+''.join(f'<p><a class="rss" href="/feeds/{k}.xml">{esc(v[0])}</a></p>' for k,v in CHANNELS.items())+'</main>',"RSS-ленты",url+"/rss/",url))
@@ -215,7 +264,10 @@ def build(now=None):
     for path in paths:
         ET.SubElement(ET.SubElement(sitemap,"url"),"loc").text=url+path
     write(OUT/"sitemap.xml",'<?xml version="1.0" encoding="utf-8"?>\n'+ET.tostring(sitemap,encoding="unicode"))
-    write(OUT/"robots.txt",f"User-agent: *\nAllow: /\nSitemap: {url}/sitemap.xml\n")
+    # Dzen reads the feed only when robots.txt does not forbid it, so the
+    # feed paths are allowed explicitly.
+    feed_allows = "".join(f"Allow: /feeds/{key}.xml\n" for key in CHANNELS)
+    write(OUT/"robots.txt",f"User-agent: *\nAllow: /\n{feed_allows}Sitemap: {url}/sitemap.xml\n")
     write(OUT/".nojekyll","")
     for p in posts:
         for f in p["image_files"]:
