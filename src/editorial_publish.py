@@ -184,6 +184,22 @@ def accepted_rows(store, prefix):
     return rows
 
 
+def working_headings(body_html):
+    """The reader-facing headings of a body that are workflow labels.
+
+    A heading such as «Финал-крючок», «CTA» or «Блок 2» names a step of the
+    production, not the content of the section. Such a heading must not reach
+    a feed, whatever the review of the article said.
+    """
+    pattern = re.compile(
+        r"^(?:финал\s*[-–—/ ]\s*крючок|крючок\s+для\s+читателя|"
+        r"cta|призыв\s+к\s+подписке|служебный\s+заголовок|рабочий\s+заголовок|"
+        r"(?:блок|раздел)\s*\d+)(?:\s*[:–—-]\s*.*)?[.!]?$", re.I)
+    return [heading for heading in re.findall(r"<h[234][^>]*>(.*?)</h[234]>",
+                                              body_html or "", re.S)
+            if pattern.fullmatch(heading.strip())]
+
+
 def slug_of(article_id):
     """A stable public slug for a private article.
 
@@ -235,6 +251,11 @@ def public_article(store, article_id, *, owner_approved=False, publish_at=None):
         raise PublishBlocked("article_images_invalid")
     if not body.startswith("<h1>") or body.count("<h1>") != 1:
         raise PublishBlocked("article_title_missing")
+    # A workflow label in a reader-facing heading never reaches a feed, even
+    # when the review of the article accepted it.
+    labels = working_headings(body)
+    if labels:
+        raise PublishBlocked("working_heading_present")
     title = re.search(r"<h1>(.*?)</h1>", body, re.S)
     title = title.group(1) if title else ""
     text = re.sub(r"<[^>]+>", "", body)
