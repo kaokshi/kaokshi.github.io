@@ -18,7 +18,8 @@ jobs:
           python - <<'PY'
           import os, sys
           sys.path.insert(0, ".")
-          import json
           from src.editorial_routerai import call
-          print("RAW", json.dumps(call("/credits", os.environ["ROUTERAI_API_KEY"], exact_numbers=True), ensure_ascii=False)[:800])
+          result = call("/credits", os.environ["ROUTERAI_API_KEY"], exact_numbers=True)
+          data = result.get("data") or {}
+          print("BALANCE", {k: str(v) for k, v in data.items()})
           PY
