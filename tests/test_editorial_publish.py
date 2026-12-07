@@ -37,7 +37,7 @@ ARTICLE = "agent:11111111-2222-3333-4444-555555555555/legends/1"
 PREFIX = "articles/" + publish.digest(ARTICLE) + "/"
 
 
-def artifacts(images=7, width=1440, chars=4200, reason=None):
+def artifacts(images=7, width=1440, chars=4200, reason=None, detectors=True):
     body = ("<h1>Заголовок статьи</h1><h2>Оглавление</h2>"
             "<p>Первый раздел</p><h2>Первый раздел</h2>"
             "<figure><img src=\"/assets/legends/ns/image-00.jpg\" alt=\"\"></figure>"
@@ -49,10 +49,12 @@ def artifacts(images=7, width=1440, chars=4200, reason=None):
         body += "<p>Текст раздела %d.</p>" % index
         paths.append(f"/assets/legends/ns/image-{index:02d}.jpg")
     rows = []
+    text_hash = "c" * 64
     store = {
         PREFIX + "delivery/manifest.json": json.dumps({
             "article": ARTICLE, "sha256": "a" * 64, "images": images,
-            "chars_without_spaces": chars, "publication_authorized": False,
+            "chars_without_spaces": chars, "text_sha256": text_hash,
+            "publication_authorized": False,
         }).encode(),
         PREFIX + "delivery/rss-article.json": json.dumps({
             "article": ARTICLE, "body_html": body, "image_paths": paths,
@@ -60,7 +62,18 @@ def artifacts(images=7, width=1440, chars=4200, reason=None):
                             for i in range(images)],
             "length_exception_reason": reason,
         }).encode(),
+        PREFIX + "reports/text-qa.json": json.dumps({
+            "text_sha256": text_hash, "issues": [],
+            "length_exception_reason": reason, "chars_without_spaces": chars,
+        }).encode(),
     }
+    if detectors:
+        store[PREFIX + "quality/detectors.json"] = json.dumps({
+            "text_sha256": "d" * 64,
+            "detectors": {name: {"status": "completed"}
+                          for name in ("modernbert", "lightgbm", "transformer",
+                                       "ai_accent_detector")},
+        }).encode()
     for index in range(images):
         store[PREFIX + f"legends/images/image-{index:02d}.jpg"] = jpeg(width, 810)
         store[PREFIX + f"accepted/{index}.json"] = json.dumps({
@@ -143,6 +156,31 @@ class PublishTest(unittest.TestCase):
         self.assertNotEqual(first, other)
         with self.assertRaises(publish.PublishBlocked):
             publish.slug_of("not-an-article")
+
+    def test_the_article_carries_the_evidence_of_its_review(self):
+        store = Store(artifacts())
+        record = publish.public_article(store, ARTICLE, owner_approved=True)
+        # The record names the checks that ran, with the place of their
+        # reports, so the site can show which review the text passed.
+        providers = {check["provider"] for check in record["ai_checks"]}
+        self.assertEqual(providers, {"modernbert", "lightgbm", "transformer",
+                                     "ai_accent_detector"})
+        for check in record["ai_checks"]:
+            self.assertEqual(check["status"], "completed")
+            self.assertTrue(check["report_ref"].startswith("private-store:"))
+        self.assertEqual(record["publish_source"]["article"], ARTICLE)
+
+    def test_an_article_without_detector_evidence_is_refused(self):
+        store = Store(artifacts(detectors=False))
+        with self.assertRaises(publish.PublishBlocked) as caught:
+            publish.public_article(store, ARTICLE, owner_approved=True)
+        self.assertEqual(str(caught.exception), "ai_evidence_missing")
+
+    def test_the_publication_time_is_the_moment_of_the_release(self):
+        store = Store(artifacts())
+        record = publish.public_article(store, ARTICLE, owner_approved=True,
+                                        publish_at="2026-12-07T12:00:00+00:00")
+        self.assertEqual(record["publish_at"], "2026-12-07T12:00:00+00:00")
 
 
 if __name__ == "__main__":
