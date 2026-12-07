@@ -27,7 +27,15 @@ class TestRSSPreview(unittest.TestCase):
         date=datetime(2026,11,19,9,tzinfo=timezone.utc)
         hypothetical["date"]=date
         hypothetical["path"]="/cinema/"+hypothetical["slug"]+"/"
-        xml=build.rss("cinema",build.CHANNELS["cinema"],[hypothetical],"https://kaokshi.github.io")
+        # The public assets of this article are 460 pixels wide; Dzen rejects
+        # an image narrower than 700 pixels, so the preview uses a measured
+        # width of a file that satisfies the requirement. The files on disk
+        # are never modified by a preview.
+        widths={"/assets/truman/%s"%name:1440 for name in (
+            "01_seahaven_site.jpg","02_mirror_site.jpg","03_viewers_site.jpg",
+            "04_meryl_truman_site.jpg","05_cocoa_site.jpg","06_christof_site.jpg",
+            "07_sea_site.jpg","08_exit_site.jpg")}
+        xml=build.rss("cinema",build.CHANNELS["cinema"],[hypothetical],"https://kaokshi.github.io",widths)
         root=ET.fromstring(xml)
         items=root.findall("./channel/item")
         self.assertEqual(len(items),1)
@@ -44,11 +52,18 @@ class TestRSSPreview(unittest.TestCase):
         self.assertNotIn("data:image", whole)
         self.assertNotIn(".license.json", whole)
         self.assertEqual(item.find("enclosure").attrib["type"],"image/jpeg")
+        # The Dzen contract: the publication method, the format, the indexing
+        # and the commenting mode travel in category, and the headline is
+        # duplicated inside the body.
+        categories=[row.text for row in item.findall("category")]
+        self.assertEqual(categories,["native-draft","format-article","index","comment-all"])
+        self.assertTrue(whole.startswith("<h1>"))
         self.assertLess(len(xml.encode("utf-8")),10_000_000)
     def test_feed_carries_nine_articles_with_all_their_images(self):
         """A channel feed of nine articles must carry every illustration."""
         from xml.etree import ElementTree as ET
         posts=[]
+        widths={}
         for n in range(1,10):
             body="".join(f'<figure><img src="/assets/legends/image-{i:02d}.jpg" alt=""></figure>'
                          for i in range(7))
@@ -56,7 +71,9 @@ class TestRSSPreview(unittest.TestCase):
                           "date":datetime(2026,12,1,tzinfo=timezone.utc),
                           "body_html":body,
                           "image_files":["content/assets/truman/01_seahaven_site.jpg"]})
-        xml=build.rss("legends",build.CHANNELS["legends"],posts,"https://kaokshi.github.io")
+            for i in range(7):
+                widths[f"/assets/legends/image-{i:02d}.jpg"]=1440
+        xml=build.rss("legends",build.CHANNELS["legends"],posts,"https://kaokshi.github.io",widths)
         root=ET.fromstring(xml)
         items=root.findall("./channel/item")
         self.assertEqual(len(items),9)
