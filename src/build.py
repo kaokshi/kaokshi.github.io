@@ -257,7 +257,16 @@ def build(now=None):
         feed=rss(key,ch,subset,url,widths)
         ET.fromstring(feed)
         write(OUT/"feeds"/(key+".xml"),feed)
-    write(OUT/"rss"/"index.html",shell("RSS",'<main class="container"><h1>RSS-ленты</h1>'+''.join(f'<p><a class="rss" href="/feeds/{k}.xml">{esc(v[0])}</a></p>' for k,v in CHANNELS.items())+'</main>',"RSS-ленты",url+"/rss/",url))
+    # Dzen wants at least ten materials in the first marked-up feed. The
+    # channel feeds carry the material of one channel each, so a combined
+    # feed carries the whole site and satisfies the requirement on its own.
+    combined=rss("all",("Три истории мира","Кино, городские легенды и доступный научпоп.","✦","#50738e"),
+                 posts,url,widths)
+    ET.fromstring(combined)
+    write(OUT/"feeds"/"all.xml",combined)
+    feed_links=''.join(f'<p><a class="rss" href="/feeds/{k}.xml">{esc(v[0])}</a></p>' for k,v in CHANNELS.items())
+    write(OUT/"rss"/"index.html",shell("RSS",'<main class="container"><h1>RSS-ленты</h1>'
+        '<p><a class="rss" href="/feeds/all.xml">Все материалы</a></p>'+feed_links+'</main>',"RSS-ленты",url+"/rss/",url))
     write(OUT/"about"/"index.html",shell("О проекте",'<main class="container"><h1>О проекте</h1><p class="lead">Три редакционных направления: кино, авторские художественные истории и доступный научпоп.</p></main>',"О проекте",url+"/about/",url))
     paths=["/","/rss/","/about/"]+[f"/{k}/" for k in CHANNELS]+[p["path"] for p in posts]
     sitemap=ET.Element("urlset",{"xmlns":"http://www.sitemaps.org/schemas/sitemap/0.9"})
@@ -266,7 +275,7 @@ def build(now=None):
     write(OUT/"sitemap.xml",'<?xml version="1.0" encoding="utf-8"?>\n'+ET.tostring(sitemap,encoding="unicode"))
     # Dzen reads the feed only when robots.txt does not forbid it, so the
     # feed paths are allowed explicitly.
-    feed_allows = "".join(f"Allow: /feeds/{key}.xml\n" for key in CHANNELS)
+    feed_allows = "Allow: /feeds/all.xml\n" + "".join(f"Allow: /feeds/{key}.xml\n" for key in CHANNELS)
     write(OUT/"robots.txt",f"User-agent: *\nAllow: /\n{feed_allows}Sitemap: {url}/sitemap.xml\n")
     write(OUT/".nojekyll","")
     for p in posts:
@@ -274,6 +283,6 @@ def build(now=None):
             dest=OUT/f.replace("content/assets/","assets/")
             dest.parent.mkdir(parents=True,exist_ok=True)
             shutil.copy2(BASE/f,dest)
-    print(json.dumps({"url":url,"published":len(posts),"feeds":[f"/feeds/{k}.xml" for k in CHANNELS]},ensure_ascii=False))
+    print(json.dumps({"url":url,"published":len(posts),"feeds":[f"/feeds/{k}.xml" for k in CHANNELS]+["/feeds/all.xml"]},ensure_ascii=False))
 if __name__=="__main__":
     build()

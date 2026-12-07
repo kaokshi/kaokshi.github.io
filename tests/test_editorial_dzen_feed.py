@@ -204,9 +204,14 @@ class SiteFeedTest(unittest.TestCase):
                  mock.patch.object(build, "config", return_value=({"publication_enabled": False}, "https://kaokshi.github.io")):
                 build.build(datetime(2026, 12, 7, 12, 0, tzinfo=timezone.utc))
             robots = (Path(directory) / "robots.txt").read_text(encoding="utf-8")
+            feeds = sorted(path.name for path in (Path(directory) / "feeds").iterdir())
         self.assertIn("Allow: /feeds/science.xml", robots)
         self.assertIn("Allow: /feeds/legends.xml", robots)
         self.assertIn("Allow: /feeds/cinema.xml", robots)
+        # The combined feed carries the whole site, so it satisfies the
+        # requirement of ten materials in the first marked-up feed.
+        self.assertIn("Allow: /feeds/all.xml", robots)
+        self.assertEqual(feeds, ["all.xml", "cinema.xml", "legends.xml", "science.xml"])
 
 
 def _jpeg(width, height):

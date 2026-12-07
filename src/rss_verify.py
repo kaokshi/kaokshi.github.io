@@ -14,7 +14,7 @@ import sys
 
 ROOT = Path(__file__).resolve().parents[1]
 SITE = ROOT / "site"
-FEEDS = {"cinema", "legends", "science"}
+FEEDS = {"cinema", "legends", "science", "all"}
 CONTENT_NS = "{http://purl.org/rss/1.0/modules/content/}"
 REQUIRED_CATEGORIES = ("native-draft", "format-article", "index", "comment-all")
 ALLOWED_TAGS = frozenset({
