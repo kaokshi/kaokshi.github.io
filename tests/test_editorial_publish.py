@@ -1,0 +1,149 @@
+"""Synthetic fixtures only: publishing a private article to the public site."""
+import io
+import json
+import sys
+import unittest
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+import editorial_publish as publish
+
+
+def jpeg(width, height):
+    from PIL import Image
+    buffer = io.BytesIO()
+    Image.new("RGB", (width, height)).save(buffer, format="JPEG")
+    return buffer.getvalue()
+
+
+class Store:
+    """A private store with fixed artifacts."""
+
+    def __init__(self, artifacts):
+        self.artifacts = artifacts
+        self.reads = []
+
+    def read(self, name):
+        self.reads.append(name)
+        return self.artifacts.get(name), None
+
+    def list(self, name):
+        prefix = name
+        return sorted(key for key in self.artifacts if key.startswith(prefix)
+                      and key[len(prefix):] and "/" not in key[len(prefix):])
+
+
+ARTICLE = "agent:11111111-2222-3333-4444-555555555555/legends/1"
+PREFIX = "articles/" + publish.digest(ARTICLE) + "/"
+
+
+def artifacts(images=7, width=1440, chars=4200, reason=None):
+    body = ("<h1>Заголовок статьи</h1><h2>Оглавление</h2>"
+            "<p>Первый раздел</p><h2>Первый раздел</h2>"
+            "<figure><img src=\"/assets/legends/ns/image-00.jpg\" alt=\"\"></figure>"
+            "<p>" + "а" * chars + "</p>")
+    paths = []
+    for index in range(images):
+        body += ("<h2>Раздел %d</h2>" % index) if index else ""
+        body += '<figure><img src="/assets/legends/ns/image-%02d.jpg" alt=""></figure>' % index
+        body += "<p>Текст раздела %d.</p>" % index
+        paths.append(f"/assets/legends/ns/image-{index:02d}.jpg")
+    rows = []
+    store = {
+        PREFIX + "delivery/manifest.json": json.dumps({
+            "article": ARTICLE, "sha256": "a" * 64, "images": images,
+            "chars_without_spaces": chars, "publication_authorized": False,
+        }).encode(),
+        PREFIX + "delivery/rss-article.json": json.dumps({
+            "article": ARTICLE, "body_html": body, "image_paths": paths,
+            "image_files": [f"content/assets/legends/ns/image-{i:02d}.jpg"
+                            for i in range(images)],
+            "length_exception_reason": reason,
+        }).encode(),
+    }
+    for index in range(images):
+        store[PREFIX + f"legends/images/image-{index:02d}.jpg"] = jpeg(width, 810)
+        store[PREFIX + f"accepted/{index}.json"] = json.dumps({
+            "file": f"image-{index:02d}.jpg", "sha256": "b" * 64,
+            "kind": "illustration", "source": "RouterAI",
+        }).encode()
+    return store
+
+
+class PublishTest(unittest.TestCase):
+    def test_the_article_needs_an_owner_decision(self):
+        store = Store(artifacts())
+        with self.assertRaises(publish.PublishBlocked) as caught:
+            publish.public_article(store, ARTICLE, owner_approved=False)
+        self.assertEqual(str(caught.exception), "owner_approval_missing")
+
+    def test_a_verified_article_becomes_a_public_record(self):
+        store = Store(artifacts())
+        record = publish.public_article(store, ARTICLE, owner_approved=True)
+        self.assertEqual(record["channel"], "legends")
+        self.assertEqual(record["status"], "approved")
+        self.assertTrue(record["publication_authorized"])
+        self.assertIs(record["release_hold"], False)
+        self.assertEqual(len(record["image_files"]), 7)
+        self.assertEqual(record["characters_without_spaces"], 4200)
+        # The slug carries the digest of the article, so two articles of the
+        # same channel never overwrite each other's files.
+        self.assertTrue(record["slug"].startswith("legends-01-"))
+        self.assertIn(publish.digest(ARTICLE)[:12], record["slug"])
+        # The provenance of every image is recorded.
+        self.assertEqual(len(record["image_sources"]), 7)
+        for source in record["image_sources"]:
+            self.assertEqual(source["size"][0], 1440)
+            self.assertEqual(len(source["sha256"]), 64)
+
+    def test_an_image_narrower_than_dzen_allows_is_refused(self):
+        store = Store(artifacts(width=699))
+        with self.assertRaises(publish.PublishBlocked) as caught:
+            publish.public_article(store, ARTICLE, owner_approved=True)
+        self.assertEqual(str(caught.exception), "image_too_narrow")
+
+    def test_a_missing_package_is_refused(self):
+        store = Store({})
+        with self.assertRaises(publish.PublishBlocked) as caught:
+            publish.public_article(store, ARTICLE, owner_approved=True)
+        self.assertEqual(str(caught.exception), "private_package_missing")
+
+    def test_a_package_of_another_article_is_refused(self):
+        data = artifacts()
+        data[PREFIX + "delivery/manifest.json"] = json.dumps({
+            "article": "agent:99999999-2222-3333-4444-555555555555/legends/1",
+            "images": 7, "chars_without_spaces": 4200,
+            "publication_authorized": False,
+        }).encode()
+        store = Store(data)
+        with self.assertRaises(publish.PublishBlocked) as caught:
+            publish.public_article(store, ARTICLE, owner_approved=True)
+        self.assertEqual(str(caught.exception), "package_identity_mismatch")
+
+    def test_a_long_article_needs_the_reason_of_its_order(self):
+        store = Store(artifacts(chars=6300))
+        with self.assertRaises(publish.PublishBlocked) as caught:
+            publish.public_article(store, ARTICLE, owner_approved=True)
+        self.assertEqual(str(caught.exception), "length_exception_reason_missing")
+        store = Store(artifacts(chars=6300, reason="Шесть разделов требуют развёрнутого раскрытия."))
+        record = publish.public_article(store, ARTICLE, owner_approved=True)
+        self.assertEqual(record["characters_without_spaces"], 6300)
+
+    def test_the_global_publication_flag_stays_closed(self):
+        import unittest.mock as mock
+        store = Store(artifacts())
+        with mock.patch.object(publish, "SITE_CONFIG", Path("/nonexistent/site.json")):
+            with self.assertRaises(Exception):
+                publish.publish(store, ARTICLE, owner_approved=True)
+
+    def test_the_slug_of_an_article_is_stable_and_unique(self):
+        first = publish.slug_of(ARTICLE)
+        self.assertEqual(first, publish.slug_of(ARTICLE))
+        other = publish.slug_of("agent:11111111-2222-3333-4444-666666666666/legends/1")
+        self.assertNotEqual(first, other)
+        with self.assertRaises(publish.PublishBlocked):
+            publish.slug_of("not-an-article")
+
+
+if __name__ == "__main__":
+    unittest.main()
