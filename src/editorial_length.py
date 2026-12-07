@@ -80,3 +80,32 @@ def check_html_length(html, reason=None):
     body.feed(html)
     body.close()
     return check_length(" ".join(body.text), reason)
+
+
+CONTENTS = re.compile(r"<h2[^>]*>\s*Оглавление\s*</h2>(?:\s*<p>.*?</p>|\s*<ul>.*?</ul>)*",
+                       re.S | re.I)
+
+
+def article_body_text(html):
+    """The text of an article body, without the parts that repeat it.
+
+    The body of an article carries the title as its first element and the
+    table of contents as a list of the section headings. Both repeat what the
+    article already says, so they are not part of its text: the length policy
+    counts the prose of the article, and the same article must have the same
+    length whether it is measured in the private pipeline or in the site
+    build.
+    """
+    if not isinstance(html, str):
+        return ""
+    body = CONTENTS.sub(" ", html)
+    body = re.sub(r"^\s*<h1[^>]*>.*?</h1>", " ", body, flags=re.S)
+    parser = VisibleBody()
+    parser.feed(body)
+    parser.close()
+    return " ".join(parser.text)
+
+
+def check_article_length(html, reason=None):
+    """The length of an article body, without its title and its contents."""
+    return check_length(article_body_text(html), reason)

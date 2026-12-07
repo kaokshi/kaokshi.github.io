@@ -65,6 +65,7 @@ def quality_report(store, prefix):
     listing = getattr(store, "list", None)
     if not listing or not wanted:
         return text_report, detector_report
+    detector_candidates = []
     for folder in ("reports/", "quality/"):
         for name in listing(prefix + folder):
             raw, _ = store.read(name)
@@ -80,8 +81,13 @@ def quality_report(store, prefix):
                 if not text_report and report.get("text_sha256") == wanted:
                     text_report = report
                 continue
-            if not detector_report and report.get("detectors"):
-                detector_report = report
+            # A report where a classifier was unavailable is not evidence that
+            # the text passed, so a later report with all four checks wins.
+            detector_candidates.append(report)
+    for report in detector_candidates:
+        if detector_checks(report, prefix):
+            detector_report = report
+            break
     return text_report, detector_report
 
 
@@ -96,7 +102,11 @@ def manifest_text_hash(store, prefix):
 
 
 def detector_checks(report, prefix):
-    """The detector evidence of a private article, in the public format."""
+    """The detector evidence of a private article, in the public format.
+
+    Only a report whose four checks all finished counts: a report where a
+    classifier was unavailable is not evidence that the text passed.
+    """
     detectors = report.get("detectors")
     if not isinstance(detectors, dict):
         return []
@@ -109,6 +119,9 @@ def detector_checks(report, prefix):
             "status": "completed",
             "report_ref": "private-store:" + prefix + "quality/",
         })
+    required = {"modernbert", "lightgbm", "transformer", "ai_accent_detector"}
+    if {check["provider"] for check in checks} != required:
+        return []
     return checks
 
 
@@ -249,6 +262,14 @@ def public_article(store, article_id, *, owner_approved=False, publish_at=None):
         raise PublishBlocked("article_images_invalid")
     if len(images) < 7 or len(set(images)) != len(images):
         raise PublishBlocked("article_images_invalid")
+    # The body must show exactly the images of the article, at the paths the
+    # package records: a body that points at another article's files would
+    # show the wrong illustrations in the feed. The body names the published
+    # path, the package names the path in the repository.
+    shown = re.findall(r'<img\b[^>]*\bsrc="([^"]+)"', body)
+    expected = {"/" + name.replace("content/", "", 1) for name in images}
+    if len(shown) != len(images) or set(shown) != expected:
+        raise PublishBlocked("article_images_mismatch")
     if not body.startswith("<h1>") or body.count("<h1>") != 1:
         raise PublishBlocked("article_title_missing")
     # A workflow label in a reader-facing heading never reaches a feed, even

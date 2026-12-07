@@ -39,19 +39,17 @@ PREFIX = "articles/" + publish.digest(ARTICLE) + "/"
 
 def artifacts(images=7, width=1440, chars=4200, reason=None, detectors=True):
     body = ("<h1>Заголовок статьи</h1><h2>Оглавление</h2>"
-            "<p>Первый раздел</p><h2>Первый раздел</h2>"
-            "<figure><img src=\"/assets/legends/ns/image-00.jpg\" alt=\"\"></figure>"
+            "<p>Место и порядок</p><h2>Место и порядок</h2>"
             "<p>" + "а" * chars + "</p>")
     paths = []
     headings = ["Место и порядок", "Первая подмена", "Правила, выведенные опытным путём",
                 "Цена любопытства", "Объяснение изнутри мира", "Утренний рейс",
                 "Последняя смена"]
     for index in range(images):
-        body += ("<h2>%s</h2>" % headings[index % len(headings)]) if index else ""
+        body += ("<h2>%s</h2>" % headings[index % len(headings)])
         body += '<figure><img src="/assets/legends/ns/image-%02d.jpg" alt=""></figure>' % index
         body += "<p>Текст раздела %d.</p>" % index
         paths.append(f"/assets/legends/ns/image-{index:02d}.jpg")
-    rows = []
     text_hash = "c" * 64
     store = {
         PREFIX + "delivery/manifest.json": json.dumps({
@@ -194,7 +192,7 @@ class PublishTest(unittest.TestCase):
             data = artifacts()
             body = json.loads(data[PREFIX + "delivery/rss-article.json"].decode())
             body["body_html"] = body["body_html"].replace(
-                "<h2>Первый раздел</h2>", "<h2>%s</h2>" % label, 1)
+                "<h2>Место и порядок</h2>", "<h2>%s</h2>" % label, 1)
             self.assertIn("<h2>%s</h2>" % label, body["body_html"])
             data[PREFIX + "delivery/rss-article.json"] = json.dumps(body).encode()
             store = Store(data)

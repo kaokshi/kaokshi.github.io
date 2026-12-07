@@ -11,9 +11,9 @@ from urllib.parse import urlparse
 from xml.etree import ElementTree as ET
 
 if __package__:
-    from .editorial_length import check_html_length
+    from .editorial_length import check_article_length
 else:
-    from editorial_length import check_html_length
+    from editorial_length import check_article_length
 
 BASE = Path(__file__).resolve().parents[1]
 OUT = BASE / "site"
@@ -121,7 +121,7 @@ def read_posts(now):
         # Publication is still separately forbidden before an explicit project launch.
         if post.get("ai_editorial_escalation_unresolved") is True:
             continue
-        _, length_issue = check_html_length(post.get("body_html", ""), post.get("length_exception_reason"))
+        _, length_issue = check_article_length(post.get("body_html", ""), post.get("length_exception_reason"))
         if length_issue:
             continue
         images = post.get("image_files", [])
