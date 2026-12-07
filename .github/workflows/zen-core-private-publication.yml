@@ -1,0 +1,75 @@
+name: Publish one owner-approved private article to the site
+on:
+  workflow_dispatch:
+    inputs:
+      article:
+        description: 'Article identifier, e.g. agent:<uuid>/legends/1'
+        type: string
+        required: true
+      publish_at:
+        description: 'Publication time in RFC 3339; empty means now'
+        type: string
+        required: false
+        default: ''
+permissions:
+  contents: write
+concurrency:
+  group: zen-core-private-publication
+  cancel-in-progress: false
+jobs:
+  publish:
+    # The workflow runs only from main. Two gates must both open before
+    # anything reaches the site: the dispatch itself, which only the owner
+    # can make, and the global publication flag of config/site.json.
+    if: github.repository == 'kaokshi/kaokshi.github.io' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: true
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install the document dependencies of the transfer
+        run: python -m pip install python-docx==1.2.0 Pillow
+      - name: Verify the publication contract
+        run: python -m unittest tests.test_editorial_publish tests.test_editorial_dzen_feed -q
+      - name: Check the global publication flag before writing anything
+        id: gate
+        run: |
+          python - <<'PY' >> "$GITHUB_OUTPUT"
+          import json
+          from pathlib import Path
+          d=json.loads(Path("config/site.json").read_text(encoding="utf-8"))
+          print("enabled=" + ("true" if d.get("publication_enabled") is True else "false"))
+          PY
+      - name: Publish the approved article to the public repository
+        if: steps.gate.outputs.enabled == 'true'
+        env:
+          EDITORIAL_PRIVATE_TOKEN: ${{ secrets.EDITORIAL_PRIVATE_TOKEN }}
+          ARTICLE: ${{ inputs.article }}
+          PUBLISH_AT: ${{ inputs.publish_at }}
+        run: |
+          python - <<'PY'
+          import json, os, subprocess, sys
+          args=[sys.executable, "src/editorial_publish.py", "--article", os.environ["ARTICLE"],
+                "--owner-approved"]
+          publish_at=os.environ.get("PUBLISH_AT", "").strip()
+          if publish_at:
+              args += ["--publish-at", publish_at]
+          subprocess.run(args, check=True)
+          PY
+      - name: Commit the published article and its images
+        if: steps.gate.outputs.enabled == 'true'
+        run: |
+          git config user.name "editorial-publication-bot"
+          git config user.email "editorial-publication-bot@users.noreply.github.com"
+          git add -- content/articles/ content/assets/
+          git diff --cached --quiet || git commit -m "Publish an owner-approved private article"
+          git push origin HEAD:main
+      - name: Build the site and the feeds
+        if: steps.gate.outputs.enabled == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow run publish.yml --ref main

@@ -51,6 +51,67 @@ class PublishBlocked(ValueError):
     """The article may not be published, and the reason is a fixed code."""
 
 
+def quality_report(store, prefix):
+    """The verified reports of a private article.
+
+    The pipeline stores two kinds of report: the text review under
+    `reports/`, whose digest matches the text digest of the delivery
+    manifest, and the detector review under `quality/`. The public record
+    needs both: the text review proves the article was checked, and the
+    detector review names the checks that ran.
+    """
+    wanted = manifest_text_hash(store, prefix)
+    text_report, detector_report = {}, {}
+    listing = getattr(store, "list", None)
+    if not listing or not wanted:
+        return text_report, detector_report
+    for folder in ("reports/", "quality/"):
+        for name in listing(prefix + folder):
+            raw, _ = store.read(name)
+            if not raw:
+                continue
+            try:
+                report = json.loads(raw)
+            except ValueError:
+                continue
+            if not isinstance(report, dict):
+                continue
+            if not isinstance(report.get("detectors"), dict):
+                if not text_report and report.get("text_sha256") == wanted:
+                    text_report = report
+                continue
+            if not detector_report and report.get("detectors"):
+                detector_report = report
+    return text_report, detector_report
+
+
+def manifest_text_hash(store, prefix):
+    raw, _ = store.read(prefix + "delivery/manifest.json")
+    if not raw:
+        return None
+    try:
+        return json.loads(raw).get("text_sha256")
+    except ValueError:
+        return None
+
+
+def detector_checks(report, prefix):
+    """The detector evidence of a private article, in the public format."""
+    detectors = report.get("detectors")
+    if not isinstance(detectors, dict):
+        return []
+    checks = []
+    for provider, value in sorted(detectors.items()):
+        if not isinstance(value, dict) or value.get("status") != "completed":
+            continue
+        checks.append({
+            "provider": provider,
+            "status": "completed",
+            "report_ref": "private-store:" + prefix + "quality/",
+        })
+    return checks
+
+
 def quality_reason(store, prefix):
     """The length exception of the verified quality report of an article.
 
@@ -139,7 +200,7 @@ def slug_of(article_id):
     return f"{channel}-{int(number):02d}-{digest(article_id)[:12]}"
 
 
-def public_article(store, article_id, *, owner_approved=False):
+def public_article(store, article_id, *, owner_approved=False, publish_at=None):
     """The public article record of one private article.
 
     `store` must provide `read(name)` and return the bytes of a private
@@ -148,6 +209,10 @@ def public_article(store, article_id, *, owner_approved=False):
     """
     if owner_approved is not True:
         raise PublishBlocked("owner_approval_missing")
+    if publish_at is None:
+        publish_at = datetime.now(timezone.utc).isoformat()
+    elif not isinstance(publish_at, str) or not publish_at.strip():
+        raise PublishBlocked("publish_at_invalid")
     prefix = "articles/" + digest(article_id) + "/"
     manifest_raw, _ = store.read(prefix + "delivery/manifest.json")
     if not manifest_raw:
@@ -180,12 +245,21 @@ def public_article(store, article_id, *, owner_approved=False):
     length = manifest.get("chars_without_spaces")
     if not isinstance(length, int) or length <= 0:
         raise PublishBlocked("article_length_unknown")
-    reason = feed.get("length_exception_reason") or manifest.get("length_exception_reason")
+    quality, detector_report = quality_report(store, prefix)
+    reason = (feed.get("length_exception_reason") or manifest.get("length_exception_reason")
+              or quality.get("length_exception_reason"))
     if reason is None and length > 6000:
         reason = quality_reason(store, prefix)
     _, issue = check_length("a" * length, reason)
     if issue:
         raise PublishBlocked(issue)
+    # The review evidence travels with the article: the public record must be
+    # able to show which checks the text passed, not only that it did.
+    if quality.get("issues"):
+        raise PublishBlocked("quality_issues_unresolved")
+    checks = detector_checks(detector_report, prefix)
+    if not checks:
+        raise PublishBlocked("ai_evidence_missing")
     # The images must exist in the private store, at the recorded digest and
     # at the width Dzen requires.
     sources = []
@@ -206,14 +280,18 @@ def public_article(store, article_id, *, owner_approved=False):
         "image_files": images,
         "image_sources": sources,
         "characters_without_spaces": length,
-        "publish_at": "2099-01-01T00:00:00+03:00",
+        # Dzen takes the material of the last two or three days, so the
+        # publication time is the moment the owner released the article, not
+        # a date far in the future that would keep it out of every feed.
+        "publish_at": publish_at,
         "status": "approved",
         "editorial_reviewed": True,
         "rights_reviewed": True,
         "rights_basis": ("Generated illustrations and verified sources of the private "
                          "editorial pipeline; see the accepted image records."),
         "ai_reviewed": True,
-        "ai_checks": [],
+        "ai_checks": checks,
+        "length_exception_reason": reason,
         "publication_authorized": True,
         "release_hold": False,
         "release_mode": "owner_approved_private_publication",
@@ -224,7 +302,7 @@ def public_article(store, article_id, *, owner_approved=False):
     }
 
 
-def publish(store, article_id, *, owner_approved=False, dry_run=False):
+def publish(store, article_id, *, owner_approved=False, dry_run=False, publish_at=None):
     """Publish one private article to the public repository.
 
     Returns what was written. The global publication flag of `config/site.json`
@@ -233,7 +311,8 @@ def publish(store, article_id, *, owner_approved=False, dry_run=False):
     settings = json.loads(SITE_CONFIG.read_text(encoding="utf-8"))
     if settings.get("publication_enabled") is not True:
         raise PublishBlocked("publication_disabled")
-    record = public_article(store, article_id, owner_approved=owner_approved)
+    record = public_article(store, article_id, owner_approved=owner_approved,
+                            publish_at=publish_at)
     images = []
     for source in record["image_sources"]:
         raw, _ = store.read("articles/" + digest(article_id) + "/" +
@@ -258,13 +337,14 @@ def main():
     parser.add_argument("--article", required=True)
     parser.add_argument("--owner-approved", action="store_true")
     parser.add_argument("--dry-run", action="store_true")
+    parser.add_argument("--publish-at", default=None)
     args = parser.parse_args()
     try:
         from editorial_zen_cloud import GitHubStore
         import os
         store = GitHubStore(os.environ.get("EDITORIAL_PRIVATE_TOKEN"))
         result = publish(store, args.article, owner_approved=args.owner_approved,
-                         dry_run=args.dry_run)
+                         dry_run=args.dry_run, publish_at=args.publish_at)
         print(json.dumps(result, ensure_ascii=False))
         return 0
     except PublishBlocked as exc:
