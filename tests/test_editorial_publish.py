@@ -43,8 +43,11 @@ def artifacts(images=7, width=1440, chars=4200, reason=None, detectors=True):
             "<figure><img src=\"/assets/legends/ns/image-00.jpg\" alt=\"\"></figure>"
             "<p>" + "а" * chars + "</p>")
     paths = []
+    headings = ["Место и порядок", "Первая подмена", "Правила, выведенные опытным путём",
+                "Цена любопытства", "Объяснение изнутри мира", "Утренний рейс",
+                "Последняя смена"]
     for index in range(images):
-        body += ("<h2>Раздел %d</h2>" % index) if index else ""
+        body += ("<h2>%s</h2>" % headings[index % len(headings)]) if index else ""
         body += '<figure><img src="/assets/legends/ns/image-%02d.jpg" alt=""></figure>' % index
         body += "<p>Текст раздела %d.</p>" % index
         paths.append(f"/assets/legends/ns/image-{index:02d}.jpg")
@@ -181,6 +184,28 @@ class PublishTest(unittest.TestCase):
         record = publish.public_article(store, ARTICLE, owner_approved=True,
                                         publish_at="2026-12-07T12:00:00+00:00")
         self.assertEqual(record["publish_at"], "2026-12-07T12:00:00+00:00")
+
+    def test_a_workflow_label_in_a_heading_never_reaches_a_feed(self):
+        # A heading such as «Финал-крючок» names a step of the production, not
+        # the content of the section. It must not reach a feed, whatever the
+        # review of the article said.
+        for label in ("Финал-крючок", "ФИНАЛ — КРЮЧОК", "CTA", "Призыв к подписке",
+                      "Блок 2", "Служебный заголовок"):
+            data = artifacts()
+            body = json.loads(data[PREFIX + "delivery/rss-article.json"].decode())
+            body["body_html"] = body["body_html"].replace(
+                "<h2>Первый раздел</h2>", "<h2>%s</h2>" % label, 1)
+            self.assertIn("<h2>%s</h2>" % label, body["body_html"])
+            data[PREFIX + "delivery/rss-article.json"] = json.dumps(body).encode()
+            store = Store(data)
+            with self.subTest(label=label):
+                with self.assertRaises(publish.PublishBlocked) as caught:
+                    publish.public_article(store, ARTICLE, owner_approved=True)
+                self.assertEqual(str(caught.exception), "working_heading_present")
+
+    def test_an_ordinary_heading_is_not_taken_for_a_label(self):
+        for heading in ("Финал рейса", "Крючок на счастье", "Развязка", "Подписка"):
+            self.assertEqual(publish.working_headings("<h2>%s</h2>" % heading), [])
 
 
 if __name__ == "__main__":
