@@ -17,7 +17,7 @@ jobs:
         run: |
           python - <<'PY'
           import os, sys
-          sys.path.insert(0, "src")
-          from editorial_routerai import credits
+          sys.path.insert(0, ".")
+          from src.editorial_routerai import credits
           print("BALANCE", credits(os.environ["ROUTERAI_API_KEY"]))
           PY
