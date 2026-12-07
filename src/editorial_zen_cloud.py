@@ -101,6 +101,27 @@ class GitHubStore:
             raise CoreBlocked("cloud_artifact_metadata_invalid")
         return obj
 
+    def list(self, name):
+        """The names of the artifacts of one folder of the private store.
+
+        The names are returned in the order of the store, so a caller that
+        needs a fixed order sorts them itself.
+        """
+        path = self.verified_path(name)
+        obj = self.api("/contents/" + path + "?ref=" + quote(self.branch), missing=True)
+        if obj is None:
+            return []
+        if not isinstance(obj, list):
+            raise CoreBlocked("cloud_artifact_metadata_invalid")
+        names = []
+        for item in obj:
+            if (not isinstance(item, dict) or not isinstance(item.get("name"), str)
+                    or not isinstance(item.get("type"), str)):
+                raise CoreBlocked("cloud_artifact_metadata_invalid")
+            if item["type"] == "file":
+                names.append(name + item["name"])
+        return names
+
     @timed("github_read")
     def read(self, name):
         obj = self._metadata(name)

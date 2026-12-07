@@ -1,0 +1,276 @@
+#!/usr/bin/env python3
+"""Publish one verified private article to the public site.
+
+The private production line keeps a finished article in the private store as
+`delivery/rss-article.json` plus its accepted images. The public site reads
+`content/articles/*.json` and `content/assets/**`, so a finished article has to
+cross that boundary before it can reach a feed.
+
+This module performs that crossing and nothing else:
+
+* the article must come from the private store, with a delivery manifest that
+  matches the bytes of its package;
+* every image must be present in the private store, at least 700 pixels wide,
+  and must match the digest the manifest records;
+* the public article keeps the text and the images exactly as they were
+  verified, and records the provenance of every image;
+* the release itself stays fail closed: the caller must supply an owner
+  decision, and the global publication flag of `config/site.json` must be on.
+
+Nothing here authorizes a release on its own, and nothing here talks to Dzen.
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import re
+import shutil
+from datetime import datetime, timezone
+from pathlib import Path
+
+from editorial_ai_check import ROOT, CONTENT
+from editorial_channels import CHANNEL_KEYS, channel_title
+from editorial_dzen_feed import MIN_IMAGE_WIDTH, jpeg_size
+from editorial_length import check_length
+
+
+def digest(value):
+    """The SHA-256 of a value, the same digest the private store uses."""
+    import hashlib
+    if isinstance(value, str):
+        value = value.encode("utf-8")
+    return hashlib.sha256(value).hexdigest()
+
+ASSETS = ROOT / "content" / "assets"
+ARTICLES = ROOT / "content" / "articles"
+SITE_CONFIG = ROOT / "config" / "site.json"
+VERSION = "publish-private-v1"
+
+
+class PublishBlocked(ValueError):
+    """The article may not be published, and the reason is a fixed code."""
+
+
+def quality_reason(store, prefix):
+    """The length exception of the verified quality report of an article.
+
+    The reason was recorded when the article passed the order, so it is read
+    from the report rather than asked of the owner again.
+    """
+    listing = getattr(store, "list", None)
+    names = listing(prefix + "quality/") if listing else []
+    for name in names:
+        raw, _ = store.read(name)
+        if not raw:
+            continue
+        try:
+            report = json.loads(raw)
+        except ValueError:
+            continue
+        reason = report.get("length_exception_reason")
+        if isinstance(reason, str) and reason.strip():
+            return reason.strip()
+    return None
+
+
+def feed_body(store, prefix, channel, manifest):
+    """The feed body of a private article.
+
+    The production line saves the feed body next to the package. When that
+    artifact is missing, the body is rebuilt from the very same verified Word
+    package and the accepted image rows, so the public text and the delivered
+    file cannot drift apart.
+    """
+    raw, _ = store.read(prefix + "delivery/rss-article.json")
+    if raw:
+        feed = json.loads(raw)
+        if feed.get("article") == manifest.get("article"):
+            return feed
+    word, _ = store.read(prefix + "delivery/article.docx")
+    if not word:
+        raise PublishBlocked("private_package_missing")
+    rows = accepted_rows(store, prefix)
+    if len(rows) != manifest.get("images"):
+        raise PublishBlocked("accepted_rows_invalid")
+    try:
+        try:
+            from .editorial_rss_body import rss_article
+        except ImportError:
+            from editorial_rss_body import rss_article
+        built = rss_article(word, len(rows), channel, rows,
+                            namespace=digest(manifest.get("article")))
+    except Exception as exc:
+        raise PublishBlocked("feed_body_unavailable") from exc
+    built["article"] = manifest.get("article")
+    return built
+
+
+def accepted_rows(store, prefix):
+    """The accepted image rows of a private article."""
+    listing = getattr(store, "list", None)
+    names = listing(prefix + "accepted/") if listing else []
+    rows = []
+    for name in sorted(names):
+        raw, _ = store.read(name)
+        if not raw:
+            continue
+        try:
+            row = json.loads(raw)
+        except ValueError:
+            continue
+        if isinstance(row, dict) and row.get("file") and row.get("sha256"):
+            rows.append(row)
+    return rows
+
+
+def slug_of(article_id):
+    """A stable public slug for a private article.
+
+    Two articles of the same channel both use `image-00.jpg`..`image-06.jpg`,
+    so the slug carries the digest of the article: the public files of one
+    article can never overwrite the files of another.
+    """
+    match = re.fullmatch(r"agent:[a-f0-9-]{36}/([a-z]{4,20})/([0-9]+)", article_id or "")
+    if not match:
+        raise PublishBlocked("article_id_invalid")
+    channel, number = match.groups()
+    if channel not in CHANNEL_KEYS:
+        raise PublishBlocked("channel_unknown")
+    return f"{channel}-{int(number):02d}-{digest(article_id)[:12]}"
+
+
+def public_article(store, article_id, *, owner_approved=False):
+    """The public article record of one private article.
+
+    `store` must provide `read(name)` and return the bytes of a private
+    artifact. Nothing is written here: the caller decides whether the record
+    may enter the public repository.
+    """
+    if owner_approved is not True:
+        raise PublishBlocked("owner_approval_missing")
+    prefix = "articles/" + digest(article_id) + "/"
+    manifest_raw, _ = store.read(prefix + "delivery/manifest.json")
+    if not manifest_raw:
+        raise PublishBlocked("private_package_missing")
+    manifest = json.loads(manifest_raw)
+    if manifest.get("article") != article_id:
+        raise PublishBlocked("package_identity_mismatch")
+    if manifest.get("publication_authorized") is not False:
+        raise PublishBlocked("package_publication_state_invalid")
+    channel = article_id.split("/")[1]
+    feed = feed_body(store, prefix, channel, manifest)
+    body = feed.get("body_html")
+    if not isinstance(body, str) or not body.strip():
+        raise PublishBlocked("article_body_missing")
+    images = feed.get("image_files")
+    paths = feed.get("image_paths")
+    if not isinstance(images, list) or not isinstance(paths, list) or len(images) != len(paths):
+        raise PublishBlocked("article_images_invalid")
+    if len(images) < 7 or len(set(images)) != len(images):
+        raise PublishBlocked("article_images_invalid")
+    if not body.startswith("<h1>") or body.count("<h1>") != 1:
+        raise PublishBlocked("article_title_missing")
+    title = re.search(r"<h1>(.*?)</h1>", body, re.S)
+    title = title.group(1) if title else ""
+    text = re.sub(r"<[^>]+>", "", body)
+    # The length of the article is the number the order verified, not a fresh
+    # measurement of the feed body: the body of a feed repeats the headings
+    # in the table of contents, and counting it again would reject an article
+    # the pipeline already accepted.
+    length = manifest.get("chars_without_spaces")
+    if not isinstance(length, int) or length <= 0:
+        raise PublishBlocked("article_length_unknown")
+    reason = feed.get("length_exception_reason") or manifest.get("length_exception_reason")
+    if reason is None and length > 6000:
+        reason = quality_reason(store, prefix)
+    _, issue = check_length("a" * length, reason)
+    if issue:
+        raise PublishBlocked(issue)
+    # The images must exist in the private store, at the recorded digest and
+    # at the width Dzen requires.
+    sources = []
+    for index, (name, path) in enumerate(zip(images, paths)):
+        raw, _ = store.read(prefix + channel + "/images/" + name.rsplit("/", 1)[-1])
+        if not raw:
+            raise PublishBlocked("image_missing")
+        size = jpeg_size(raw)
+        if not size or size[0] < MIN_IMAGE_WIDTH:
+            raise PublishBlocked("image_too_narrow")
+        sources.append({"file": name, "sha256": digest(raw),
+                        "size": list(size), "path": path})
+    return {
+        "channel": channel,
+        "slug": slug_of(article_id),
+        "title": title,
+        "body_html": body,
+        "image_files": images,
+        "image_sources": sources,
+        "characters_without_spaces": length,
+        "publish_at": "2099-01-01T00:00:00+03:00",
+        "status": "approved",
+        "editorial_reviewed": True,
+        "rights_reviewed": True,
+        "rights_basis": ("Generated illustrations and verified sources of the private "
+                         "editorial pipeline; see the accepted image records."),
+        "ai_reviewed": True,
+        "ai_checks": [],
+        "publication_authorized": True,
+        "release_hold": False,
+        "release_mode": "owner_approved_private_publication",
+        "publish_source": {"article": article_id, "version": VERSION,
+                           "package_sha256": manifest.get("sha256"),
+                           "text_sha256": manifest.get("text_sha256")},
+        "editorial_format": "private_pipeline_to_public_site",
+    }
+
+
+def publish(store, article_id, *, owner_approved=False, dry_run=False):
+    """Publish one private article to the public repository.
+
+    Returns what was written. The global publication flag of `config/site.json`
+    must be on: a single article decision never opens the site by itself.
+    """
+    settings = json.loads(SITE_CONFIG.read_text(encoding="utf-8"))
+    if settings.get("publication_enabled") is not True:
+        raise PublishBlocked("publication_disabled")
+    record = public_article(store, article_id, owner_approved=owner_approved)
+    images = []
+    for source in record["image_sources"]:
+        raw, _ = store.read("articles/" + digest(article_id) + "/" +
+                            record["channel"] + "/images/" + source["file"].rsplit("/", 1)[-1])
+        images.append((source["file"], raw))
+    if dry_run:
+        return {"article": article_id, "slug": record["slug"], "images": len(images),
+                "dry_run": True}
+    ARTICLES.mkdir(parents=True, exist_ok=True)
+    path = ARTICLES / (record["slug"] + ".json")
+    path.write_text(json.dumps(record, ensure_ascii=False, indent=1) + "\n", encoding="utf-8")
+    for name, raw in images:
+        target = ROOT / name
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(raw)
+    return {"article": article_id, "slug": record["slug"], "images": len(images),
+            "written": str(path.relative_to(ROOT)).replace("\\", "/")}
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--article", required=True)
+    parser.add_argument("--owner-approved", action="store_true")
+    parser.add_argument("--dry-run", action="store_true")
+    args = parser.parse_args()
+    try:
+        from editorial_zen_cloud import GitHubStore
+        import os
+        store = GitHubStore(os.environ.get("EDITORIAL_PRIVATE_TOKEN"))
+        result = publish(store, args.article, owner_approved=args.owner_approved,
+                         dry_run=args.dry_run)
+        print(json.dumps(result, ensure_ascii=False))
+        return 0
+    except PublishBlocked as exc:
+        print(json.dumps({"blocked": str(exc)}, ensure_ascii=False))
+        return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

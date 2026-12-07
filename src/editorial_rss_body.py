@@ -17,7 +17,10 @@ import json
 import re
 from zipfile import ZipFile
 
-from .editorial_dzen_transfer import transfer_zip
+try:
+    from .editorial_dzen_transfer import transfer_zip
+except ImportError:  # imported flat from src/
+    from editorial_dzen_transfer import transfer_zip
 
 
 def rss_body_html(word, image_count, assets, channel=None):

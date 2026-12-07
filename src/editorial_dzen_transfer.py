@@ -9,8 +9,12 @@ import json
 from urllib.parse import urlsplit
 from zipfile import ZIP_DEFLATED, ZipFile, ZipInfo
 
-from .editorial_memory import digest
-from .editorial_channels import LEGENDS_CHANNELS
+try:
+    from .editorial_memory import digest
+    from .editorial_channels import LEGENDS_CHANNELS
+except ImportError:  # imported flat from src/
+    from editorial_memory import digest
+    from editorial_channels import LEGENDS_CHANNELS
 
 
 def transfer_zip(word, image_count, *, channel=None):

@@ -11,8 +11,14 @@ from threading import RLock
 from time import monotonic
 from uuid import uuid4
 
-from .editorial_http import Blocked, ProviderError
-from .editorial_text_hash import digest_text_bytes, digest_text_file
+try:
+    from .editorial_http import Blocked, ProviderError
+except ImportError:  # imported flat from src/
+    from editorial_http import Blocked, ProviderError
+try:
+    from .editorial_text_hash import digest_text_bytes, digest_text_file
+except ImportError:  # imported flat from src/
+    from editorial_text_hash import digest_text_bytes, digest_text_file
 
 
 def now():
