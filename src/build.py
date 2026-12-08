@@ -77,6 +77,22 @@ def read_posts(now):
                     isinstance(record.get("editorial_risk_score"), bool) or
                     not 0 <= record["editorial_risk_score"] <= RISK_THRESHOLD):
                 continue
+        elif post.get("release_mode") == "automatic_private_verified_v1":
+            # The post-launch private bridge has its own exact ledger/package
+            # evidence and launch boundary. Recheck the record and actual bytes.
+            if __package__:
+                from .editorial_private_release_record import validate as validate_private_release
+            else:
+                from editorial_private_release_record import validate as validate_private_release
+            try:
+                policy = json.loads((BASE / "config/ai_revision_policy.json").read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                continue
+            if not validate_private_release(post, BASE, settings, policy, now):
+                continue
+        elif post.get("release_mode") == "held_private_transfer":
+            # A staged bundle cannot be released by merely flipping legacy flags.
+            continue
         elif post.get("auto_release_candidate") is True:
             # An unprocessed candidate must never bypass the auto-release record
             # through legacy approval flags.
