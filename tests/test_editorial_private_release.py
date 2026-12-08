@@ -90,6 +90,32 @@ class ReleaseTest(unittest.TestCase):
             (root / row["image_files"][0]).write_bytes(b"fixture corruption")
             self.assertFalse(proof.validate(row, root, self.site, self.policy, NOW))
 
+    def test_existing_release_recovery_never_changes_bytes_or_publication_date(self):
+        result = self.propose()
+        with TemporaryDirectory() as folder:
+            root = Path(folder)
+            release.stage_checkout(result, root)
+            cfg = root / "config"
+            cfg.mkdir()
+            (cfg / "site.json").write_text(json.dumps(self.site))
+            (cfg / "ai_revision_policy.json").write_text(json.dumps(self.policy))
+            later = datetime(2026, 12, 8, 14, tzinfo=timezone.utc)
+            existing = release.load_index(root)
+            recovered = release.recovery_proposal(root, ARTICLE, existing, self.site, self.policy, later)
+            self.assertEqual(recovered["status"], "already_transferred")
+            self.assertEqual(recovered["files"], result["files"])
+            with patch.object(build, "BASE", root), patch.object(build, "ARTICLES", root / "content/articles"), patch.object(build, "OUT", root / "site"):
+                build.build(now=later)
+                self.assertEqual(release.verify_built_release(recovered, root, self.site,
+                                                               self.policy, later)["status"],
+                                 "local_build_verified")
+            self.assertEqual(json.loads((root / result["index"]).read_bytes())["publish_at"],
+                             NOW.isoformat())
+            asset = next(k for k in recovered["files"] if k.endswith(".jpg"))
+            (root / asset).write_bytes(b"fixture corruption")
+            with self.assertRaisesRegex(gate.PreflightBlocked, "existing_release_not_verified"):
+                release.recovery_proposal(root, ARTICLE, existing, self.site, self.policy, later)
+
     def test_conflict_never_overwrites_or_partially_stages(self):
         result = self.propose()
         with TemporaryDirectory() as folder:
