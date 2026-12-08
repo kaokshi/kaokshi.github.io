@@ -154,6 +154,7 @@ def candidate_status(site, policy, channel, audit_result, stages, existing_recor
         return "archive_requires_owner_approval"
     if recorded > int(current.timestamp() * 1000):
         raise PreflightBlocked("package_completion_in_future")
+    matched = False
     for record in existing_records:
         if not isinstance(record, dict):
             raise PreflightBlocked("public_index_invalid")
@@ -163,12 +164,15 @@ def candidate_status(site, policy, channel, audit_result, stages, existing_recor
         if source.get("article") == audit_result["article"]:
             if (source.get("package_sha256") == audit_result["package_sha256"]
                     and source.get("text_sha256") == audit_result["text_sha256"]):
-                return "already_transferred"
+                if matched:
+                    raise PreflightBlocked("duplicate_public_content")
+                matched = True
+                continue
             raise PreflightBlocked("public_article_version_conflict")
         if (source.get("text_sha256") == audit_result["text_sha256"]
                 or source.get("package_sha256") == audit_result["package_sha256"]):
             raise PreflightBlocked("duplicate_public_content")
-    return "candidate_only"
+    return "already_transferred" if matched else "candidate_only"
 
 
 def audit(store, article, stages, images, *, render=None, text_hash=None):
@@ -257,11 +261,24 @@ def main():
             raise PreflightBlocked("production_ledger_missing")
         stages, images = CloudCore(store).access(lambda core: ledger_evidence(core, args.article))
         result = audit(store, args.article, stages, images)
-        result["global_gate_open"] = release_enabled(site, policy, args.article.split("/")[1])
+        channel = args.article.split("/")[1]
+        result["global_gate_open"] = release_enabled(site, policy, channel)
+        records = []
+        if result["global_gate_open"]:
+            for path in sorted((ROOT / "content/articles").glob("*.json")):
+                try:
+                    records.append(json.loads(path.read_text(encoding="utf-8")))
+                except (OSError, ValueError) as exc:
+                    raise PreflightBlocked("public_index_invalid") from exc
+        result["candidate_status"] = candidate_status(site, policy, channel, result, stages, records)
         print(json.dumps(result, ensure_ascii=False))
         return 0
-    except (PreflightBlocked, ValueError) as exc:
+    except PreflightBlocked as exc:
         print(json.dumps({"status": "blocked", "reason": str(exc),
+                          "publication_authorized": False}))
+        return 2
+    except Exception:
+        print(json.dumps({"status": "blocked", "reason": "preflight_evidence_unavailable",
                           "publication_authorized": False}))
         return 2
 
