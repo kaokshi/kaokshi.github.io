@@ -96,8 +96,25 @@ The current production flags and the absent launch timestamp keep it closed.
 
 Local synthetic tests cover the release time, archive boundary, duplicate
 identity, asset tampering, exact RSS build and refusing existing-file conflicts.
-The real private-store compatibility, recovery of a deployment after a
-successful commit but failed deployment dispatch, and wiring into the existing
-scheduler remain to be verified before an unattended launch. The workflow
-does not yet poll or automatically dispatch itself. No actual release has
-been attempted.
+The existing intake runner's 15-minute scheduled tick now includes a separate
+release-due job. It checks the explicit owner launch before dispatching one
+batch, independently of the production job. It adds no new cron schedule or
+provider calls. The batch selects only completed autonomous scheduled jobs
+whose release time has arrived and whose package completion follows launch;
+manual orders and earlier archives require separate handling. At most 18
+verified proposals are staged in one checkout and committed together. Existing
+article identities are skipped, and a failed individual evidence check does
+not stop other eligible candidates.
+
+A repeat of an explicit article dispatch can verify and rebuild an already
+committed automatic release without rewriting files or changing its release
+date. If the deployment dispatch fails after a successful commit, the
+existing scheduled site build remains the fallback; an explicit article
+dispatch can request deployment again. No deployment-success receipt is
+fabricated by the planner. The 15-minute tick is a polling interval, not a
+guarantee of publication at an exact minute.
+
+Real private-store compatibility, the protected-main push and deployment,
+and actual Dzen import remain to be verified after owner authorization. No
+actual release has been attempted. The new job and workflow remain in a
+draft branch, and current publication flags are unchanged.
