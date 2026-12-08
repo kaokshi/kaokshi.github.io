@@ -73,3 +73,31 @@ The remaining activation step needs a separately approved release transaction
 with a fresh owner launch check, Git commit compare-and-swap, verified site/RSS
 build, and an independently verified Dzen import. Scratch staging is not that
 transaction and never sets release authorization.
+
+
+## Post-launch proposal and isolated build
+
+The private release planner checks the global owner launch, selected channel,
+package completion boundary and order's pinned release time and length
+policy. The new record is bound to the exact package/text, quality report,
+and each image hash. The existing site builder rechecks those bindings and
+refuses held or tampered records. The proposal is verified in a disposable
+checkout against the existing static site builder, RSS validator, exact
+article GUID in both feeds, and copied asset hashes.
+
+`.github/workflows/zen-core-auto-rss-release.yml` is a new, dormant,
+manual-dispatch-only adapter. It shares the existing private publication
+concurrency group; on main, only after the explicit owner launch, it can read
+the existing production ledger, verify and build in an isolated worktree,
+commit exactly the verified article and images against an unchanged main,
+and request the existing guarded site deployment. No force push, no provider
+transport and no scheduler change. Do not execute it before owner launch.
+The current production flags and the absent launch timestamp keep it closed.
+
+Local synthetic tests cover the release time, archive boundary, duplicate
+identity, asset tampering, exact RSS build and refusing existing-file conflicts.
+The real private-store compatibility, recovery of a deployment after a
+successful commit but failed deployment dispatch, and wiring into the existing
+scheduler remain to be verified before an unattended launch. The workflow
+does not yet poll or automatically dispatch itself. No actual release has
+been attempted.
