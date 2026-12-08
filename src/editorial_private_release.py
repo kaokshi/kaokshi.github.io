@@ -221,7 +221,9 @@ def main():
             stage_checkout(result, root)
             for script in ("src/build.py", "src/rss_verify.py"):
                 subprocess.run([sys.executable, str(root / script)], cwd=root,
-                               check=True, stdout=sys.stderr)
+                               check=True, stdout=sys.stderr,
+                               env={k: v for k, v in os.environ.items()
+                                    if k != "EDITORIAL_PRIVATE_TOKEN"})
             summary = verify_built_release(result, root, site, policy, datetime.now(timezone.utc))
             summary["files"] = sorted(result["files"])
         print(json.dumps(summary, ensure_ascii=False))
