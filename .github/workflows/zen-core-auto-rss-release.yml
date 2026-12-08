@@ -1,0 +1,99 @@
+name: Verified private RSS release (post-launch)
+on:
+  workflow_dispatch:
+    inputs:
+      article:
+        description: Existing private production article ID
+        required: true
+        type: string
+permissions:
+  contents: write
+  actions: write
+concurrency:
+  group: zen-core-private-publication
+  cancel-in-progress: false
+jobs:
+  release:
+    if: github.repository == 'kaokshi/kaokshi.github.io' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: true
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Require explicit owner launch before reading private storage
+        id: gate
+        env:
+          ARTICLE: ${{ inputs.article }}
+        run: |
+          python - <<'PY' >> "$GITHUB_OUTPUT"
+          import json, os
+          from pathlib import Path
+          from datetime import datetime, timezone
+          from src.editorial_release_preflight import ARTICLE, release_enabled, parse_timestamp
+          match = ARTICLE.fullmatch(os.environ["ARTICLE"])
+          if not match:
+              raise SystemExit("invalid article ID")
+          site = json.loads(Path("config/site.json").read_bytes())
+          policy = json.loads(Path("config/ai_revision_policy.json").read_bytes())
+          active = release_enabled(site, policy, match.group(1))
+          if active:
+              active = parse_timestamp(policy["future_rss_delivery"].get("owner_launch_at")) <= datetime.now(timezone.utc)
+          print("enabled=" + ("true" if active else "false"))
+          PY
+      - name: Install local package parser
+        if: steps.gate.outputs.enabled == 'true'
+        run: python -m pip install python-docx==1.2.0 Pillow
+      - name: Verify and build in an isolated checkout
+        if: steps.gate.outputs.enabled == 'true'
+        id: proposal
+        env:
+          ARTICLE: ${{ inputs.article }}
+          EDITORIAL_PRIVATE_TOKEN: ${{ secrets.EDITORIAL_PRIVATE_TOKEN }}
+        run: |
+          base="$(git rev-parse HEAD)"
+          test "$(git ls-remote origin refs/heads/main | cut -f1)" = "$base"
+          checkout="$RUNNER_TEMP/zen-release-worktree"
+          git worktree add --detach "$checkout" "$base"
+          python -m src.editorial_private_release --article "$ARTICLE" --checkout "$checkout" > "$RUNNER_TEMP/zen-release-result.json"
+          python - <<'PY' >> "$GITHUB_OUTPUT"
+          import json, os
+          from pathlib import Path
+          result = json.loads((Path(os.environ["RUNNER_TEMP"]) / "zen-release-result.json").read_bytes())
+          print("ready=" + ("true" if result.get("status") == "local_build_verified" else "false"))
+          PY
+      - name: Commit only the verified files against unchanged main
+        if: steps.proposal.outputs.ready == 'true'
+        id: commit
+        run: |
+          base="$(git rev-parse HEAD)"
+          checkout="$RUNNER_TEMP/zen-release-worktree"
+          test "$(git -C "$checkout" rev-parse HEAD)" = "$base"
+          test "$(git ls-remote origin refs/heads/main | cut -f1)" = "$base"
+          python - <<'PY'
+          import json, os, subprocess
+          from pathlib import Path
+          temp = Path(os.environ["RUNNER_TEMP"])
+          root = temp / "zen-release-worktree"
+          result = json.loads((temp / "zen-release-result.json").read_bytes())
+          files = result["files"]
+          if not files or any(not name.startswith(("content/articles/", "content/assets/")) for name in files):
+              raise SystemExit("invalid release file set")
+          subprocess.run(["git", "add", "--", *files], cwd=root, check=True)
+          staged = subprocess.check_output(["git", "diff", "--cached", "--name-only", "-z"], cwd=root).decode().split("\0")
+          if sorted(x for x in staged if x) != sorted(files):
+              raise SystemExit("unexpected staged files")
+          PY
+          git -C "$checkout" -c user.name=editorial-publication-bot -c user.email=editorial-publication-bot@users.noreply.github.com commit -m "Release verified private article after owner launch"
+          test "$(git -C "$checkout" rev-parse HEAD^)" = "$base"
+          git -C "$checkout" push origin HEAD:refs/heads/main
+          echo "pushed=true" >> "$GITHUB_OUTPUT"
+      - name: Request existing guarded site deployment
+        if: steps.commit.outputs.pushed == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow run publish.yml --ref main
