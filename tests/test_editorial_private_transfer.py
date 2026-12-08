@@ -30,7 +30,7 @@ def prepared():
                                 text_hash=lambda word: "a" * 64)
 
 
-def real_fixture():
+def real_fixture(*, raw_fixture=False):
     # Entirely synthetic DOCX and JPEG bytes, never channel content.
     from io import BytesIO
     from docx import Document
@@ -76,6 +76,8 @@ def real_fixture():
             row["text_sha256"] = text_hash
             raw = json.dumps(row).encode()
             data[PREFIX + "quality/" + gate.sha(raw) + ".json"] = raw
+    if raw_fixture:
+        return data, stages, images
     return transfer.prepare(Store(data), ARTICLE, stages, images)
 
 
