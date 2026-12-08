@@ -46,8 +46,13 @@ def plan_release(store, article, plan, stages, images, site, policy, existing_re
     due = gate.parse_timestamp(due) if due is not None else boundary
     if due > now:
         return {"status": "release_not_due", "files": {}}
-    receipt, held = transfer.prepare(store, article, stages, images,
-                                     render=render, text_hash=text_hash)
+    from .editorial_length import POLICIES, DEFAULT_POLICY, length_policy
+    pinned = plan.get("lengthPolicy", DEFAULT_POLICY)
+    if pinned not in POLICIES:
+        raise gate.PreflightBlocked("unknown_length_policy")
+    with length_policy(pinned):
+        receipt, held = transfer.prepare(store, article, stages, images,
+                                         render=render, text_hash=text_hash)
     audited = {**receipt, "status": "integrity_verified"}
     existing_records = list(existing_records)
     status = gate.candidate_status(site, policy, channel, audited, stages,
@@ -102,6 +107,9 @@ def verify_built_release(result, root, site, policy, now):
     from .rss_verify import item_problems
     root = Path(root).resolve()
     index = root / result["index"]
+    for relative, expected in result["files"].items():
+        if (root / relative).read_bytes() != expected:
+            raise gate.PreflightBlocked("release_checkout_bytes_changed")
     record = json.loads(index.read_bytes())
     if not proof.validate(record, root, site, policy, now):
         raise gate.PreflightBlocked("final_release_record_invalid")
@@ -165,3 +173,68 @@ def stage_checkout(result, root):
             path.unlink(missing_ok=True)
         raise
     return {"status": "staged_in_disposable_checkout"}
+
+
+def main():
+    """Trusted runner adapter: read real ledger; optionally build in a disposable checkout."""
+    import argparse
+    import os
+    import subprocess
+    import sys
+    from .editorial_zen_cloud import CloudCore, GitHubStore, STATE
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--article", required=True)
+    parser.add_argument("--checkout", type=Path,
+                        help="External disposable checkout; omitted means plan only")
+    args = parser.parse_args()
+    root = args.checkout.resolve() if args.checkout else gate.ROOT
+    try:
+        if args.checkout:
+            repository = gate.ROOT.resolve()
+            if root == repository or repository in root.parents:
+                raise gate.PreflightBlocked("scratch_inside_repository")
+            for name in ("config/site.json", "config/ai_revision_policy.json"):
+                if (root / name).read_bytes() != (repository / name).read_bytes():
+                    raise gate.PreflightBlocked("release_checkout_config_mismatch")
+        site = json.loads((root / "config/site.json").read_bytes())
+        policy = json.loads((root / "config/ai_revision_policy.json").read_bytes())
+        match = gate.ARTICLE.fullmatch(args.article)
+        if not match:
+            raise gate.PreflightBlocked("article_id_invalid")
+        if not gate.release_enabled(site, policy, match.group(1)):
+            print(json.dumps({"status": "launch_disabled", "publication_authorized": False}))
+            return 0
+        store = GitHubStore(os.environ.get("EDITORIAL_PRIVATE_TOKEN"))
+        raw, revision = store.read(STATE)
+        if not raw:
+            raise gate.PreflightBlocked("production_ledger_missing")
+        def inspect(core):
+            plan, _ = core.article_work(args.article)
+            stages, images = gate.ledger_evidence(core, args.article)
+            return plan, stages, images
+        plan, stages, images = CloudCore(store).access(inspect, expected_revision=revision)
+        now = datetime.now(timezone.utc)
+        result = plan_release(store, args.article, plan, stages, images, site, policy,
+                              load_index(root), now=now)
+        summary = {"status": result["status"], "publication_authorized": False}
+        if args.checkout and result["status"] == "release_proposed":
+            stage_checkout(result, root)
+            for script in ("src/build.py", "src/rss_verify.py"):
+                subprocess.run([sys.executable, str(root / script)], cwd=root,
+                               check=True, stdout=sys.stderr)
+            summary = verify_built_release(result, root, site, policy, datetime.now(timezone.utc))
+            summary["files"] = sorted(result["files"])
+        print(json.dumps(summary, ensure_ascii=False))
+        return 0
+    except gate.PreflightBlocked as exc:
+        print(json.dumps({"status": "blocked", "reason": str(exc),
+                          "publication_authorized": False}))
+        return 2
+    except Exception:
+        print(json.dumps({"status": "blocked", "reason": "release_evidence_or_build_unavailable",
+                          "publication_authorized": False}))
+        return 2
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
