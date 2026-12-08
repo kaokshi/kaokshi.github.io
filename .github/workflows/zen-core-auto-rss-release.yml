@@ -3,9 +3,10 @@ on:
   workflow_dispatch:
     inputs:
       article:
-        description: Existing private production article ID
-        required: true
+        description: Existing private article ID; empty processes due scheduled articles
+        required: false
         type: string
+        default: ''
 permissions:
   contents: write
   actions: write
@@ -34,15 +35,17 @@ jobs:
           import json, os
           from pathlib import Path
           from datetime import datetime, timezone
-          from src.editorial_release_preflight import ARTICLE, release_enabled, parse_timestamp
-          match = ARTICLE.fullmatch(os.environ["ARTICLE"])
-          if not match:
+          from src.editorial_release_preflight import ARTICLE
+          from src.editorial_release_schedule import active_channels
+          article = os.environ["ARTICLE"]
+          match = ARTICLE.fullmatch(article) if article else None
+          if article and not match:
               raise SystemExit("invalid article ID")
           site = json.loads(Path("config/site.json").read_bytes())
           policy = json.loads(Path("config/ai_revision_policy.json").read_bytes())
-          active = release_enabled(site, policy, match.group(1))
-          if active:
-              active = parse_timestamp(policy["future_rss_delivery"].get("owner_launch_at")) <= datetime.now(timezone.utc)
+          active = active_channels(site, policy, datetime.now(timezone.utc))
+          if match:
+              active = [ch for ch in active if ch == match.group(1)]
           print("enabled=" + ("true" if active else "false"))
           PY
       - name: Install local package parser
@@ -59,12 +62,14 @@ jobs:
           test "$(git ls-remote origin refs/heads/main | cut -f1)" = "$base"
           checkout="$RUNNER_TEMP/zen-release-worktree"
           git worktree add --detach "$checkout" "$base"
-          python -m src.editorial_private_release --article "$ARTICLE" --checkout "$checkout" > "$RUNNER_TEMP/zen-release-result.json"
+          if [ -n "$ARTICLE" ]; then scope=(--article "$ARTICLE"); else scope=(--due); fi
+          python -m src.editorial_private_release "${scope[@]}" --checkout "$checkout" > "$RUNNER_TEMP/zen-release-result.json"
           python - <<'PY' >> "$GITHUB_OUTPUT"
           import json, os
           from pathlib import Path
           result = json.loads((Path(os.environ["RUNNER_TEMP"]) / "zen-release-result.json").read_bytes())
           print("ready=" + ("true" if result.get("status") == "local_build_verified" else "false"))
+          print("recover=" + ("true" if result.get("status") == "existing_release_build_verified" else "false"))
           PY
       - name: Commit only the verified files against unchanged main
         if: steps.proposal.outputs.ready == 'true'
@@ -93,7 +98,7 @@ jobs:
           git -C "$checkout" push origin HEAD:refs/heads/main
           echo "pushed=true" >> "$GITHUB_OUTPUT"
       - name: Request existing guarded site deployment
-        if: steps.commit.outputs.pushed == 'true'
+        if: steps.commit.outputs.pushed == 'true' || steps.proposal.outputs.recover == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
         run: gh workflow run publish.yml --ref main
