@@ -50,3 +50,26 @@ Remaining work before a live autonomous bridge:
 
 Do not enable site publication, submit RSS, issue orders, or resume a
 blocked production article as part of this test.
+
+
+## Held transfer bundle
+
+`src/editorial_private_transfer.py` prepares the article record and its
+verified images in memory using a per-invocation read snapshot. The record
+is explicitly held (`review_pending`, `publication_authorized: false`,
+`release_hold: true`). The manifest binds every file to its SHA-256.
+`stage_bundle` accepts only a scratch directory outside the repository,
+uses an atomic directory rename, and recognizes identical retries. Conflicting
+or corrupted existing bundles are refused rather than replaced. No remote
+write, model call, publication workflow or actual Dzen import is performed.
+
+Offline test command:
+
+```sh
+python -m unittest tests.test_editorial_release_preflight tests.test_editorial_private_transfer -v
+```
+
+The remaining activation step needs a separately approved release transaction
+with a fresh owner launch check, Git commit compare-and-swap, verified site/RSS
+build, and an independently verified Dzen import. Scratch staging is not that
+transaction and never sets release authorization.
