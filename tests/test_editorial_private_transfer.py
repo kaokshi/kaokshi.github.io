@@ -30,6 +30,55 @@ def prepared():
                                 text_hash=lambda word: "a" * 64)
 
 
+def real_fixture():
+    # Entirely synthetic DOCX and JPEG bytes, never channel content.
+    from io import BytesIO
+    from docx import Document
+    from PIL import Image
+    from src.editorial_rss_body import rss_article
+    data, stages, images = fixture()
+    doc = Document()
+    doc.add_heading("Fixture", 0)
+    doc.add_heading("Оглавление", 1)
+    headings = [f"Fixture heading {i}" for i in range(6)]
+    for heading in headings:
+        doc.add_paragraph(heading, "Caption")
+    rows = []
+    for i in range(7):
+        output = BytesIO()
+        Image.new("RGB", (800, 700), (i * 31, 40, 100)).save(output, format="JPEG")
+        raw = output.getvalue()
+        if i:
+            doc.add_heading(headings[i - 1], 2)
+        doc.add_picture(BytesIO(raw))
+        doc.add_paragraph("x" * 600)
+        filename = f"image-{i:02d}.jpg"
+        data[PREFIX + "science/images/" + filename] = raw
+        images[i] = {"sha256": gate.sha(raw)}
+        rows.append({"file": filename, "sha256": gate.sha(raw)})
+    output = BytesIO()
+    doc.save(output)
+    word = output.getvalue()
+    text_hash = gate.document_text_hash(word)
+    rebuilt = rss_article(word, 7, "science", rows, namespace=gate.sha(ARTICLE.encode()))
+    length, issue = transfer.check_article_length(rebuilt["body_html"])
+    assert issue is None
+    data[PREFIX + "delivery/article.docx"] = word
+    data[PREFIX + "delivery/manifest.json"] = json.dumps({
+        "article": ARTICLE, "publication_authorized": False, "images": 7,
+        "text_sha256": text_hash, "sha256": gate.sha(word),
+        "chars_without_spaces": length}).encode()
+    data[PREFIX + "delivery/rss-article.json"] = json.dumps({
+        **rebuilt, "article": ARTICLE, "source_docx_sha256": gate.sha(word)}).encode()
+    for path in list(data):
+        if path.startswith(PREFIX + "quality/"):
+            row = json.loads(data.pop(path))
+            row["text_sha256"] = text_hash
+            raw = json.dumps(row).encode()
+            data[PREFIX + "quality/" + gate.sha(raw) + ".json"] = raw
+    return transfer.prepare(Store(data), ARTICLE, stages, images)
+
+
 class PrivateTransferTest(unittest.TestCase):
     def test_prepared_record_is_held_and_cannot_publish(self):
         receipt, files = prepared()
@@ -41,6 +90,40 @@ class PrivateTransferTest(unittest.TestCase):
         self.assertIs(record["publication_authorized"], False)
         self.assertEqual(len(record["image_files"]), 7)
         self.assertEqual(len(receipt["files"]), 8)
+
+    def test_real_docx_jpeg_to_isolated_site_and_rss(self):
+        from datetime import datetime, timezone
+        from xml.etree import ElementTree as ET
+        from src import build
+        receipt, files = real_fixture()
+        with TemporaryDirectory() as folder:
+            result = transfer.stage_bundle(folder, receipt, files)
+            root = Path(folder) / result["bundle_id"]
+            config = root / "config"
+            config.mkdir()
+            (config / "site.json").write_text(json.dumps({
+                "publication_enabled": True, "site_url": "https://example.invalid"
+            }))
+            now = datetime(2026, 12, 8, tzinfo=timezone.utc)
+            with patch.object(build, "BASE", root), \
+                 patch.object(build, "ARTICLES", root / "content/articles"), \
+                 patch.object(build, "OUT", root / "site"):
+                build.build(now=now)
+                feed = root / "site/feeds/science.xml"
+                self.assertEqual(len(ET.parse(feed).findall("./channel/item")), 0)
+                # Synthetic positive control in scratch ONLY. No actual authorization.
+                record_path = next((root / "content/articles").glob("*.json"))
+                row = json.loads(record_path.read_text())
+                row.update(status="approved", publication_authorized=True,
+                           release_hold=False, publish_at=now.isoformat(),
+                           release_mode="fixture_only")
+                record_path.write_text(json.dumps(row))
+                build.build(now=now)
+                items = ET.parse(feed).findall("./channel/item")
+                self.assertEqual(len(items), 1)
+                self.assertEqual(items[0].findtext("category"), "native-draft")
+                self.assertEqual(len(ET.parse(root / "site/feeds/all.xml").findall("./channel/item")), 1)
+                self.assertEqual(len(list((root / "site/assets").rglob("*.jpg"))), 7)
 
     def test_retry_is_idempotent(self):
         receipt, files = prepared()
