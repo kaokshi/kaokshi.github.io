@@ -9,6 +9,10 @@ import hashlib
 import json
 import re
 from pathlib import Path
+from datetime import datetime, timezone
+
+REQUIRED_DETECTORS = frozenset({"modernbert", "lightgbm", "transformer", "ai_accent_detector"})
+REQUIRED_QA = frozenset({"model_a", "language_tool", "editorial", "facts", "image_review", "rights"})
 
 STAGES = ("plan", "draft", "edit", "visual_plan", "images", "qa", "package")
 ROOT = Path(__file__).resolve().parents[1]
@@ -66,8 +70,109 @@ def ledger_evidence(core, article):
     return stages, images
 
 
-def audit(store, article, stages, images, *, render=None):
-    """Verify completed stages, package bytes and all seven ledger-bound images.
+def document_text_hash(word):
+    # Same visible-text definition used by editorial_package.package.
+    from io import BytesIO
+    from docx import Document
+    doc = Document(BytesIO(word))
+    text = "\n".join(p.text for p in doc.paragraphs[1:]
+                     if p.text and p.style.name in {"Heading 2", "Normal"})
+    return sha(text.encode("utf-8"))
+
+
+def quality_evidence(store, prefix, channel, wanted):
+    """Only content-addressed QA for the exact canonical text counts."""
+    from .editorial_channels import genre
+    kind = genre(channel)
+    if kind not in {"science", "legends", "cinema"}:
+        raise PreflightBlocked("channel_unknown")
+    listing = getattr(store, "list", None)
+    if not callable(listing):
+        raise PreflightBlocked("quality_evidence_missing")
+    valid = []
+    for path in sorted(listing(prefix + "quality/")):
+        if not re.fullmatch(re.escape(prefix + "quality/") + r"[0-9a-f]{64}\.json", path):
+            continue
+        raw = read_bytes(store, path, "quality_evidence_missing")
+        if sha(raw) != path.rsplit("/", 1)[-1][:-5]:
+            raise PreflightBlocked("quality_report_digest_mismatch")
+        try:
+            row = json.loads(raw)
+        except (ValueError, UnicodeError) as exc:
+            raise PreflightBlocked("quality_report_invalid") from exc
+        if not isinstance(row, dict) or row.get("text_sha256") != wanted:
+            continue
+        if row.get("issues") != []:
+            raise PreflightBlocked("quality_issues_unresolved")
+        if row.get("photo_rights_review"):
+            raise PreflightBlocked("image_rights_review_pending")
+        detectors = row.get("detectors")
+        if (not isinstance(detectors, dict) or set(detectors) != REQUIRED_DETECTORS
+                or any(not isinstance(v, dict) or v.get("status") != "completed"
+                       for v in detectors.values())):
+            continue
+        if any(not isinstance(row.get(k), dict) or row[k].get("status") != "completed"
+               for k in ("grammar", "editorial", "model_a")):
+            continue
+        facts = row.get("facts")
+        if (not isinstance(facts, dict)
+                or facts.get("status") != ("not_applicable" if kind == "legends" else "completed")
+                or facts.get("issues") != [] or row["editorial"].get("issues") != []):
+            continue
+        valid.append(sha(raw))
+    if not valid:
+        raise PreflightBlocked("current_quality_evidence_missing")
+    return sorted(valid)
+
+
+def parse_timestamp(value):
+    if not isinstance(value, str):
+        raise PreflightBlocked("launch_boundary_missing")
+    try:
+        dt = datetime.fromisoformat(value.replace("Z", "+00:00"))
+        if dt.tzinfo is None:
+            raise ValueError("timezone_required")
+        return dt.astimezone(timezone.utc)
+    except ValueError as exc:
+        raise PreflightBlocked("launch_boundary_invalid") from exc
+
+
+def candidate_status(site, policy, channel, audit_result, stages, existing_records, *, now=None):
+    """Classify only; never authorize or write. Older articles stay manual."""
+    if not release_enabled(site, policy, channel):
+        return "launch_disabled"
+    if audit_result.get("status") != "integrity_verified":
+        raise PreflightBlocked("integrity_not_verified")
+    boundary = parse_timestamp(policy["future_rss_delivery"].get("owner_launch_at"))
+    current = now or datetime.now(timezone.utc)
+    if boundary > current:
+        raise PreflightBlocked("launch_boundary_in_future")
+    recorded = stages.get("package", {}).get("firstRecordedAt")
+    if type(recorded) is not int:
+        raise PreflightBlocked("package_completion_time_missing")
+    if recorded < int(boundary.timestamp() * 1000):
+        return "archive_requires_owner_approval"
+    if recorded > int(current.timestamp() * 1000):
+        raise PreflightBlocked("package_completion_in_future")
+    for record in existing_records:
+        if not isinstance(record, dict):
+            raise PreflightBlocked("public_index_invalid")
+        source = record.get("publish_source", {})
+        if not isinstance(source, dict):
+            raise PreflightBlocked("public_index_invalid")
+        if source.get("article") == audit_result["article"]:
+            if (source.get("package_sha256") == audit_result["package_sha256"]
+                    and source.get("text_sha256") == audit_result["text_sha256"]):
+                return "already_transferred"
+            raise PreflightBlocked("public_article_version_conflict")
+        if (source.get("text_sha256") == audit_result["text_sha256"]
+                or source.get("package_sha256") == audit_result["package_sha256"]):
+            raise PreflightBlocked("duplicate_public_content")
+    return "candidate_only"
+
+
+def audit(store, article, stages, images, *, render=None, text_hash=None):
+    """Verify completed stages, exact text QA and all ledger-bound images.
 
     Rebuild the feed from the exact verified DOCX, never trust cached HTML.
     Missing legacy evidence is a blocker, not permission to repair it.
@@ -80,22 +185,34 @@ def audit(store, article, stages, images, *, render=None):
            or any(value != "passed" for value in stages.get(name, {}).get("checks", {}).values())
            for name in STAGES):
         raise PreflightBlocked("production_stage_incomplete")
-    if set(images) != set(range(7)):
-        raise PreflightBlocked("ledger_image_slots_incomplete")
     prefix = "articles/" + sha(article.encode()) + "/"
     manifest = read_object(store, prefix + "delivery/manifest.json", "manifest_missing")
     if (manifest.get("article") != article
             or manifest.get("publication_authorized") is not False
-            or manifest.get("images") != 7
+            or type(manifest.get("images")) is not int
+            or manifest["images"] not in (7, 8)
             or not isinstance(manifest.get("text_sha256"), str)
             or not HEX.fullmatch(manifest["text_sha256"])):
         raise PreflightBlocked("manifest_invalid")
+    count = manifest["images"]
+    if set(images) != set(range(count)):
+        raise PreflightBlocked("ledger_image_slots_incomplete")
+    qa = stages["qa"].get("checks", {})
+    if not REQUIRED_QA <= {key for key, value in qa.items() if value == "passed"}:
+        raise PreflightBlocked("required_release_checks_missing")
     word = read_bytes(store, prefix + "delivery/article.docx", "package_missing")
     if sha(word) != manifest.get("sha256"):
         raise PreflightBlocked("package_digest_mismatch")
+    try:
+        actual_text = (text_hash or document_text_hash)(word)
+    except Exception as exc:
+        raise PreflightBlocked("package_text_unreadable") from exc
+    if actual_text != manifest["text_sha256"]:
+        raise PreflightBlocked("package_text_digest_mismatch")
+    reports = quality_evidence(store, prefix, channel, actual_text)
     rows = []
     hashes = set()
-    for slot in range(7):
+    for slot in range(count):
         name = f"image-{slot:02d}.jpg"
         expected = images[slot].get("sha256")
         raw = read_bytes(store, prefix + channel + "/images/" + name, "image_missing")
@@ -111,7 +228,7 @@ def audit(store, article, stages, images, *, render=None):
         from .editorial_rss_body import rss_article
         render = rss_article
     try:
-        rebuilt = render(word, 7, channel, rows, namespace=sha(article.encode()))
+        rebuilt = render(word, count, channel, rows, namespace=sha(article.encode()))
     except (ValueError, OSError, KeyError) as exc:
         raise PreflightBlocked("package_rss_rebuild_failed") from exc
     cached = read_object(store, prefix + "delivery/rss-article.json", "rss_body_missing")
@@ -122,7 +239,7 @@ def audit(store, article, stages, images, *, render=None):
         raise PreflightBlocked("rss_body_package_mismatch")
     return {"article": article, "status": "integrity_verified",
             "package_sha256": sha(word), "text_sha256": manifest["text_sha256"],
-            "images": 7, "publication_authorized": False}
+            "images": count, "quality_report_sha256": reports, "publication_authorized": False}
 
 
 def main():
@@ -143,7 +260,7 @@ def main():
         result["global_gate_open"] = release_enabled(site, policy, args.article.split("/")[1])
         print(json.dumps(result, ensure_ascii=False))
         return 0
-    except PreflightBlocked as exc:
+    except (PreflightBlocked, ValueError) as exc:
         print(json.dumps({"status": "blocked", "reason": str(exc),
                           "publication_authorized": False}))
         return 2
