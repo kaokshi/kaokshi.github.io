@@ -175,6 +175,18 @@ def stage_checkout(result, root):
     return {"status": "staged_in_disposable_checkout"}
 
 
+def recovery_proposal(root, article, records, site, policy, now):
+    """Rebuild an already committed release without changing its date or bytes."""
+    root = Path(root).resolve()
+    found = [row for row in records if row.get("publish_source", {}).get("article") == article]
+    if len(found) != 1 or not proof.validate(found[0], root, site, policy, now):
+        raise gate.PreflightBlocked("existing_release_not_verified")
+    record = found[0]
+    index = f"content/articles/{record['slug']}.json"
+    files = {path: (root / path).read_bytes() for path in [index, *record["image_files"]]}
+    return {"status": "already_transferred", "article": article, "index": index, "files": files}
+
+
 def main():
     """Trusted runner adapter: read real ledger; optionally build in a disposable checkout."""
     import argparse
@@ -182,8 +194,11 @@ def main():
     import subprocess
     import sys
     from .editorial_zen_cloud import CloudCore, GitHubStore, STATE
+    from .editorial_release_schedule import active_channels, due_articles, collect
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--article", required=True)
+    scope = parser.add_mutually_exclusive_group(required=True)
+    scope.add_argument("--article")
+    scope.add_argument("--due", action="store_true")
     parser.add_argument("--checkout", type=Path,
                         help="External disposable checkout; omitted means plan only")
     args = parser.parse_args()
@@ -198,34 +213,71 @@ def main():
                     raise gate.PreflightBlocked("release_checkout_config_mismatch")
         site = json.loads((root / "config/site.json").read_bytes())
         policy = json.loads((root / "config/ai_revision_policy.json").read_bytes())
-        match = gate.ARTICLE.fullmatch(args.article)
-        if not match:
-            raise gate.PreflightBlocked("article_id_invalid")
-        if not gate.release_enabled(site, policy, match.group(1)):
+        now = datetime.now(timezone.utc)
+        channels = active_channels(site, policy, now)
+        if args.article:
+            match = gate.ARTICLE.fullmatch(args.article)
+            if not match:
+                raise gate.PreflightBlocked("article_id_invalid")
+            channels = [ch for ch in channels if ch == match.group(1)]
+        if not channels:
             print(json.dumps({"status": "launch_disabled", "publication_authorized": False}))
             return 0
         store = GitHubStore(os.environ.get("EDITORIAL_PRIVATE_TOKEN"))
         raw, revision = store.read(STATE)
         if not raw:
             raise gate.PreflightBlocked("production_ledger_missing")
-        def inspect(core):
-            plan, _ = core.article_work(args.article)
-            stages, images = gate.ledger_evidence(core, args.article)
+        records = load_index(root)
+
+        def inspect(core, article):
+            plan, _ = core.article_work(article)
+            stages, images = gate.ledger_evidence(core, article)
             return plan, stages, images
-        plan, stages, images = CloudCore(store).access(inspect, expected_revision=revision)
-        now = datetime.now(timezone.utc)
-        result = plan_release(store, args.article, plan, stages, images, site, policy,
-                              load_index(root), now=now)
-        summary = {"status": result["status"], "publication_authorized": False}
-        if args.checkout and result["status"] == "release_proposed":
-            stage_checkout(result, root)
+
+        def prepare(article, plan, stages, images, existing):
+            return plan_release(store, article, plan, stages, images, site, policy,
+                                existing, now=now)
+
+        cloud = CloudCore(store)
+        blocked = {}
+        recovery = False
+        if args.due:
+            def capture(core):
+                snapshot = core.snapshot()
+                evidence = {article: inspect(core, article)
+                            for article in due_articles(snapshot, site, policy, records, now=now)}
+                return snapshot, evidence
+            snapshot, evidence = cloud.access(capture, expected_revision=revision)
+            proposals, blocked = collect(snapshot, site, policy, records,
+                                         evidence.__getitem__, prepare, now=now)
+            status = "release_proposed" if proposals else "no_due_release"
+        else:
+            plan, stages, images = cloud.access(lambda c: inspect(c, args.article),
+                                                expected_revision=revision)
+            result = prepare(args.article, plan, stages, images, records)
+            status = result["status"]
+            proposals = [result] if status == "release_proposed" else []
+            if args.checkout and status == "already_transferred":
+                proposals = [recovery_proposal(root, args.article, records, site, policy, now)]
+                recovery = True
+        summary = {"status": status, "count": len(proposals),
+                   "blocked_count": len(blocked),
+                   "blocked_reasons": sorted(set(blocked.values())),
+                   "publication_authorized": False}
+        if args.checkout and proposals:
+            if not recovery:
+                for result in proposals:
+                    stage_checkout(result, root)
             for script in ("src/build.py", "src/rss_verify.py"):
                 subprocess.run([sys.executable, str(root / script)], cwd=root,
                                check=True, stdout=sys.stderr,
                                env={k: v for k, v in os.environ.items()
                                     if k != "EDITORIAL_PRIVATE_TOKEN"})
-            summary = verify_built_release(result, root, site, policy, datetime.now(timezone.utc))
-            summary["files"] = sorted(result["files"])
+            for result in proposals:
+                verify_built_release(result, root, site, policy, datetime.now(timezone.utc))
+            summary["status"] = "existing_release_build_verified" if recovery else "local_build_verified"
+            summary["files"] = [] if recovery else sorted(
+                path for result in proposals for path in result["files"])
         print(json.dumps(summary, ensure_ascii=False))
         return 0
     except gate.PreflightBlocked as exc:
