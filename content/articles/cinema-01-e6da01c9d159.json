@@ -14,67 +14,151 @@
  ],
  "image_sources": [
   {
-   "file": "content/assets/cinema/image-00.jpg",
+   "file": "content/assets/cinema/e6da01c9d15973cd9dffb2d1bbec6c85c62631fe91a51cbbc9a950f304a39c88/image-00.jpg",
    "sha256": "7b126ce4ca66227fcea3b56010b67cb2cc8a4347912f2fe6c071df5873a7e230",
    "size": [
     1440,
     810
    ],
-   "path": "/assets/cinema/image-00.jpg"
+   "path": "/assets/cinema/e6da01c9d15973cd9dffb2d1bbec6c85c62631fe91a51cbbc9a950f304a39c88/image-00.jpg",
+   "kind": "photo",
+   "source": "official_press",
+   "source_page": "https://press.disney.co.uk/gallery/the-creator-logos-and-key-art",
+   "asset_url": "https://lumiere-a.akamaihd.net/v1/images/tlov_trl_f_int_ov_v19_txt_scp_709_e02_cc01_20230630_000_dc6d0be6.jpeg?region=746%2C0%2C2604%2C1465",
+   "license": "Editorial use only",
+   "license_url": "https://press.disney.co.uk/gallery/the-creator-logos-and-key-art",
+   "attribution": "Disney UK Press",
+   "rights_status": "not_checked",
+   "ai_generated": false,
+   "model": null,
+   "film_id": "Q110617876",
+   "original_sha256": "f912db3715d42cac520a56e888c4ddc645812fcf9c77bceb19479a5f90e827ce"
   },
   {
-   "file": "content/assets/cinema/image-01.jpg",
+   "file": "content/assets/cinema/e6da01c9d15973cd9dffb2d1bbec6c85c62631fe91a51cbbc9a950f304a39c88/image-01.jpg",
    "sha256": "f41cf1363f124fd809ad4c8e5fe87a0879f2393fdae1942577ef57ac190f173a",
    "size": [
     1298,
     730
    ],
-   "path": "/assets/cinema/image-01.jpg"
+   "path": "/assets/cinema/e6da01c9d15973cd9dffb2d1bbec6c85c62631fe91a51cbbc9a950f304a39c88/image-01.jpg",
+   "kind": "photo",
+   "source": "official_press",
+   "source_page": "https://www.20thcenturystudios.com/movies/the-creator",
+   "asset_url": "https://lumiere-a.akamaihd.net/v1/images/g_thecreator_2004-19_84716842.jpeg?region=1%2C0%2C1298%2C730",
+   "license": null,
+   "license_url": null,
+   "attribution": "20th Century Studios",
+   "rights_status": "not_checked",
+   "ai_generated": false,
+   "model": null,
+   "film_id": "Q110617876",
+   "original_sha256": "5f9782abfe8094abd353c34e7cbbf52f0fe7e3bfa0fb5d9b36de9f4126eb9c6e"
   },
   {
-   "file": "content/assets/cinema/image-02.jpg",
+   "file": "content/assets/cinema/e6da01c9d15973cd9dffb2d1bbec6c85c62631fe91a51cbbc9a950f304a39c88/image-02.jpg",
    "sha256": "efe7ab6dfce074568db1b3fd0a807ce3d5e6b790ef9cd218c18968c98bdf413f",
    "size": [
     1440,
     810
    ],
-   "path": "/assets/cinema/image-02.jpg"
+   "path": "/assets/cinema/e6da01c9d15973cd9dffb2d1bbec6c85c62631fe91a51cbbc9a950f304a39c88/image-02.jpg",
+   "kind": "photo",
+   "source": "official_press",
+   "source_page": "https://press.disney.co.uk/gallery/the-creator-logos-and-key-art",
+   "asset_url": "https://lumiere-a.akamaihd.net/v1/images/v1-0033_frm_pull_9e7ed691.jpeg?region=738%2C0%2C2620%2C1474",
+   "license": "Editorial use only",
+   "license_url": "https://press.disney.co.uk/gallery/the-creator-logos-and-key-art",
+   "attribution": "Disney UK Press",
+   "rights_status": "not_checked",
+   "ai_generated": false,
+   "model": null,
+   "film_id": "Q110617876",
+   "original_sha256": "10af8ba913a24ec5fe1a39c0b84fe3385bcd72a0a32ef99735cb1b3045de08e7"
   },
   {
-   "file": "content/assets/cinema/image-03.jpg",
+   "file": "content/assets/cinema/e6da01c9d15973cd9dffb2d1bbec6c85c62631fe91a51cbbc9a950f304a39c88/image-03.jpg",
    "sha256": "35cecd1e31ba67f3839426b9762c7b5871c549041b90aabf4cc224df4554555e",
    "size": [
     1298,
     730
    ],
-   "path": "/assets/cinema/image-03.jpg"
+   "path": "/assets/cinema/e6da01c9d15973cd9dffb2d1bbec6c85c62631fe91a51cbbc9a950f304a39c88/image-03.jpg",
+   "kind": "photo",
+   "source": "official_press",
+   "source_page": "https://www.20thcenturystudios.com/movies/the-creator",
+   "asset_url": "https://lumiere-a.akamaihd.net/v1/images/g_thecreator_2004-12_17414a7f.jpeg?region=1%2C0%2C1298%2C730",
+   "license": null,
+   "license_url": null,
+   "attribution": "20th Century Studios",
+   "rights_status": "not_checked",
+   "ai_generated": false,
+   "model": null,
+   "film_id": "Q110617876",
+   "original_sha256": "ae6cd6ad5224b3d9b5b3a5449ae5cee3e38c0603a796867c57efef8c2255f8c9"
   },
   {
-   "file": "content/assets/cinema/image-04.jpg",
+   "file": "content/assets/cinema/e6da01c9d15973cd9dffb2d1bbec6c85c62631fe91a51cbbc9a950f304a39c88/image-04.jpg",
    "sha256": "8e6624e1633bb9aa41c2cda780c7a1c5833851f5da2842d2e1fcee163edd873f",
    "size": [
     1298,
     730
    ],
-   "path": "/assets/cinema/image-04.jpg"
+   "path": "/assets/cinema/e6da01c9d15973cd9dffb2d1bbec6c85c62631fe91a51cbbc9a950f304a39c88/image-04.jpg",
+   "kind": "photo",
+   "source": "official_press",
+   "source_page": "https://www.20thcenturystudios.com/movies/the-creator",
+   "asset_url": "https://lumiere-a.akamaihd.net/v1/images/g_thecreator_2004-21_6f737926.jpeg?region=1%2C0%2C1298%2C730",
+   "license": null,
+   "license_url": null,
+   "attribution": "20th Century Studios",
+   "rights_status": "not_checked",
+   "ai_generated": false,
+   "model": null,
+   "film_id": "Q110617876",
+   "original_sha256": "4531cfa86ed85bd92423d76eb50449d96d6da9d2618b1800f468f066fd84b75b"
   },
   {
-   "file": "content/assets/cinema/image-05.jpg",
+   "file": "content/assets/cinema/e6da01c9d15973cd9dffb2d1bbec6c85c62631fe91a51cbbc9a950f304a39c88/image-05.jpg",
    "sha256": "a16735320c69a13c19cf893d6002d685478b0b072bfc43073fe8d4276901c13c",
    "size": [
     1440,
     810
    ],
-   "path": "/assets/cinema/image-05.jpg"
+   "path": "/assets/cinema/e6da01c9d15973cd9dffb2d1bbec6c85c62631fe91a51cbbc9a950f304a39c88/image-05.jpg",
+   "kind": "photo",
+   "source": "official_press",
+   "source_page": "https://press.disney.co.uk/gallery/the-creator-logos-and-key-art",
+   "asset_url": "https://lumiere-a.akamaihd.net/v1/images/v1-0028_frm_pull_4b98eb8e.jpeg?region=738%2C0%2C2620%2C1474",
+   "license": "Editorial use only",
+   "license_url": "https://press.disney.co.uk/gallery/the-creator-logos-and-key-art",
+   "attribution": "Disney UK Press",
+   "rights_status": "not_checked",
+   "ai_generated": false,
+   "model": null,
+   "film_id": "Q110617876",
+   "original_sha256": "a139ca2e42775577bba9707f6f3eb4cf598785b86825d6ea8ac4bc4ecf9fde02"
   },
   {
-   "file": "content/assets/cinema/image-06.jpg",
+   "file": "content/assets/cinema/e6da01c9d15973cd9dffb2d1bbec6c85c62631fe91a51cbbc9a950f304a39c88/image-06.jpg",
    "sha256": "a8a5336a5c488d196e409815fee957fa9a72b7d8ea3b7d6287cc7fc38630bab6",
    "size": [
     1440,
     810
    ],
-   "path": "/assets/cinema/image-06.jpg"
+   "path": "/assets/cinema/e6da01c9d15973cd9dffb2d1bbec6c85c62631fe91a51cbbc9a950f304a39c88/image-06.jpg",
+   "kind": "photo",
+   "source": "official_press",
+   "source_page": "https://press.disney.co.uk/gallery/the-creator-logos-and-key-art",
+   "asset_url": "https://lumiere-a.akamaihd.net/v1/images/v1-0048_frm_pull_72855d88.jpeg?region=735%2C0%2C2626%2C1477",
+   "license": "Editorial use only",
+   "license_url": "https://press.disney.co.uk/gallery/the-creator-logos-and-key-art",
+   "attribution": "Disney UK Press",
+   "rights_status": "not_checked",
+   "ai_generated": false,
+   "model": null,
+   "film_id": "Q110617876",
+   "original_sha256": "d30b26716ce03522e214c7bae86c6dcb4f97748a64fb1ed68963eb7955673b41"
   }
  ],
  "characters_without_spaces": 3461,
@@ -82,7 +166,7 @@
  "status": "approved",
  "editorial_reviewed": true,
  "rights_reviewed": true,
- "rights_basis": "Generated illustrations and verified sources of the private editorial pipeline; see the accepted image records.",
+ "rights_basis": "Private image provenance retained; recorded rights statuses are not independent legal clearance.",
  "ai_reviewed": true,
  "ai_checks": [
   {
@@ -116,5 +200,15 @@
   "package_sha256": "68f370717ea0bc4290b3b38bfefe4529a205254e52d6abf4c91c12d494b5c58d",
   "text_sha256": "0e3a1dc7e49f1787b4248d446f0c39c0c79bfa531484b7c3632d403ebfe5420f"
  },
- "editorial_format": "private_pipeline_to_public_site"
+ "editorial_format": "private_pipeline_to_public_site",
+ "image_rights_audit": {
+  "schema": "image-provenance-v1",
+  "images": 7,
+  "rights_status_counts": {
+   "not_checked": 7
+  },
+  "missing_source": 0,
+  "missing_license": 3,
+  "legal_clearance": "not_established_by_metadata"
+ }
 }
