@@ -18,6 +18,7 @@ on:
         default: ''
 permissions:
   contents: write
+  actions: write
 concurrency:
   group: zen-core-private-publication
   cancel-in-progress: false
