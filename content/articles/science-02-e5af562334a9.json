@@ -20,7 +20,19 @@
     897,
     1200
    ],
-   "path": "/assets/science/e5af562334a90d04012b5a68df6fa4df77a5e096f72f56cd83caf9a1eb4efe84/image-00.jpg"
+   "path": "/assets/science/e5af562334a90d04012b5a68df6fa4df77a5e096f72f56cd83caf9a1eb4efe84/image-00.jpg",
+   "kind": "photo",
+   "source": "Wikimedia Commons",
+   "source_page": "https://commons.wikimedia.org/wiki/File:Coral_reef_PloS.jpg",
+   "asset_url": "https://upload.wikimedia.org/wikipedia/commons/e/e9/Coral_reef_PloS.jpg?utm_source=commons.wikimedia.org&utm_campaign=imageinfo&utm_content=thumbnail_unscaled",
+   "license": "CC-BY-2.5",
+   "license_url": "https://creativecommons.org/licenses/by/2.5",
+   "attribution": "Photo courtesy of Terry Hughes.",
+   "rights_status": "license_metadata_verified",
+   "ai_generated": false,
+   "model": null,
+   "film_id": null,
+   "original_sha256": "6a21b69ddf1e72a101df9851a696a7913803a2289eab0744f4539853c5ead2b9"
   },
   {
    "file": "content/assets/science/e5af562334a90d04012b5a68df6fa4df77a5e096f72f56cd83caf9a1eb4efe84/image-01.jpg",
@@ -29,7 +41,19 @@
     946,
     726
    ],
-   "path": "/assets/science/e5af562334a90d04012b5a68df6fa4df77a5e096f72f56cd83caf9a1eb4efe84/image-01.jpg"
+   "path": "/assets/science/e5af562334a90d04012b5a68df6fa4df77a5e096f72f56cd83caf9a1eb4efe84/image-01.jpg",
+   "kind": "photo",
+   "source": "Wikimedia Commons",
+   "source_page": "https://commons.wikimedia.org/wiki/File:Cyanobacteria_in_symbiosis_with_diatoms.webp",
+   "asset_url": "https://upload.wikimedia.org/wikipedia/commons/9/91/Cyanobacteria_in_symbiosis_with_diatoms.webp?utm_source=commons.wikimedia.org&utm_campaign=imageinfo&utm_content=thumbnail_unscaled",
+   "license": "CC-BY-SA-4.0",
+   "license_url": "https://creativecommons.org/licenses/by-sa/4.0",
+   "attribution": "Jason A. Hilton, Rachel A. Foster, H. James Tripp, Brandon J. Carter, Jonathan P. Zehr & Tracy A. Villareal",
+   "rights_status": "license_metadata_verified",
+   "ai_generated": false,
+   "model": null,
+   "film_id": null,
+   "original_sha256": "37aa0ac30f71bc98c955270c88445e1d2c20f831ea0def17392ddff8068d0113"
   },
   {
    "file": "content/assets/science/e5af562334a90d04012b5a68df6fa4df77a5e096f72f56cd83caf9a1eb4efe84/image-02.jpg",
@@ -38,7 +62,19 @@
     723,
     1200
    ],
-   "path": "/assets/science/e5af562334a90d04012b5a68df6fa4df77a5e096f72f56cd83caf9a1eb4efe84/image-02.jpg"
+   "path": "/assets/science/e5af562334a90d04012b5a68df6fa4df77a5e096f72f56cd83caf9a1eb4efe84/image-02.jpg",
+   "kind": "photo",
+   "source": "Wikimedia Commons",
+   "source_page": "https://commons.wikimedia.org/wiki/File:Buoy_on_the_Nile.jpg",
+   "asset_url": "https://upload.wikimedia.org/wikipedia/commons/8/81/Buoy_on_the_Nile.jpg?utm_source=commons.wikimedia.org&utm_campaign=imageinfo&utm_content=thumbnail_unscaled",
+   "license": "CC-BY-SA-4.0",
+   "license_url": "https://creativecommons.org/licenses/by-sa/4.0",
+   "attribution": "Votpuske",
+   "rights_status": "license_metadata_verified",
+   "ai_generated": false,
+   "model": null,
+   "film_id": null,
+   "original_sha256": "08a8b9e2477f30721ee075d185a9cb33c663b314508458dc36860297d0560f62"
   },
   {
    "file": "content/assets/science/e5af562334a90d04012b5a68df6fa4df77a5e096f72f56cd83caf9a1eb4efe84/image-03.jpg",
@@ -47,7 +83,19 @@
     985,
     726
    ],
-   "path": "/assets/science/e5af562334a90d04012b5a68df6fa4df77a5e096f72f56cd83caf9a1eb4efe84/image-03.jpg"
+   "path": "/assets/science/e5af562334a90d04012b5a68df6fa4df77a5e096f72f56cd83caf9a1eb4efe84/image-03.jpg",
+   "kind": "photo",
+   "source": "Wikimedia Commons",
+   "source_page": "https://commons.wikimedia.org/wiki/File:Coral_Bleaching.jpg",
+   "asset_url": "https://upload.wikimedia.org/wikipedia/commons/8/83/Coral_Bleaching.jpg?utm_source=commons.wikimedia.org&utm_campaign=imageinfo&utm_content=thumbnail_unscaled",
+   "license": "CC-BY-SA-4.0",
+   "license_url": "https://creativecommons.org/licenses/by-sa/4.0",
+   "attribution": "Logwo18",
+   "rights_status": "license_metadata_verified",
+   "ai_generated": false,
+   "model": null,
+   "film_id": null,
+   "original_sha256": "a7bd650f67a93f3581da110e2fa71657659588a70904508e92e49e2c44be6e9d"
   },
   {
    "file": "content/assets/science/e5af562334a90d04012b5a68df6fa4df77a5e096f72f56cd83caf9a1eb4efe84/image-04.jpg",
@@ -56,7 +104,19 @@
     900,
     1200
    ],
-   "path": "/assets/science/e5af562334a90d04012b5a68df6fa4df77a5e096f72f56cd83caf9a1eb4efe84/image-04.jpg"
+   "path": "/assets/science/e5af562334a90d04012b5a68df6fa4df77a5e096f72f56cd83caf9a1eb4efe84/image-04.jpg",
+   "kind": "photo",
+   "source": "Wikimedia Commons",
+   "source_page": "https://commons.wikimedia.org/wiki/File:Soft_coral_peach_komodo.jpg",
+   "asset_url": "https://upload.wikimedia.org/wikipedia/commons/1/15/Soft_coral_peach_komodo.jpg?utm_source=commons.wikimedia.org&utm_campaign=imageinfo&utm_content=thumbnail_unscaled",
+   "license": "CC-BY-SA-3.0",
+   "license_url": "https://creativecommons.org/licenses/by-sa/3.0",
+   "attribution": "Nhobgood Nick Hobgood",
+   "rights_status": "license_metadata_verified",
+   "ai_generated": false,
+   "model": null,
+   "film_id": null,
+   "original_sha256": "1671bec178d999878e0b3eddecfb5c6c05dcb026b9989a3de664d0150b6e9fb6"
   },
   {
    "file": "content/assets/science/e5af562334a90d04012b5a68df6fa4df77a5e096f72f56cd83caf9a1eb4efe84/image-05.jpg",
@@ -65,7 +125,19 @@
     854,
     494
    ],
-   "path": "/assets/science/e5af562334a90d04012b5a68df6fa4df77a5e096f72f56cd83caf9a1eb4efe84/image-05.jpg"
+   "path": "/assets/science/e5af562334a90d04012b5a68df6fa4df77a5e096f72f56cd83caf9a1eb4efe84/image-05.jpg",
+   "kind": "photo",
+   "source": "Wikimedia Commons",
+   "source_page": "https://commons.wikimedia.org/wiki/File:Bleached_coral_reef.png",
+   "asset_url": "https://upload.wikimedia.org/wikipedia/commons/3/33/Bleached_coral_reef.png?utm_source=commons.wikimedia.org&utm_campaign=imageinfo&utm_content=thumbnail_unscaled",
+   "license": "CC0-1.0",
+   "license_url": "https://creativecommons.org/publicdomain/zero/1.0",
+   "attribution": "Danielle.ihde",
+   "rights_status": "license_metadata_verified",
+   "ai_generated": false,
+   "model": null,
+   "film_id": null,
+   "original_sha256": "b2172da5d3a39fe78e980c3b6095f48d4c91d8803d12c2b3e37198b71c9f34b9"
   },
   {
    "file": "content/assets/science/e5af562334a90d04012b5a68df6fa4df77a5e096f72f56cd83caf9a1eb4efe84/image-06.jpg",
@@ -74,7 +146,19 @@
     716,
     544
    ],
-   "path": "/assets/science/e5af562334a90d04012b5a68df6fa4df77a5e096f72f56cd83caf9a1eb4efe84/image-06.jpg"
+   "path": "/assets/science/e5af562334a90d04012b5a68df6fa4df77a5e096f72f56cd83caf9a1eb4efe84/image-06.jpg",
+   "kind": "photo",
+   "source": "Wikimedia Commons",
+   "source_page": "https://commons.wikimedia.org/wiki/File:Coral_reef_fish_swim_above_the_coral_slope.jpg",
+   "asset_url": "https://upload.wikimedia.org/wikipedia/commons/8/84/Coral_reef_fish_swim_above_the_coral_slope.jpg?utm_source=commons.wikimedia.org&utm_campaign=imageinfo&utm_content=thumbnail_unscaled",
+   "license": "CC-BY-SA-4.0",
+   "license_url": "https://creativecommons.org/licenses/by-sa/4.0",
+   "attribution": "jadhav vikram",
+   "rights_status": "license_metadata_verified",
+   "ai_generated": false,
+   "model": null,
+   "film_id": null,
+   "original_sha256": "77be1503640acb76188d99074631154ac79ca7d22b8d6202b8049e40341c8366"
   }
  ],
  "characters_without_spaces": 4291,
@@ -82,7 +166,7 @@
  "status": "approved",
  "editorial_reviewed": true,
  "rights_reviewed": true,
- "rights_basis": "Generated illustrations and verified sources of the private editorial pipeline; see the accepted image records.",
+ "rights_basis": "Private image provenance retained; recorded rights statuses are not independent legal clearance.",
  "ai_reviewed": true,
  "ai_checks": [
   {
@@ -116,5 +200,15 @@
   "package_sha256": "d2bb631718b419e7c24f2afd3af978abc99fda83e51c2c37771f5c6f0356ae91",
   "text_sha256": "07d837daac97f88ca772a87ee46c7f4c03b942e71a2d197ec24edb0924e96717"
  },
- "editorial_format": "private_pipeline_to_public_site"
+ "editorial_format": "private_pipeline_to_public_site",
+ "image_rights_audit": {
+  "schema": "image-provenance-v1",
+  "images": 7,
+  "rights_status_counts": {
+   "license_metadata_verified": 7
+  },
+  "missing_source": 0,
+  "missing_license": 0,
+  "legal_clearance": "not_established_by_metadata"
+ }
 }

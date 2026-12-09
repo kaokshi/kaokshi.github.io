@@ -32,6 +32,7 @@ from editorial_ai_check import ROOT, CONTENT
 from editorial_channels import CHANNEL_KEYS, channel_title
 from editorial_dzen_feed import MIN_IMAGE_WIDTH, jpeg_size
 from editorial_length import check_length
+from editorial_image_provenance import image_source, audit as provenance_audit, ProvenanceError
 
 
 def digest(value):
@@ -338,8 +339,12 @@ def public_article(store, article_id, *, owner_approved=False, publish_at=None):
         size = jpeg_size(raw)
         if not size or size[0] < MIN_IMAGE_WIDTH:
             raise PublishBlocked("image_too_narrow")
-        sources.append({"file": name, "sha256": digest(raw),
-                        "size": list(size), "path": path})
+        try:
+            sources.append(image_source(store, prefix, channel,
+                           {"file": name, "sha256": digest(raw),
+                            "size": list(size), "path": path}, raw=raw))
+        except ProvenanceError as exc:
+            raise PublishBlocked(str(exc)) from exc
     return {
         "channel": channel,
         "slug": slug_of(article_id),
@@ -347,6 +352,7 @@ def public_article(store, article_id, *, owner_approved=False, publish_at=None):
         "body_html": body,
         "image_files": images,
         "image_sources": sources,
+        "image_rights_audit": provenance_audit(sources),
         "characters_without_spaces": length,
         # Dzen takes the material of the last two or three days, so the
         # publication time is the moment the owner released the article, not
@@ -355,8 +361,8 @@ def public_article(store, article_id, *, owner_approved=False, publish_at=None):
         "status": "approved",
         "editorial_reviewed": True,
         "rights_reviewed": True,
-        "rights_basis": ("Generated illustrations and verified sources of the private "
-                         "editorial pipeline; see the accepted image records."),
+        "rights_basis": ("Private image provenance retained; recorded rights statuses "
+                         "are not independent legal clearance."),
         "ai_reviewed": True,
         "ai_checks": checks,
         "length_exception_reason": reason,
@@ -385,6 +391,8 @@ def publish(store, article_id, *, owner_approved=False, dry_run=False, publish_a
     for source in record["image_sources"]:
         raw, _ = store.read("articles/" + digest(article_id) + "/" +
                             record["channel"] + "/images/" + source["file"].rsplit("/", 1)[-1])
+        if not raw or digest(raw) != source["sha256"]:
+            raise PublishBlocked("image_provenance_bytes_mismatch")
         images.append((source["file"], raw))
     if dry_run:
         return {"article": article_id, "slug": record["slug"], "images": len(images),

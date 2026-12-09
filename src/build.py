@@ -12,8 +12,10 @@ from xml.etree import ElementTree as ET
 
 if __package__:
     from .editorial_length import check_article_length
+    from .editorial_image_provenance import with_attribution, ProvenanceError
 else:
     from editorial_length import check_article_length
+    from editorial_image_provenance import with_attribution, ProvenanceError
 
 BASE = Path(__file__).resolve().parents[1]
 OUT = BASE / "site"
@@ -147,6 +149,10 @@ def read_posts(now):
             continue
         if not re.fullmatch("[a-z0-9][a-z0-9-]{1,100}", post.get("slug", "")):
             raise ValueError("Unsafe slug")
+        try:
+            with_attribution(post["body_html"], post.get("image_sources"))
+        except ProvenanceError:
+            continue
         post["date"] = date
         post["path"] = "/%s/%s/" % (post["channel"], post["slug"])
         published.append(post)
@@ -234,9 +240,9 @@ def rss(channel_key, channel, posts, site_url, widths=None):
                 title=post["title"], link=site_url + post["path"],
                 guid=site_url + post["path"], date=post["date"],
                 description=strip_tags(post["body_html"])[:320],
-                body_html=abs_content(post["body_html"], site_url),
+                body_html=abs_content(with_attribution(post["body_html"], post.get("image_sources")), site_url),
                 cover_url=cover, cover_length=cover_length)
-        except dzen_feed.FeedContractError:
+        except (dzen_feed.FeedContractError, ProvenanceError):
             continue
         problems = dzen_feed.check_item(item)
         if problems:
@@ -262,7 +268,8 @@ def build(now=None):
         content+=(f'<div class="posts">{listing}</div>' if listing else '<div class="empty">Готовим первые публикации. Они появятся после редакционного утверждения.</div>')+'</main>'
         write(OUT/key/"index.html",shell(ch[0],content,ch[1],url+"/"+key+"/",url))
         for p in subset:
-            body=f'<main class="container"><article class="article"><p class="date">{p["date"].strftime("%d.%m.%Y")}</p><h1>{esc(p["title"])}</h1><div class="article-body">{p["body_html"]}</div></article></main>'
+            credited_body = with_attribution(p["body_html"], p.get("image_sources"))
+            body=f'<main class="container"><article class="article"><p class="date">{p["date"].strftime("%d.%m.%Y")}</p><h1>{esc(p["title"])}</h1><div class="article-body">{credited_body}</div></article></main>'
             write(OUT/key/p["slug"]/"index.html",shell(p["title"],body,strip_tags(p["body_html"])[:150],url+p["path"],url))
         feed=rss(key,ch,subset,url,widths)
         ET.fromstring(feed)

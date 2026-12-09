@@ -14,67 +14,151 @@
  ],
  "image_sources": [
   {
-   "file": "content/assets/legends/image-00.jpg",
+   "file": "content/assets/legends/5676820b439e31b83992c85ae402494768088b37dc1a4bb03ad52f7cfbafeeda/image-00.jpg",
    "sha256": "006319cf6242dbf97a9351ad8cb119840ff268a07714c9fe7bfd61680dd29a34",
    "size": [
     1440,
     810
    ],
-   "path": "/assets/legends/image-00.jpg"
+   "path": "/assets/legends/5676820b439e31b83992c85ae402494768088b37dc1a4bb03ad52f7cfbafeeda/image-00.jpg",
+   "kind": "illustration",
+   "source": "RouterAI",
+   "source_page": null,
+   "asset_url": null,
+   "license": null,
+   "license_url": null,
+   "attribution": null,
+   "rights_status": "rights_review_pending",
+   "ai_generated": true,
+   "model": "openai/gpt-image-2.5-sunburst",
+   "film_id": null,
+   "original_sha256": "1533b47e3232085506e12cb0938abc2aa93128192597af3b0f136b91c6e37fb7"
   },
   {
-   "file": "content/assets/legends/image-01.jpg",
+   "file": "content/assets/legends/5676820b439e31b83992c85ae402494768088b37dc1a4bb03ad52f7cfbafeeda/image-01.jpg",
    "sha256": "34d232b3a731797eee37b72a698179ada7960a6a9c9861961b3909f3f37cc0d7",
    "size": [
     1440,
     810
    ],
-   "path": "/assets/legends/image-01.jpg"
+   "path": "/assets/legends/5676820b439e31b83992c85ae402494768088b37dc1a4bb03ad52f7cfbafeeda/image-01.jpg",
+   "kind": "illustration",
+   "source": "RouterAI",
+   "source_page": null,
+   "asset_url": null,
+   "license": null,
+   "license_url": null,
+   "attribution": null,
+   "rights_status": "rights_review_pending",
+   "ai_generated": true,
+   "model": "openai/gpt-image-2.5-sunburst",
+   "film_id": null,
+   "original_sha256": "9cc7e5e0dfdbd2ea149a2d409bf3d4e235c402fca1da85cd5d1577d382b5af71"
   },
   {
-   "file": "content/assets/legends/image-02.jpg",
+   "file": "content/assets/legends/5676820b439e31b83992c85ae402494768088b37dc1a4bb03ad52f7cfbafeeda/image-02.jpg",
    "sha256": "767b695ba0716ec019193efafe950d1da6dc92a26f2d4351022c47ba50ae80d2",
    "size": [
     1440,
     810
    ],
-   "path": "/assets/legends/image-02.jpg"
+   "path": "/assets/legends/5676820b439e31b83992c85ae402494768088b37dc1a4bb03ad52f7cfbafeeda/image-02.jpg",
+   "kind": "illustration",
+   "source": "RouterAI",
+   "source_page": null,
+   "asset_url": null,
+   "license": null,
+   "license_url": null,
+   "attribution": null,
+   "rights_status": "rights_review_pending",
+   "ai_generated": true,
+   "model": "openai/gpt-image-2.5-sunburst",
+   "film_id": null,
+   "original_sha256": "43a883a9b27e15dd9198caa8dea5aa08e10fdb9c3f42920bb1d0d2e414746c28"
   },
   {
-   "file": "content/assets/legends/image-03.jpg",
+   "file": "content/assets/legends/5676820b439e31b83992c85ae402494768088b37dc1a4bb03ad52f7cfbafeeda/image-03.jpg",
    "sha256": "9383b89716dbecee40a70114fca275fbd833cc71eee79e5fa9b85e75f2cbd9ec",
    "size": [
     1440,
     810
    ],
-   "path": "/assets/legends/image-03.jpg"
+   "path": "/assets/legends/5676820b439e31b83992c85ae402494768088b37dc1a4bb03ad52f7cfbafeeda/image-03.jpg",
+   "kind": "illustration",
+   "source": "RouterAI",
+   "source_page": null,
+   "asset_url": null,
+   "license": null,
+   "license_url": null,
+   "attribution": null,
+   "rights_status": "rights_review_pending",
+   "ai_generated": true,
+   "model": "openai/gpt-image-2.5-sunburst",
+   "film_id": null,
+   "original_sha256": "a65867aadf96906e84ebe8b8aa88743a05d90e954f8d01bf713094ee5970947f"
   },
   {
-   "file": "content/assets/legends/image-04.jpg",
+   "file": "content/assets/legends/5676820b439e31b83992c85ae402494768088b37dc1a4bb03ad52f7cfbafeeda/image-04.jpg",
    "sha256": "097a266adc79b319e6368754604123fcc8391cfcbd1b88e2528c0dee186f38ba",
    "size": [
     1440,
     810
    ],
-   "path": "/assets/legends/image-04.jpg"
+   "path": "/assets/legends/5676820b439e31b83992c85ae402494768088b37dc1a4bb03ad52f7cfbafeeda/image-04.jpg",
+   "kind": "illustration",
+   "source": "RouterAI",
+   "source_page": null,
+   "asset_url": null,
+   "license": null,
+   "license_url": null,
+   "attribution": null,
+   "rights_status": "rights_review_pending",
+   "ai_generated": true,
+   "model": "openai/gpt-image-2.5-sunburst",
+   "film_id": null,
+   "original_sha256": "162ddc6582293394da213287abf054be4ae186d6811bb069819c4e58ae1b6f15"
   },
   {
-   "file": "content/assets/legends/image-05.jpg",
+   "file": "content/assets/legends/5676820b439e31b83992c85ae402494768088b37dc1a4bb03ad52f7cfbafeeda/image-05.jpg",
    "sha256": "4811412d624b0f80cc7593279dc264357eb47815b7484a4bf49529c96445d062",
    "size": [
     1440,
     810
    ],
-   "path": "/assets/legends/image-05.jpg"
+   "path": "/assets/legends/5676820b439e31b83992c85ae402494768088b37dc1a4bb03ad52f7cfbafeeda/image-05.jpg",
+   "kind": "illustration",
+   "source": "RouterAI",
+   "source_page": null,
+   "asset_url": null,
+   "license": null,
+   "license_url": null,
+   "attribution": null,
+   "rights_status": "rights_review_pending",
+   "ai_generated": true,
+   "model": "openai/gpt-image-2.5-sunburst",
+   "film_id": null,
+   "original_sha256": "be0f83239a4463cf456a70273a1d097ef4101818292d3df6ed5354ac62ab4d12"
   },
   {
-   "file": "content/assets/legends/image-06.jpg",
+   "file": "content/assets/legends/5676820b439e31b83992c85ae402494768088b37dc1a4bb03ad52f7cfbafeeda/image-06.jpg",
    "sha256": "91bdeed45b59d79695edca3c331cb970e70576edd4bb9c80bb12a336b13d7ee7",
    "size": [
     1440,
     810
    ],
-   "path": "/assets/legends/image-06.jpg"
+   "path": "/assets/legends/5676820b439e31b83992c85ae402494768088b37dc1a4bb03ad52f7cfbafeeda/image-06.jpg",
+   "kind": "illustration",
+   "source": "RouterAI",
+   "source_page": null,
+   "asset_url": null,
+   "license": null,
+   "license_url": null,
+   "attribution": null,
+   "rights_status": "rights_review_pending",
+   "ai_generated": true,
+   "model": "openai/gpt-image-2.5-sunburst",
+   "film_id": null,
+   "original_sha256": "39ef1a0d80c46c514327984605c16f1d21aff488c4c4b74b414708e629c3871d"
   }
  ],
  "characters_without_spaces": 4551,
@@ -82,7 +166,7 @@
  "status": "approved",
  "editorial_reviewed": true,
  "rights_reviewed": true,
- "rights_basis": "Generated illustrations and verified sources of the private editorial pipeline; see the accepted image records.",
+ "rights_basis": "Private image provenance retained; recorded rights statuses are not independent legal clearance.",
  "ai_reviewed": true,
  "ai_checks": [
   {
@@ -116,5 +200,15 @@
   "package_sha256": "d5b9701616f8418630cea4d112b363abc2a947c11dfde0949473c818be5bf7b1",
   "text_sha256": "5671f1a9e541c5eb9639c5dd6c391e77a920fc269c52367fa1cd7e5cbd8c8009"
  },
- "editorial_format": "private_pipeline_to_public_site"
+ "editorial_format": "private_pipeline_to_public_site",
+ "image_rights_audit": {
+  "schema": "image-provenance-v1",
+  "images": 7,
+  "rights_status_counts": {
+   "rights_review_pending": 7
+  },
+  "missing_source": 0,
+  "missing_license": 7,
+  "legal_clearance": "not_established_by_metadata"
+ }
 }

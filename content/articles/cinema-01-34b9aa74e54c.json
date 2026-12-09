@@ -20,7 +20,19 @@
     1440,
     810
    ],
-   "path": "/assets/cinema/34b9aa74e54c9994ca92eddf30516a3e153fc6e6a38a3a9261fda42a467b184a/image-00.jpg"
+   "path": "/assets/cinema/34b9aa74e54c9994ca92eddf30516a3e153fc6e6a38a3a9261fda42a467b184a/image-00.jpg",
+   "kind": "photo",
+   "source": "official_press",
+   "source_page": "https://press.disney.co.uk/gallery/captain-america-brave-new-world-logos-and-images",
+   "asset_url": "https://lumiere-a.akamaihd.net/v1/images/hpt1500_trl_comp_wta_v0280_ac644c4f.jpeg?region=523%2C0%2C3050%2C1716",
+   "license": "Editorial use only",
+   "license_url": "https://press.disney.co.uk/gallery/captain-america-brave-new-world-logos-and-images",
+   "attribution": "Disney UK Press",
+   "rights_status": "not_checked",
+   "ai_generated": false,
+   "model": null,
+   "film_id": "Q112322116",
+   "original_sha256": "86f7e5791b34175d2569f314e7b360a248002779e8cbad76bad4425cda4cc2fb"
   },
   {
    "file": "content/assets/cinema/34b9aa74e54c9994ca92eddf30516a3e153fc6e6a38a3a9261fda42a467b184a/image-01.jpg",
@@ -29,7 +41,19 @@
     1440,
     810
    ],
-   "path": "/assets/cinema/34b9aa74e54c9994ca92eddf30516a3e153fc6e6a38a3a9261fda42a467b184a/image-01.jpg"
+   "path": "/assets/cinema/34b9aa74e54c9994ca92eddf30516a3e153fc6e6a38a3a9261fda42a467b184a/image-01.jpg",
+   "kind": "photo",
+   "source": "official_press",
+   "source_page": "https://press.disney.co.uk/gallery/captain-america-brave-new-world-logos-and-images",
+   "asset_url": "https://lumiere-a.akamaihd.net/v1/images/trl7020_trl_comp_upp_v0009_03da98fd.jpeg?region=523%2C0%2C3050%2C1716",
+   "license": "Editorial use only",
+   "license_url": "https://press.disney.co.uk/gallery/captain-america-brave-new-world-logos-and-images",
+   "attribution": "Disney UK Press",
+   "rights_status": "not_checked",
+   "ai_generated": false,
+   "model": null,
+   "film_id": "Q112322116",
+   "original_sha256": "5a826d80d20791353ee2656f0b6c7c166c9e4c271a247109912a1b47fa6c11d1"
   },
   {
    "file": "content/assets/cinema/34b9aa74e54c9994ca92eddf30516a3e153fc6e6a38a3a9261fda42a467b184a/image-02.jpg",
@@ -38,7 +62,19 @@
     1440,
     810
    ],
-   "path": "/assets/cinema/34b9aa74e54c9994ca92eddf30516a3e153fc6e6a38a3a9261fda42a467b184a/image-02.jpg"
+   "path": "/assets/cinema/34b9aa74e54c9994ca92eddf30516a3e153fc6e6a38a3a9261fda42a467b184a/image-02.jpg",
+   "kind": "photo",
+   "source": "official_press",
+   "source_page": "https://press.disney.co.uk/gallery/captain-america-brave-new-world-logos-and-images",
+   "asset_url": "https://lumiere-a.akamaihd.net/v1/images/roc_trailer_still_4_r_e5002195.jpeg?region=498%2C0%2C2844%2C1600",
+   "license": "Editorial use only",
+   "license_url": "https://press.disney.co.uk/gallery/captain-america-brave-new-world-logos-and-images",
+   "attribution": "Disney UK Press",
+   "rights_status": "not_checked",
+   "ai_generated": false,
+   "model": null,
+   "film_id": "Q112322116",
+   "original_sha256": "81391e689b101785c2a84782178ba279d17855af22dcc48a3bff3f51bb0e43e5"
   },
   {
    "file": "content/assets/cinema/34b9aa74e54c9994ca92eddf30516a3e153fc6e6a38a3a9261fda42a467b184a/image-03.jpg",
@@ -47,7 +83,19 @@
     1440,
     810
    ],
-   "path": "/assets/cinema/34b9aa74e54c9994ca92eddf30516a3e153fc6e6a38a3a9261fda42a467b184a/image-03.jpg"
+   "path": "/assets/cinema/34b9aa74e54c9994ca92eddf30516a3e153fc6e6a38a3a9261fda42a467b184a/image-03.jpg",
+   "kind": "photo",
+   "source": "official_press",
+   "source_page": "https://press.disney.co.uk/gallery/captain-america-brave-new-world-logos-and-images",
+   "asset_url": "https://lumiere-a.akamaihd.net/v1/images/who3960_trl_comp_upp_v0023_05c6d25d.jpeg?region=523%2C0%2C3050%2C1716",
+   "license": "Editorial use only",
+   "license_url": "https://press.disney.co.uk/gallery/captain-america-brave-new-world-logos-and-images",
+   "attribution": "Disney UK Press",
+   "rights_status": "not_checked",
+   "ai_generated": false,
+   "model": null,
+   "film_id": "Q112322116",
+   "original_sha256": "9e4e73e7dbc5a91e16ff89c8b861f06537a6677fead3acac3081b213d706bb78"
   },
   {
    "file": "content/assets/cinema/34b9aa74e54c9994ca92eddf30516a3e153fc6e6a38a3a9261fda42a467b184a/image-04.jpg",
@@ -56,7 +104,19 @@
     1440,
     810
    ],
-   "path": "/assets/cinema/34b9aa74e54c9994ca92eddf30516a3e153fc6e6a38a3a9261fda42a467b184a/image-04.jpg"
+   "path": "/assets/cinema/34b9aa74e54c9994ca92eddf30516a3e153fc6e6a38a3a9261fda42a467b184a/image-04.jpg",
+   "kind": "photo",
+   "source": "official_press",
+   "source_page": "https://press.disney.co.uk/gallery/captain-america-brave-new-world-logos-and-images",
+   "asset_url": "https://lumiere-a.akamaihd.net/v1/images/asa7015_trl_comp_upp_v0002_785c5f47.jpeg?region=523%2C0%2C3050%2C1716",
+   "license": "Editorial use only",
+   "license_url": "https://press.disney.co.uk/gallery/captain-america-brave-new-world-logos-and-images",
+   "attribution": "Disney UK Press",
+   "rights_status": "not_checked",
+   "ai_generated": false,
+   "model": null,
+   "film_id": "Q112322116",
+   "original_sha256": "3abda18c7e978e1689c7a77201c5cdd4d09784372b8c7c92f40b472580c2a012"
   },
   {
    "file": "content/assets/cinema/34b9aa74e54c9994ca92eddf30516a3e153fc6e6a38a3a9261fda42a467b184a/image-05.jpg",
@@ -65,7 +125,19 @@
     1440,
     810
    ],
-   "path": "/assets/cinema/34b9aa74e54c9994ca92eddf30516a3e153fc6e6a38a3a9261fda42a467b184a/image-05.jpg"
+   "path": "/assets/cinema/34b9aa74e54c9994ca92eddf30516a3e153fc6e6a38a3a9261fda42a467b184a/image-05.jpg",
+   "kind": "photo",
+   "source": "official_press",
+   "source_page": "https://press.disney.co.uk/gallery/captain-america-brave-new-world-logos-and-images",
+   "asset_url": "https://lumiere-a.akamaihd.net/v1/images/roc_trailer_still_13_r_f89dc5c1.jpeg?region=498%2C0%2C2844%2C1600",
+   "license": "Editorial use only",
+   "license_url": "https://press.disney.co.uk/gallery/captain-america-brave-new-world-logos-and-images",
+   "attribution": "Disney UK Press",
+   "rights_status": "not_checked",
+   "ai_generated": false,
+   "model": null,
+   "film_id": "Q112322116",
+   "original_sha256": "9e2c97dbd97544a79d1ff4208ad741e8062add247aada01eec7a475531638180"
   },
   {
    "file": "content/assets/cinema/34b9aa74e54c9994ca92eddf30516a3e153fc6e6a38a3a9261fda42a467b184a/image-06.jpg",
@@ -74,7 +146,19 @@
     1440,
     810
    ],
-   "path": "/assets/cinema/34b9aa74e54c9994ca92eddf30516a3e153fc6e6a38a3a9261fda42a467b184a/image-06.jpg"
+   "path": "/assets/cinema/34b9aa74e54c9994ca92eddf30516a3e153fc6e6a38a3a9261fda42a467b184a/image-06.jpg",
+   "kind": "photo",
+   "source": "official_press",
+   "source_page": "https://press.disney.co.uk/gallery/captain-america-brave-new-world-logos-and-images",
+   "asset_url": "https://lumiere-a.akamaihd.net/v1/images/eca8010_mp01_v0001_wr_r709_5b627bb0.jpeg?region=523%2C0%2C3050%2C1716",
+   "license": "Editorial use only",
+   "license_url": "https://press.disney.co.uk/gallery/captain-america-brave-new-world-logos-and-images",
+   "attribution": "Disney UK Press",
+   "rights_status": "not_checked",
+   "ai_generated": false,
+   "model": null,
+   "film_id": "Q112322116",
+   "original_sha256": "1bc3d8daebe406906ebaf82b82cbdee1c364f912d216c16d29b80ce9874e8bae"
   }
  ],
  "characters_without_spaces": 5331,
@@ -82,7 +166,7 @@
  "status": "approved",
  "editorial_reviewed": true,
  "rights_reviewed": true,
- "rights_basis": "Generated illustrations and verified sources of the private editorial pipeline; see the accepted image records.",
+ "rights_basis": "Private image provenance retained; recorded rights statuses are not independent legal clearance.",
  "ai_reviewed": true,
  "ai_checks": [
   {
@@ -116,5 +200,15 @@
   "package_sha256": "1c41a31b6a3d6aaba98bd25a78bc64fd85bc1b3aa539a5e700a65eba8e2ce467",
   "text_sha256": "d1c45363f00634a1a3deb4499ba5990ea665e723053ab2bcd11e2d5d2601a12c"
  },
- "editorial_format": "private_pipeline_to_public_site"
+ "editorial_format": "private_pipeline_to_public_site",
+ "image_rights_audit": {
+  "schema": "image-provenance-v1",
+  "images": 7,
+  "rights_status_counts": {
+   "not_checked": 7
+  },
+  "missing_source": 0,
+  "missing_license": 0,
+  "legal_clearance": "not_established_by_metadata"
+ }
 }

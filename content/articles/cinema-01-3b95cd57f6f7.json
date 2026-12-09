@@ -14,67 +14,151 @@
  ],
  "image_sources": [
   {
-   "file": "content/assets/cinema/image-00.jpg",
+   "file": "content/assets/cinema/3b95cd57f6f721b6b132d0d4e1e84dee5e49577719231df82bbc3a7781feda12/image-00.jpg",
    "sha256": "4b72952e182c53974637592ac39aaada8c5e18b14075edc86a902203d2c7e088",
    "size": [
     1440,
     960
    ],
-   "path": "/assets/cinema/image-00.jpg"
+   "path": "/assets/cinema/3b95cd57f6f721b6b132d0d4e1e84dee5e49577719231df82bbc3a7781feda12/image-00.jpg",
+   "kind": "photo",
+   "source": "official_press",
+   "source_page": "https://press.disney.co.uk/gallery/ready-or-not-2-here-i-come-logo-and-key-art",
+   "asset_url": "https://lumiere-a.akamaihd.net/v1/images/ron2_02057_v1_fc3ea8ea.jpeg?region=0%2C0%2C3000%2C2000",
+   "license": "Editorial use only",
+   "license_url": "https://press.disney.co.uk/gallery/ready-or-not-2-here-i-come-logo-and-key-art",
+   "attribution": "Disney UK Press",
+   "rights_status": "not_checked",
+   "ai_generated": false,
+   "model": null,
+   "film_id": "Q134054683",
+   "original_sha256": "a7e8d02f58bd472e4053d8a1b0d36b5ed0f5785d473b93125a6ed67168b998c9"
   },
   {
-   "file": "content/assets/cinema/image-01.jpg",
+   "file": "content/assets/cinema/3b95cd57f6f721b6b132d0d4e1e84dee5e49577719231df82bbc3a7781feda12/image-01.jpg",
    "sha256": "a4dd2410582dec61bcec409fe1c7b6c9da206be2086659c80dd16c47cc4ef2a3",
    "size": [
     1440,
     960
    ],
-   "path": "/assets/cinema/image-01.jpg"
+   "path": "/assets/cinema/3b95cd57f6f721b6b132d0d4e1e84dee5e49577719231df82bbc3a7781feda12/image-01.jpg",
+   "kind": "photo",
+   "source": "official_press",
+   "source_page": "https://press.disney.co.uk/gallery/ready-or-not-2-here-i-come-logo-and-key-art",
+   "asset_url": "https://lumiere-a.akamaihd.net/v1/images/ron2_05404_v3_c7ab291b.jpeg?region=0%2C0%2C3000%2C2000",
+   "license": "Editorial use only",
+   "license_url": "https://press.disney.co.uk/gallery/ready-or-not-2-here-i-come-logo-and-key-art",
+   "attribution": "Disney UK Press",
+   "rights_status": "not_checked",
+   "ai_generated": false,
+   "model": null,
+   "film_id": "Q134054683",
+   "original_sha256": "070be71b82e0a06a7b4b2aad470b226a08eca9c7f04311441fe7ddaee966af96"
   },
   {
-   "file": "content/assets/cinema/image-02.jpg",
+   "file": "content/assets/cinema/3b95cd57f6f721b6b132d0d4e1e84dee5e49577719231df82bbc3a7781feda12/image-02.jpg",
    "sha256": "14c52a97a4684504706bed5427c1c025efb9bc7fbc609151caeb0dc0fade60a1",
    "size": [
     1440,
     960
    ],
-   "path": "/assets/cinema/image-02.jpg"
+   "path": "/assets/cinema/3b95cd57f6f721b6b132d0d4e1e84dee5e49577719231df82bbc3a7781feda12/image-02.jpg",
+   "kind": "photo",
+   "source": "official_press",
+   "source_page": "https://press.disney.co.uk/gallery/ready-or-not-2-here-i-come-logo-and-key-art",
+   "asset_url": "https://lumiere-a.akamaihd.net/v1/images/ron2_sg_15101_v1_40fdf392.jpeg?region=0%2C0%2C1657%2C1105",
+   "license": "Editorial use only",
+   "license_url": "https://press.disney.co.uk/gallery/ready-or-not-2-here-i-come-logo-and-key-art",
+   "attribution": "Disney UK Press",
+   "rights_status": "not_checked",
+   "ai_generated": false,
+   "model": null,
+   "film_id": "Q134054683",
+   "original_sha256": "a9147f22be601e2c55b4c7d7c9ea3f7b9d8bfafff34f4ac0fd4ce9ddbef52261"
   },
   {
-   "file": "content/assets/cinema/image-03.jpg",
+   "file": "content/assets/cinema/3b95cd57f6f721b6b132d0d4e1e84dee5e49577719231df82bbc3a7781feda12/image-03.jpg",
    "sha256": "7d020107462f90317484715399063c943ce73d39c78be9de93c8278ff40d53a0",
    "size": [
     1440,
     960
    ],
-   "path": "/assets/cinema/image-03.jpg"
+   "path": "/assets/cinema/3b95cd57f6f721b6b132d0d4e1e84dee5e49577719231df82bbc3a7781feda12/image-03.jpg",
+   "kind": "photo",
+   "source": "official_press",
+   "source_page": "https://press.disney.co.uk/gallery/ready-or-not-2-here-i-come-logo-and-key-art",
+   "asset_url": "https://lumiere-a.akamaihd.net/v1/images/ron2_05751_v2_4e5a8b6c.jpeg?region=0%2C0%2C3000%2C2000",
+   "license": "Editorial use only",
+   "license_url": "https://press.disney.co.uk/gallery/ready-or-not-2-here-i-come-logo-and-key-art",
+   "attribution": "Disney UK Press",
+   "rights_status": "not_checked",
+   "ai_generated": false,
+   "model": null,
+   "film_id": "Q134054683",
+   "original_sha256": "bffe036034f93df2c6c9281232fa5718ea5f9347682a414e1820e918ada63fa3"
   },
   {
-   "file": "content/assets/cinema/image-04.jpg",
+   "file": "content/assets/cinema/3b95cd57f6f721b6b132d0d4e1e84dee5e49577719231df82bbc3a7781feda12/image-04.jpg",
    "sha256": "152f29c367da7120795816942a9df0bc5a52912e5549075ccbe1b884ebeef6e4",
    "size": [
     1440,
     894
    ],
-   "path": "/assets/cinema/image-04.jpg"
+   "path": "/assets/cinema/3b95cd57f6f721b6b132d0d4e1e84dee5e49577719231df82bbc3a7781feda12/image-04.jpg",
+   "kind": "photo",
+   "source": "official_press",
+   "source_page": "https://press.disney.co.uk/gallery/ready-or-not-2-here-i-come-logo-and-key-art",
+   "asset_url": "https://lumiere-a.akamaihd.net/v1/images/ron2_09709_v2_2867ca18.jpeg?region=0%2C0%2C3000%2C1863",
+   "license": "Editorial use only",
+   "license_url": "https://press.disney.co.uk/gallery/ready-or-not-2-here-i-come-logo-and-key-art",
+   "attribution": "Disney UK Press",
+   "rights_status": "not_checked",
+   "ai_generated": false,
+   "model": null,
+   "film_id": "Q134054683",
+   "original_sha256": "a00e3539becdd5aae6de3cf1f1337b997c77e14adbd861e4b02351b8b8597733"
   },
   {
-   "file": "content/assets/cinema/image-05.jpg",
+   "file": "content/assets/cinema/3b95cd57f6f721b6b132d0d4e1e84dee5e49577719231df82bbc3a7781feda12/image-05.jpg",
    "sha256": "a0603c79a6e5baa607e5d9ea306c403b645af7393d3194432f759781e77ecfc2",
    "size": [
     800,
     1200
    ],
-   "path": "/assets/cinema/image-05.jpg"
+   "path": "/assets/cinema/3b95cd57f6f721b6b132d0d4e1e84dee5e49577719231df82bbc3a7781feda12/image-05.jpg",
+   "kind": "photo",
+   "source": "official_press",
+   "source_page": "https://press.searchlightpictures.com/ready-or-not-2-here-i-come",
+   "asset_url": "https://cdn.craft.cloud/019dbb1d-e294-7306-bc26-5fd6f719e05c/assets/film/ready-or-not-2-here-i-come/RON2_03794_v2_2026-03-18-212651_pgme.jpg",
+   "license": null,
+   "license_url": "https://press.searchlightpictures.com/ready-or-not-2-here-i-come",
+   "attribution": "Searchlight Pictures",
+   "rights_status": "not_checked",
+   "ai_generated": false,
+   "model": null,
+   "film_id": "Q134054683",
+   "original_sha256": "b08ade9c1a091200ea3ee9614cfcd95077e7e5e6020fd52d18a0eac0ddf1dc5a"
   },
   {
-   "file": "content/assets/cinema/image-06.jpg",
+   "file": "content/assets/cinema/3b95cd57f6f721b6b132d0d4e1e84dee5e49577719231df82bbc3a7781feda12/image-06.jpg",
    "sha256": "24592b57fd2c9afa7ba528ffaafdb1a39b579dc37af7e7f2b9a4fcde0636a2a0",
    "size": [
     1440,
     960
    ],
-   "path": "/assets/cinema/image-06.jpg"
+   "path": "/assets/cinema/3b95cd57f6f721b6b132d0d4e1e84dee5e49577719231df82bbc3a7781feda12/image-06.jpg",
+   "kind": "photo",
+   "source": "official_press",
+   "source_page": "https://press.disney.co.uk/gallery/ready-or-not-2-here-i-come-logo-and-key-art",
+   "asset_url": "https://lumiere-a.akamaihd.net/v1/images/ron2_13482_v2_1_5f5f0d9b.jpeg?region=0%2C0%2C3000%2C2000",
+   "license": "Editorial use only",
+   "license_url": "https://press.disney.co.uk/gallery/ready-or-not-2-here-i-come-logo-and-key-art",
+   "attribution": "Disney UK Press",
+   "rights_status": "not_checked",
+   "ai_generated": false,
+   "model": null,
+   "film_id": "Q134054683",
+   "original_sha256": "a710772478fad3dcd5b90e336ac112e91fda4d4b991733e66d4fe8816dcb7262"
   }
  ],
  "characters_without_spaces": 4154,
@@ -82,7 +166,7 @@
  "status": "approved",
  "editorial_reviewed": true,
  "rights_reviewed": true,
- "rights_basis": "Generated illustrations and verified sources of the private editorial pipeline; see the accepted image records.",
+ "rights_basis": "Private image provenance retained; recorded rights statuses are not independent legal clearance.",
  "ai_reviewed": true,
  "ai_checks": [
   {
@@ -116,5 +200,15 @@
   "package_sha256": "703dbf540dc5af82052344cc51fc0620a07d2949fe602610caa0f4aa770ceea9",
   "text_sha256": "154b1ad8e8401fc355dbfa31a62103e8fb34fa630e819aa0bcd23495025e72b7"
  },
- "editorial_format": "private_pipeline_to_public_site"
+ "editorial_format": "private_pipeline_to_public_site",
+ "image_rights_audit": {
+  "schema": "image-provenance-v1",
+  "images": 7,
+  "rights_status_counts": {
+   "not_checked": 7
+  },
+  "missing_source": 0,
+  "missing_license": 1,
+  "legal_clearance": "not_established_by_metadata"
+ }
 }

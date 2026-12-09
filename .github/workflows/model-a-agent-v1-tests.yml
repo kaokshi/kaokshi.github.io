@@ -23,23 +23,38 @@ jobs:
     timeout-minutes: 8
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
       - name: Regression suite for model A and agent
         run: |
           python -m unittest             tests.test_editorial_agent_v1             tests.test_editorial_ai_check             tests.test_editorial_auto_route             tests.test_editorial_auto_release             tests.test_editorial_ai_revision_policy             tests.test_build -v
-      - name: Verify publication flag is not changed
+      - name: Verify owner site decision and frozen automatic production
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
         run: |
           python - <<'PY'
-          import json
+          import json, os, re, subprocess
           a=json.load(open("config/site.json"))
           b=json.load(open("config/ai_revision_policy.json"))
-          assert a["publication_enabled"] is False
+          c=json.load(open("config/zen_core.json"))
+          base=os.environ.get("BASE_SHA", "")
+          if base:
+              assert re.fullmatch(r"[a-f0-9]{40}", base)
+              previous=json.loads(subprocess.check_output(["git", "show", base + ":config/site.json"]))
+              assert a["publication_enabled"] is previous["publication_enabled"]
+          assert type(a["publication_enabled"]) is bool
           assert b["publication_authorized"] is False
           assert b["paused_channels"]==["cinema"]
-          print("Safe: no automatic publishing or cinema reactivation")
+          assert b["future_rss_delivery"]["project_launched"] is False
+          assert b["future_rss_delivery"]["currently_active"] is False
+          for flag in ("execution_enabled", "publication_enabled", "rss_enabled"):
+              assert c[flag] is False
+          print("Safe: owner site decision unchanged; automatic production and RSS frozen")
           PY
+          python -m unittest tests.test_editorial_mainline_rollout_guard -v
   real-pilot:
     needs: offline-tests
     runs-on: ubuntu-latest
