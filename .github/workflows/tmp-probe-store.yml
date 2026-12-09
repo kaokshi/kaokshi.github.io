@@ -32,19 +32,22 @@ jobs:
                       raw=r.read()
                       try: d=json.loads(raw)
                       except Exception: d=None
-                      keys = list(d)[:3] if isinstance(d,dict) else None
+                      keys = list(d)[:4] if isinstance(d,dict) else None
                       return f"OK type={type(d).__name__} keys={keys} len={len(raw)}"
               except HTTPError as exc:
                   return f"HTTP {exc.code} loc={exc.headers.get('Location','')[:80]}"
           items=req_json(base+"/contents/zen-core/v1/articles?ref=main")
-          p=items[0]["path"]
-          print("FOLDER", p)
-          obj=req_json(f"{base}/contents/{p}/delivery/manifest.json?ref=main","application/vnd.github.object+json")
-          print("manifest keys:", list(obj))
-          print("manifest encoding:", obj.get("encoding"), "content?", "content" in obj, "url?", bool(obj.get("url")))
-          sha=obj["sha"]
-          for accept in ("application/vnd.github.object+json","application/vnd.github+json"):
-              print("BLOB", accept, "->", get(f"{base}/git/blobs/{sha}", accept))
-          print("CONTENTS obj ->", get(f"{base}/contents/{p}/delivery/manifest.json?ref=main","application/vnd.github.object+json"))
-          print("CONTENTS json ->", get(f"{base}/contents/{p}/delivery/manifest.json?ref=main","application/vnd.github+json"))
+          for item in items:
+              p=item["path"]
+              try:
+                  obj=req_json(f"{base}/contents/{p}/delivery/manifest.json?ref=main","application/vnd.github.object+json")
+              except Exception:
+                  continue
+              print("FOLDER", item["name"][:10])
+              print("manifest keys:", list(obj), "encoding:", obj.get("encoding"))
+              sha=obj["sha"]
+              for accept in ("application/vnd.github.object+json","application/vnd.github+json"):
+                  print("BLOB", accept, "->", get(f"{base}/git/blobs/{sha}", accept))
+              print("CONTENTS obj ->", get(f"{base}/contents/{p}/delivery/manifest.json?ref=main","application/vnd.github.object+json"))
+              break
           PY
