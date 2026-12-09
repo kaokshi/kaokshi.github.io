@@ -1,0 +1,49 @@
+name: Probe private store access
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - env:
+          EDITORIAL_PRIVATE_TOKEN: ${{ secrets.EDITORIAL_PRIVATE_TOKEN }}
+        run: |
+          python - <<'PY'
+          import os, json
+          from urllib.request import Request, build_opener
+          from urllib.error import HTTPError
+          token=os.environ["EDITORIAL_PRIVATE_TOKEN"]
+          def probe(url, accept="application/vnd.github.object+json"):
+              req=Request(url, headers={"Authorization":"Bearer "+token,"Accept":accept})
+              try:
+                  with build_opener().open(req, timeout=30) as r:
+                      raw=r.read()
+                      try: d=json.loads(raw)
+                      except Exception: d=None
+                      size = d.get("size") if isinstance(d,dict) else len(raw)
+                      return f"OK size={size}"
+              except HTTPError as exc:
+                  return f"HTTP {exc.code} location={exc.headers.get('Location','')[:90]}"
+              except Exception as exc:
+                  return f"FAIL {type(exc).__name__}"
+          base="https://api.github.com/repos/kaokshi/zen-editorial-review"
+          aid="9a754249b11540e28e5e135a69bcbe82"  # placeholder
+          folder="9a754249-b115-40e2-8e5e-135a69bcbe82"
+          # find a real article folder
+          req=Request(base+"/contents/zen-core/v1/articles?ref=main", headers={"Authorization":"Bearer "+token,"Accept":"application/vnd.github+json"})
+          with build_opener().open(req, timeout=30) as r:
+              items=json.loads(r.read())
+          for item in items[:3]:
+              p=item["path"]
+              print(item["name"][:10], "manifest:", probe(f"{base}/contents/{p}/delivery/manifest.json?ref=main"))
+          one=items[0]["path"]
+          print("docx:", probe(f"{base}/contents/{one}/delivery/article.docx?ref=main"))
+          print("blob:", probe(f"{base}/git/blobs/" + json.loads(build_opener().open(Request(f"{base}/contents/{one}/delivery/article.docx?ref=main", headers={"Authorization":"Bearer "+token}), timeout=30).read())["sha"], accept="application/vnd.github+json"))
+          PY
