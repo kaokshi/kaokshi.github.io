@@ -16,7 +16,7 @@ jobs:
           ROUTERAI_API_KEY: ${{ secrets.ROUTERAI_API_KEY }}
         run: |
           python - <<'PY'
-          import os
+          import os, sys
           sys.path.insert(0, ".")
           from src.editorial_routerai import call
           data = call("/credits", os.environ["ROUTERAI_API_KEY"], exact_numbers=True).get("data") or {}
