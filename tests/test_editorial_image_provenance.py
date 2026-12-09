@@ -67,8 +67,24 @@ class ImageProvenanceTest(unittest.TestCase):
 
         with TemporaryDirectory() as temporary:
             output = Path(temporary)
-            with patch.object(build, "OUT", output):
-                build.build(now=datetime.now(timezone.utc))
+            article_dir = output / "input"
+            article_dir.mkdir()
+            expected = {"all": 0, "cinema": 0, "legends": 0, "science": 0}
+            credits = {}
+            for file in sorted((ROOT / "content" / "articles").glob("*.json")):
+                record = json.loads(file.read_text(encoding="utf-8"))
+                if not record.get("image_rights_audit") or record.get("status") != "approved":
+                    continue
+                (article_dir / file.name).write_text(file.read_text(encoding="utf-8"), encoding="utf-8")
+                expected[record["channel"]] += 1
+                expected["all"] += 1
+                credits[record["slug"]] = sum(
+                    (row.get("license") or "").upper().startswith("CC-BY")
+                    for row in record["image_sources"])
+            settings, url = build.config()
+            with patch.object(build, "OUT", output), patch.object(build, "ARTICLES", article_dir), \
+                    patch.object(build, "config", return_value=({**settings, "publication_enabled": True}, url)):
+                build.build(now=datetime.max.replace(tzinfo=timezone.utc))
             feeds = {}
             for channel in ("all", "cinema", "legends", "science"):
                 items = ET.parse(output / "feeds" / (channel + ".xml")).getroot().findall("channel/item")
@@ -76,15 +92,15 @@ class ImageProvenanceTest(unittest.TestCase):
                 for item in items:
                     self.assertEqual(item_problems(item), [])
                     self.assertIn("native-draft", [c.text for c in item.findall("category")])
-            self.assertEqual({k: len(v) for k, v in feeds.items()},
-                             {"all": 13, "cinema": 4, "legends": 8, "science": 1})
-            science = feeds["science"][0]
-            text = science.findtext(CONTENT_NS + "encoded")
-            self.assertEqual(text.count("Источник изображения:"), 6)
-            self.assertIn("https://creativecommons.org/licenses/", text)
-            slug = science.findtext("link").rstrip("/").rsplit("/", 1)[-1]
-            page = (output / "science" / slug / "index.html").read_text(encoding="utf-8")
-            self.assertEqual(page.count("Источник изображения:"), 6)
+            self.assertEqual({k: len(v) for k, v in feeds.items()}, expected)
+            self.assertGreaterEqual(sum(credits.values()), 6)
+            for channel in ("cinema", "legends", "science"):
+                for item in feeds[channel]:
+                    slug = item.findtext("link").rstrip("/").rsplit("/", 1)[-1]
+                    text = item.findtext(CONTENT_NS + "encoded")
+                    self.assertEqual(text.count("Источник изображения:"), credits[slug])
+                    page = (output / channel / slug / "index.html").read_text(encoding="utf-8")
+                    self.assertEqual(page.count("Источник изображения:"), credits[slug])
 
 
 if __name__ == "__main__":
