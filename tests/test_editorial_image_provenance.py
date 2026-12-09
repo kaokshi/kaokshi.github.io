@@ -57,5 +57,35 @@ class ImageProvenanceTest(unittest.TestCase):
                 checked += 1
         self.assertGreaterEqual(checked, 13)
 
+    def test_isolated_website_and_rss_include_exact_cc_credits(self):
+        from datetime import datetime, timezone
+        from tempfile import TemporaryDirectory
+        from unittest.mock import patch
+        from xml.etree import ElementTree as ET
+        from src import build
+        from src.rss_verify import item_problems, CONTENT_NS
+
+        with TemporaryDirectory() as temporary:
+            output = Path(temporary)
+            with patch.object(build, "OUT", output):
+                build.build(now=datetime.now(timezone.utc))
+            feeds = {}
+            for channel in ("all", "cinema", "legends", "science"):
+                items = ET.parse(output / "feeds" / (channel + ".xml")).getroot().findall("channel/item")
+                feeds[channel] = items
+                for item in items:
+                    self.assertEqual(item_problems(item), [])
+                    self.assertIn("native-draft", [c.text for c in item.findall("category")])
+            self.assertEqual({k: len(v) for k, v in feeds.items()},
+                             {"all": 13, "cinema": 4, "legends": 8, "science": 1})
+            science = feeds["science"][0]
+            text = science.findtext(CONTENT_NS + "encoded")
+            self.assertEqual(text.count("Источник изображения:"), 6)
+            self.assertIn("https://creativecommons.org/licenses/", text)
+            slug = science.findtext("link").rstrip("/").rsplit("/", 1)[-1]
+            page = (output / "science" / slug / "index.html").read_text(encoding="utf-8")
+            self.assertEqual(page.count("Источник изображения:"), 6)
+
+
 if __name__ == "__main__":
     unittest.main()
