@@ -4,18 +4,23 @@ import hashlib
 from datetime import datetime, date, timezone, timedelta
 from decimal import Decimal, InvalidOperation
 import json
-from .editorial_length import CURRENT_POLICY, POLICIES
 import os
 from pathlib import Path
 import re
 import sqlite3
 from zoneinfo import ZoneInfo
 
-from .editorial_no_repeat import topic_duplicate_reason
+try:
+    from .editorial_length import CURRENT_POLICY, POLICIES
+    from .editorial_no_repeat import topic_duplicate_reason
+    from .editorial_channels import CHANNEL_KEYS
+except ImportError:  # imported flat from src/
+    from editorial_length import CURRENT_POLICY, POLICIES
+    from editorial_no_repeat import topic_duplicate_reason
+    from editorial_channels import CHANNEL_KEYS
 
 CONFIG = Path(__file__).resolve().parents[1] / "config/zen_core.json"
 STAGES = ("plan", "draft", "edit", "visual_plan", "images", "qa", "package")
-from .editorial_channels import CHANNEL_KEYS
 
 CHANNELS = set(CHANNEL_KEYS)
 # One order holds up to three articles per registered channel.

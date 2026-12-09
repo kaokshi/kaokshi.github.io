@@ -18,9 +18,31 @@ class MainlineRolloutGuardTests(unittest.TestCase):
     def test_release_and_agent_remain_frozen(self):
         site = json.loads((ROOT / "config/site.json").read_text(encoding="utf-8"))
         cfg = json.loads((ROOT / "config/zen_core.json").read_text(encoding="utf-8"))
-        self.assertIs(site["publication_enabled"], False)
+        # The owner released the site on 2026-12-09 so the RSS feed could be
+        # sent to Dzen for a check. The agent and the automatic RSS delivery
+        # stay frozen: only an article the owner released reaches the feed.
         for flag in ("execution_enabled", "publication_enabled", "rss_enabled"):
             self.assertIs(cfg[flag], False)
+        self.assertIs(site["auto_release_enabled"], True)
+
+    def test_every_published_article_carries_an_owner_release(self):
+        """The site may be open, but a material still needs its own release."""
+        articles = ROOT / "content/articles"
+        for path in sorted(articles.glob("*.json")):
+            article = json.loads(path.read_text(encoding="utf-8"))
+            if article.get("status") != "approved":
+                continue
+            if article.get("release_mode") == "owner_approved_private_publication":
+                # The public record of a private article keeps the evidence of
+                # its review and names the package it was built from.
+                self.assertTrue(article.get("publication_authorized"))
+                self.assertIs(article.get("release_hold"), False)
+                self.assertTrue(article.get("publish_source", {}).get("article"))
+                self.assertTrue(article.get("ai_checks"))
+                continue
+            # The pilot material of the earlier run stays frozen.
+            self.assertIs(article.get("release_hold"), True)
+            self.assertIs(article.get("publication_authorized"), False)
 
     def test_owner_layout_survives_integration(self):
         agent = (ROOT / "AGENTS.md").read_text(encoding="utf-8")

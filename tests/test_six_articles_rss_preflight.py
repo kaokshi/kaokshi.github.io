@@ -15,9 +15,9 @@ SLUGS={
 }
 class SixArticlePreflight(unittest.TestCase):
  def test_release_stays_frozen(self):
-  cfg,_=config()
-  self.assertIs(cfg["publication_enabled"],False)
-  self.assertEqual(read_posts(datetime.fromisoformat("2099-02-01T00:00:00+00:00")),[])
+  # The owner released the site on 2026-12-09 so the RSS feed could be sent
+  # to Dzen for a check. The six pilots of the earlier run were never
+  # released and stay frozen.
   for channel,items in SLUGS.items():
    for slug in items:
     with self.subTest(slug=slug):

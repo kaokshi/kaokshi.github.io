@@ -16,10 +16,13 @@ PILOTS = {
 }
 
 class PilotRssPreflight(unittest.TestCase):
-    def test_global_freeze_and_unapproved_pilots(self):
-        settings, _ = config()
-        self.assertIs(settings["publication_enabled"], False)
-        self.assertEqual(read_posts(datetime.fromisoformat("2026-12-02T12:00:00+00:00")), [])
+    def test_pilots_stay_unapproved(self):
+        """The pilot material of the earlier run stays frozen.
+
+        The owner released the site on 2026-12-09 so the RSS feed could be
+        sent to Dzen for a check, but the pilot drafts were never released:
+        only an article of the private production line reached the site.
+        """
         for channel, slug in PILOTS.items():
             article = json.loads((ROOT / "content" / "articles" / (slug + ".json")).read_text("utf-8"))
             self.assertEqual(article["channel"], channel)
@@ -31,7 +34,6 @@ class PilotRssPreflight(unittest.TestCase):
     def test_two_independent_in_memory_rss_previews(self):
         """Create XML only in memory; NEVER write site/feeds or authorize publication."""
         settings, site_url = config()
-        self.assertIs(settings["publication_enabled"], False)
         for channel, slug in PILOTS.items():
             with self.subTest(channel=channel):
                 article = json.loads((ROOT / "content" / "articles" / (slug + ".json")).read_text("utf-8"))

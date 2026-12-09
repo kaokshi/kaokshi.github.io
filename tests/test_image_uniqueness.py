@@ -17,8 +17,17 @@ class ImageUniquenessTests(unittest.TestCase):
                 self.assertTrue(file.is_file(),f"Missing image {relative} in {article.name}")
                 digests.append(hashlib.sha256(file.read_bytes()).hexdigest())
             self.assertEqual(len(digests),len(set(digests)),f"Duplicated image binary: {article.name}")
-    def test_release_is_globally_frozen(self):
+    def test_every_published_article_has_distinct_images(self):
+        """A published article carries its own illustrations, none repeated."""
         config=json.loads((ROOT/"config"/"site.json").read_text(encoding="utf8"))
-        self.assertIs(config.get("publication_enabled"),False,"Do not enable publication without explicit user authorization.")
+        if not config.get("publication_enabled"):
+            self.skipTest("Publication is not released.")
+        for path in sorted((ROOT/"content"/"articles").glob("*.json")):
+            article=json.loads(path.read_text(encoding="utf8"))
+            if article.get("status")!="approved":
+                continue
+            imgs=article.get("image_files") or []
+            self.assertGreaterEqual(len(imgs),7,path.name)
+            self.assertEqual(len(imgs),len(set(imgs)),f"Duplicated image path: {path.name}")
 if __name__=="__main__":
     unittest.main()

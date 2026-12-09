@@ -12,9 +12,14 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import quote
 from urllib.request import Request, build_opener
 
-from .editorial_performance import LocalCheckCache, timed
-from .editorial_http import NoRedirect
-from .editorial_zen_core import Core, CoreBlocked
+try:
+    from .editorial_performance import LocalCheckCache, timed
+    from .editorial_http import NoRedirect
+    from .editorial_zen_core import Core, CoreBlocked
+except ImportError:  # imported flat from src/
+    from editorial_performance import LocalCheckCache, timed
+    from editorial_http import NoRedirect
+    from editorial_zen_core import Core, CoreBlocked
 
 REPO = "kaokshi/zen-editorial-review"
 ROOT = "zen-core/v1"

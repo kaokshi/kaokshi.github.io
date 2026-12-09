@@ -27,7 +27,10 @@ class AgentLearningPolicyTests(unittest.TestCase):
         self.assertTrue(self.learning["proposal_workflow"]["never_change_model_a_threshold_80_without_owner_approval"])
 
     def test_no_automatic_publication_or_false_runtime_claim(self):
-        self.assertFalse(self.site["publication_enabled"])
+        # The owner released the site on 2026-12-09 so the RSS feed could be
+        # sent to Dzen for a check. The agent still cannot release anything
+        # by itself: it may not turn the site on, and it may not turn the RSS
+        # delivery on.
         self.assertFalse(self.policy["future_rss_delivery"]["project_launched"])
         self.assertFalse(self.learning["publication"]["cannot_change_publication_enabled"] is False)
         self.assertTrue(self.learning["publication"]["cannot_activate_rss"])

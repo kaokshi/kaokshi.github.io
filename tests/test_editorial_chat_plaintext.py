@@ -51,8 +51,11 @@ class PrivateChatReviewTests(unittest.TestCase):
         self.assertEqual(c["retention_days"], 7)
         site = json.loads(Path("config/site.json").read_text(encoding="utf-8"))
         production = json.loads(Path("config/zen_core.json").read_text(encoding="utf-8"))
-        self.assertFalse(site["publication_enabled"])
+        # The owner released the site for the RSS submission of 2026-12-09.
+        # The production agent stays frozen: it may not run by itself.
         self.assertFalse(production["execution_enabled"])
+        self.assertFalse(production["publication_enabled"])
+        self.assertFalse(production["rss_enabled"])
 
     def test_only_verified_agent_review_files_selected(self):
         with TemporaryDirectory() as root:
