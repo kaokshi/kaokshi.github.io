@@ -54,12 +54,14 @@ class GitHubStore:
         self._immutable_lock = RLock()
 
     @timed("github_api")
-    def api(self, route, payload=None, *, missing=False):
+    def api(self, route, payload=None, *, missing=False, accept=None):
         req = Request("https://api.github.com/repos/" + REPO + route,
                       method="PUT" if payload is not None else "GET",
                       data=json.dumps(payload).encode() if payload is not None else None,
-                      headers={"Authorization": "Bearer " + self.token, "Accept": "application/vnd.github.object+json",
-                               "Content-Type": "application/json", "X-GitHub-Api-Version": "2022-11-28"})
+                      headers={"Authorization": "Bearer " + self.token,
+                               "Accept": accept or "application/vnd.github.object+json",
+                               "Content-Type": "application/json",
+                               "X-GitHub-Api-Version": "2022-11-28"})
         attempts = 3 if payload is None else 1
         for attempt in range(attempts):
             try:
@@ -113,7 +115,8 @@ class GitHubStore:
         needs a fixed order sorts them itself.
         """
         path = self.verified_path(name)
-        obj = self.api("/contents/" + path + "?ref=" + quote(self.branch), missing=True)
+        obj = self.api("/contents/" + path + "?ref=" + quote(self.branch), missing=True,
+                       accept="application/vnd.github+json")
         if obj is None:
             return []
         if not isinstance(obj, list):
@@ -130,7 +133,10 @@ class GitHubStore:
     def folders(self, name):
         """The names of the subfolders of one folder of the private store."""
         path = self.verified_path(name)
-        obj = self.api("/contents/" + path + "?ref=" + quote(self.branch), missing=True)
+        # A path with a trailing slash makes the API answer with a redirect,
+        # and the store refuses to follow a redirect, so the name is trimmed.
+        route = "/contents/" + path.rstrip("/") + "?ref=" + quote(self.branch)
+        obj = self.api(route, missing=True, accept="application/vnd.github+json")
         if obj is None:
             return []
         if not isinstance(obj, list):
