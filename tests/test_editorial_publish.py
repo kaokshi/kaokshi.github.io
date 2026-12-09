@@ -76,7 +76,13 @@ def artifacts(images=7, width=1440, chars=4200, reason=None, detectors=True):
                                        "ai_accent_detector")},
         }).encode()
     for index in range(images):
-        store[PREFIX + f"legends/images/image-{index:02d}.jpg"] = jpeg(width, 810)
+        raw = jpeg(width, 810)
+        store[PREFIX + f"legends/images/image-{index:02d}.jpg"] = raw
+        store[PREFIX + f"legends/images/image-{index:02d}.json"] = json.dumps({
+            "file": f"image-{index:02d}.jpg", "sha256": publish.digest(raw),
+            "size": [width, 810], "kind": "illustration", "source": "fixture",
+            "ai_generated": True, "rights_status": "rights_review_pending",
+        }).encode()
         store[PREFIX + f"accepted/{index}.json"] = json.dumps({
             "file": f"image-{index:02d}.jpg", "sha256": "b" * 64,
             "kind": "illustration", "source": "RouterAI",
@@ -109,6 +115,30 @@ class PublishTest(unittest.TestCase):
         for source in record["image_sources"]:
             self.assertEqual(source["size"][0], 1440)
             self.assertEqual(len(source["sha256"]), 64)
+
+    def test_pending_rights_are_not_upgraded(self):
+        record = publish.public_article(Store(artifacts()), ARTICLE, owner_approved=True)
+        self.assertEqual(record["image_rights_audit"]["rights_status_counts"],
+                         {"rights_review_pending": 7})
+        self.assertIsNone(record["image_sources"][0]["license"])
+        self.assertEqual(record["image_sources"][0]["source"], "fixture")
+        self.assertEqual(record["image_rights_audit"]["legal_clearance"],
+                         "not_established_by_metadata")
+
+    def test_mismatched_metadata_is_refused(self):
+        data = artifacts()
+        key = PREFIX + "legends/images/image-00.json"
+        row = json.loads(data[key])
+        row["sha256"] = "0" * 64
+        data[key] = json.dumps(row).encode()
+        with self.assertRaisesRegex(publish.PublishBlocked, "image_provenance_mismatch"):
+            publish.public_article(Store(data), ARTICLE, owner_approved=True)
+
+    def test_missing_metadata_is_refused(self):
+        data = artifacts()
+        del data[PREFIX + "legends/images/image-00.json"]
+        with self.assertRaisesRegex(publish.PublishBlocked, "image_provenance_missing"):
+            publish.public_article(Store(data), ARTICLE, owner_approved=True)
 
     def test_an_image_narrower_than_dzen_allows_is_refused(self):
         store = Store(artifacts(width=699))
