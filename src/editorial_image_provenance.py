@@ -53,3 +53,47 @@ def audit(sources):
             "missing_source": sum(not x.get("source") for x in sources),
             "missing_license": sum(not x.get("license") for x in sources),
             "legal_clearance": "not_established_by_metadata"}
+
+def with_attribution(body, sources):
+    """Render factual license credits from recorded metadata, not article prose."""
+    from html import escape, unescape
+    from urllib.parse import urlsplit
+
+    def link(url, label):
+        if not isinstance(url, str):
+            raise ProvenanceError("attribution_url_missing")
+        parsed = urlsplit(url)
+        if parsed.scheme not in ("https", "http") or not parsed.hostname or parsed.username or parsed.password:
+            raise ProvenanceError("attribution_url_invalid")
+        return '<a href="' + escape(url, quote=True) + '">' + escape(label) + '</a>'
+
+    result = body
+    for row in sources or []:
+        license_name = row.get("license") or ""
+        if not re.match(r"^CC[- ]BY(?:[- ]|$)", license_name, re.I):
+            continue
+        author = row.get("attribution")
+        if not isinstance(author, str) or not author.strip():
+            raise ProvenanceError("attribution_author_missing")
+        credit = ("Источник изображения: " + link(row.get("source_page"), row.get("source") or "оригинал")
+                  + "; автор: " + escape(author) + "; лицензия: "
+                  + link(row.get("license_url"), license_name))
+        if row.get("original_sha256") and row["original_sha256"] != row.get("sha256"):
+            credit += "; файл отличается от оригинала"
+        matches = 0
+
+        def attach(match):
+            nonlocal matches
+            figure = match.group(0)
+            images = re.findall(r'<img\b[^>]*\bsrc="([^"]+)"', figure)
+            if row["path"] not in map(unescape, images):
+                return figure
+            matches += 1
+            if "</figcaption>" in figure:
+                return figure.replace("</figcaption>", "; " + credit + "</figcaption>", 1)
+            return figure[:-len("</figure>")] + "<figcaption>" + credit + "</figcaption></figure>"
+
+        result = re.sub(r"<figure\b[^>]*>.*?</figure>", attach, result, flags=re.S)
+        if matches != 1:
+            raise ProvenanceError("attribution_figure_mismatch")
+    return result
