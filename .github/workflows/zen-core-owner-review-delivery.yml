@@ -1,0 +1,42 @@
+name: Send one private article to the owner for review
+on:
+  workflow_dispatch:
+    inputs:
+      article:
+        description: 'Article identifier, e.g. agent:<uuid>/cinema/2'
+        type: string
+        required: true
+      version:
+        description: 'Delivery version to send: layout-v2, article-v4 or transfer-v3'
+        type: string
+        required: false
+        default: 'layout-v2'
+permissions:
+  contents: read
+concurrency:
+  group: zen-core-owner-review-delivery
+  cancel-in-progress: false
+jobs:
+  deliver:
+    if: github.repository == 'kaokshi/kaokshi.github.io' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install the document dependencies of the transfer
+        run: python -m pip install python-docx==1.2.0 Pillow
+      - name: Verify the delivery contract
+        run: python -m unittest tests.test_editorial_dzen_transfer -q
+      - name: Send the requested private article to the owner
+        env:
+          EDITORIAL_PRIVATE_TOKEN: ${{ secrets.EDITORIAL_PRIVATE_TOKEN }}
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_OWNER_ID: ${{ secrets.TELEGRAM_OWNER_ID }}
+          ARTICLE: ${{ inputs.article }}
+          VERSION: ${{ inputs.version }}
+        run: python -u telegram-control/owner_review_delivery.py
