@@ -16,38 +16,19 @@ jobs:
           EDITORIAL_PRIVATE_TOKEN: ${{ secrets.EDITORIAL_PRIVATE_TOKEN }}
         run: |
           python - <<'PY'
-          import os, json
-          from urllib.request import Request, build_opener
-          from urllib.error import HTTPError
-          token=os.environ["EDITORIAL_PRIVATE_TOKEN"]
-          base="https://api.github.com/repos/kaokshi/zen-editorial-review"
-          def req_json(url, accept="application/vnd.github+json"):
-              req=Request(url, headers={"Authorization":"Bearer "+token,"Accept":accept})
-              with build_opener().open(req, timeout=30) as r:
-                  return json.loads(r.read())
-          def get(url, accept="application/vnd.github.object+json"):
-              req=Request(url, headers={"Authorization":"Bearer "+token,"Accept":accept})
+          import os, sys, traceback
+          sys.path.insert(0, "src")
+          from editorial_zen_cloud import GitHubStore
+          store=GitHubStore(os.environ["EDITORIAL_PRIVATE_TOKEN"])
+          try:
+              print("FOLDERS", store.folders("articles/")[:2])
+          except Exception:
+              traceback.print_exc()
+          for name in ("articles/2d60c1f8b0459c6333a60e41e396254d2b54f67ef7490c585f48d2efff811db3/delivery/manifest.json",
+                       "articles/2d60c1f8b0459c6333a60e41e396254d2b54f67ef7490c585f48d2efff811db3/delivery/article.docx"):
               try:
-                  with build_opener().open(req, timeout=30) as r:
-                      raw=r.read()
-                      try: d=json.loads(raw)
-                      except Exception: d=None
-                      keys = list(d)[:4] if isinstance(d,dict) else None
-                      return f"OK type={type(d).__name__} keys={keys} len={len(raw)}"
-              except HTTPError as exc:
-                  return f"HTTP {exc.code} loc={exc.headers.get('Location','')[:80]}"
-          items=req_json(base+"/contents/zen-core/v1/articles?ref=main")
-          for item in items:
-              p=item["path"]
-              try:
-                  obj=req_json(f"{base}/contents/{p}/delivery/manifest.json?ref=main","application/vnd.github.object+json")
+                  data, sha = store.read(name)
+                  print("READ OK", name.rsplit("/",1)[1], len(data) if data else None)
               except Exception:
-                  continue
-              print("FOLDER", item["name"][:10])
-              print("manifest keys:", list(obj), "encoding:", obj.get("encoding"))
-              sha=obj["sha"]
-              for accept in ("application/vnd.github.object+json","application/vnd.github+json"):
-                  print("BLOB", accept, "->", get(f"{base}/git/blobs/{sha}", accept))
-              print("CONTENTS obj ->", get(f"{base}/contents/{p}/delivery/manifest.json?ref=main","application/vnd.github.object+json"))
-              break
+                  traceback.print_exc()
           PY
