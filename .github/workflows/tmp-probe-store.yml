@@ -16,12 +16,26 @@ jobs:
           EDITORIAL_PRIVATE_TOKEN: ${{ secrets.EDITORIAL_PRIVATE_TOKEN }}
         run: |
           python - <<'PY'
-          import os, sys, json
+          import os, json
           from urllib.request import Request, build_opener
           token=os.environ["EDITORIAL_PRIVATE_TOKEN"]
-          req=Request("https://api.github.com/repos/kaokshi/zen-editorial-review/contents/zen-core/v1/articles?ref=main",
-                      headers={"Authorization":"Bearer "+token,"Accept":"application/vnd.github.object+json"})
-          with build_opener().open(req, timeout=30) as r:
-              print("FINAL_URL", r.geturl())
-              print("BODY", r.read(400).decode("utf-8","replace"))
+          def get(url, accept):
+              req=Request(url, headers={"Authorization":"Bearer "+token,"Accept":accept})
+              try:
+                  with build_opener().open(req, timeout=30) as r:
+                      raw=r.read()
+                      try: data=json.loads(raw)
+                      except Exception: data=raw[:120]
+                      if isinstance(data,list):
+                          return f"LIST n={len(data)} first={data[0].get('name') if data else None}"
+                      if isinstance(data,dict):
+                          return f"OBJ keys={list(data)[:4]}"
+                      return str(data)[:120]
+              except Exception as exc:
+                  return f"FAIL {type(exc).__name__} {exc}"
+          base="https://api.github.com/repos/kaokshi/zen-editorial-review"
+          for accept in ("application/vnd.github.object+json","application/vnd.github+json","application/json"):
+              print("ACCEPT", accept, "->", get(base+"/contents/zen-core/v1/articles?ref=main", accept))
+          print("TREE ->", get(base+"/git/trees/main:zen-core/v1/articles","application/vnd.github+json"))
+          print("TREE_ROOT ->", get(base+"/git/trees/main?recursive=1","application/vnd.github+json")[:160])
           PY
