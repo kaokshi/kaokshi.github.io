@@ -6,11 +6,17 @@ from xml.etree import ElementTree as ET
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/"src"))
 import build
 
+# A published article keeps its own folder: two articles of one channel both
+# name their images image-00.jpg..image-06.jpg.
+NS = "a" * 64
+
+
 def body(chars):
     """Synthetic article body of the requested length with its seven images."""
     text = "<p>" + "а" * chars + "</p>"
     return text + "".join(
-        f'<figure><img src="/assets/science/image-{n:02d}.jpg" alt=""></figure>' for n in range(7))
+        f'<figure><img src="/assets/science/{NS}/image-{n:02d}.jpg" alt=""></figure>'
+        for n in range(7))
 
 class WebsiteTest(unittest.TestCase):
     def test_three_channels(self):
@@ -54,7 +60,7 @@ class WebsiteTest(unittest.TestCase):
                 "publication_authorized":True, "release_hold":False,
                 "editorial_reviewed":True, "rights_reviewed":True,
                 "publish_at":"2099-01-01T00:00:00+03:00",
-                "image_files":[f"asset-{n}" for n in range(7)],
+                "image_files":[f"content/assets/science/{NS}/image-{n:02d}.jpg" for n in range(7)],
                 "ai_score":0, "ai_check_provider":"ZeroGPT",
                 "ai_reviewed":False, "ai_checks":[],
             }
@@ -117,7 +123,7 @@ class WebsiteTest(unittest.TestCase):
                 "publication_authorized":True, "release_hold":False,
                 "editorial_reviewed":True, "rights_reviewed":True,
                 "publish_at":"2099-01-01T00:00:00+03:00",
-                "image_files":[f"asset-{n}" for n in range(7)],
+                "image_files":[f"content/assets/science/{NS}/image-{n:02d}.jpg" for n in range(7)],
                 "ai_score":0, "ai_reviewed":True,
                 "ai_checks":[
                     {"provider": p, "status": "completed", "report_ref": "https://github.com/example"}
@@ -134,7 +140,8 @@ class WebsiteTest(unittest.TestCase):
                 self.assertEqual(build.read_posts(now), [])
                 # A repeated image does not count as the full set either.
                 article["body_html"] = "<p>" + "а" * 3100 + "</p>" + "".join(
-                    '<figure><img src="/assets/science/image-00.jpg" alt=""></figure>' for _ in range(7))
+                    f'<figure><img src="/assets/science/{NS}/image-00.jpg" alt=""></figure>'
+                    for _ in range(7))
                 (folder/"test.json").write_text(json.dumps(article,ensure_ascii=False),encoding="utf-8")
                 self.assertEqual(build.read_posts(now), [])
 if __name__=="__main__":

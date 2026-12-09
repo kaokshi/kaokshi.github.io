@@ -127,6 +127,16 @@ def read_posts(now):
         images = post.get("image_files", [])
         if len(images) < 7 or any(not (BASE / f).is_file() for f in images):
             continue
+        # Two articles of one channel both name their images image-00.jpg..
+        # image-06.jpg. Without a folder of its own, one article would
+        # overwrite the files of another and the feed would show the wrong
+        # illustrations, so a published article keeps its own folder: the
+        # path is content/assets/<channel>/<article>/<name>.
+        if len(set(images)) != len(images):
+            continue
+        if any(not re.fullmatch(r"content/assets/[a-z]{4,20}/[0-9a-f]{64}/[A-Za-z0-9._-]+\.jpg", f)
+               for f in images):
+            continue
         # A feed item must carry the whole article, images included. A body
         # without its illustrations is not publishable material.
         used = re.findall(r'<img\b[^>]*\bsrc="([^"]+)"', post.get("body_html", ""))

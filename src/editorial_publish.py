@@ -159,7 +159,7 @@ def feed_body(store, prefix, channel, manifest):
     if raw:
         feed = json.loads(raw)
         if feed.get("article") == manifest.get("article"):
-            return feed
+            return namespaced(feed, manifest.get("article"), channel)
     word, _ = store.read(prefix + "delivery/article.docx")
     if not word:
         raise PublishBlocked("private_package_missing")
@@ -177,6 +177,32 @@ def feed_body(store, prefix, channel, manifest):
         raise PublishBlocked("feed_body_unavailable") from exc
     built["article"] = manifest.get("article")
     return built
+
+
+def namespaced(feed, article_id, channel):
+    """Move the files of a feed body into the namespace of its article.
+
+    Two articles of the same channel both use `image-00.jpg`..`image-06.jpg`.
+    The published files of one article would overwrite the files of another,
+    so every article keeps its own folder under the published path.
+    """
+    namespace = digest(article_id)
+    files, paths = feed.get("image_files") or [], feed.get("image_paths") or []
+    if len(files) != len(paths):
+        raise PublishBlocked("article_images_invalid")
+    moved_files, moved_paths = [], []
+    for name, path in zip(files, paths):
+        folder = f"content/assets/{channel}/{namespace}/"
+        moved_files.append(folder + name.rsplit("/", 1)[-1])
+        moved_paths.append(f"/assets/{channel}/{namespace}/" + name.rsplit("/", 1)[-1])
+    body = feed.get("body_html") or ""
+    for old, new in zip(paths, moved_paths):
+        body = body.replace(old, new)
+    result = dict(feed)
+    result["body_html"] = body
+    result["image_files"] = moved_files
+    result["image_paths"] = moved_paths
+    return result
 
 
 def accepted_rows(store, prefix):

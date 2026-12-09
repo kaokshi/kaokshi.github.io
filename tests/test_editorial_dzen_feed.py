@@ -11,22 +11,26 @@ import build
 import editorial_dzen_feed as feed
 
 
+NS = "a" * 64
+
+
 def body(chars=3100, images=7):
     """A synthetic body with the Dzen layout: title, contents, sections, images."""
+    base = "/assets/science/" + NS
     parts = ['<h1>Заголовок статьи</h1>', '<h2>Оглавление</h2>']
     parts.append('<p>Первый раздел</p>')
     parts.append('<p>Второй раздел</p>')
-    parts.append('<figure><img src="/assets/science/image-00.jpg" alt="Обложка"></figure>')
+    parts.append('<figure><img src="' + base + '/image-00.jpg" alt="Обложка"></figure>')
     parts.append("<p>" + "а" * chars + "</p>")
     parts.append("<h2>Первый раздел</h2>")
-    parts.append('<figure><img src="/assets/science/image-01.jpg" alt=""></figure>')
+    parts.append('<figure><img src="' + base + '/image-01.jpg" alt=""></figure>')
     parts.append("<p>Текст первого раздела.</p>")
     parts.append("<h2>Второй раздел</h2>")
-    parts.append('<figure><img src="/assets/science/image-02.jpg" alt=""></figure>')
+    parts.append('<figure><img src="' + base + '/image-02.jpg" alt=""></figure>')
     parts.append("<p>Текст второго раздела.</p>")
     for index in range(3, images):
         parts.append("<h2>Раздел %d</h2>" % index)
-        parts.append('<figure><img src="/assets/science/image-%02d.jpg" alt=""></figure>' % index)
+        parts.append('<figure><img src="' + base + '/image-%02d.jpg" alt=""></figure>' % index)
         parts.append("<p>Текст раздела %d.</p>" % index)
     return "".join(parts)
 
@@ -129,7 +133,7 @@ class SiteFeedTest(unittest.TestCase):
                 "publication_authorized": True, "release_hold": False,
                 "editorial_reviewed": True, "rights_reviewed": True,
                 "publish_at": "2026-12-07T10:00:00+00:00",
-                "image_files": [f"content/assets/science/image-{n:02d}.jpg" for n in range(7)],
+                "image_files": [f"content/assets/science/{NS}/image-{n:02d}.jpg" for n in range(7)],
                 "ai_score": 0, "ai_reviewed": True,
                 "ai_checks": [{"provider": p, "status": "completed",
                                "report_ref": "https://github.com/example"}
@@ -140,7 +144,7 @@ class SiteFeedTest(unittest.TestCase):
                 target = folder / name
                 target.parent.mkdir(parents=True, exist_ok=True)
                 target.write_bytes(JPEG_1440)
-            widths = {"/assets/science/image-%02d.jpg" % n: 1440 for n in range(7)}
+            widths = {"/assets/science/%s/image-%02d.jpg" % (NS, n): 1440 for n in range(7)}
             with mock.patch.object(build, "ARTICLES", folder), \
                  mock.patch.object(build, "BASE", folder), \
                  mock.patch.object(build, "config", return_value=({"publication_enabled": True}, "https://kaokshi.github.io")):
@@ -175,7 +179,7 @@ class SiteFeedTest(unittest.TestCase):
                 "publication_authorized": True, "release_hold": False,
                 "editorial_reviewed": True, "rights_reviewed": True,
                 "publish_at": "2026-12-07T10:00:00+00:00",
-                "image_files": [f"content/assets/science/image-{n:02d}.jpg" for n in range(7)],
+                "image_files": [f"content/assets/science/{NS}/image-{n:02d}.jpg" for n in range(7)],
                 "ai_score": 0, "ai_reviewed": True,
                 "ai_checks": [{"provider": p, "status": "completed",
                                "report_ref": "https://github.com/example"}
@@ -193,6 +197,48 @@ class SiteFeedTest(unittest.TestCase):
                 posts = build.read_posts(now)
                 xml = build.rss("science", ("За гранью очевидного", "Описание", "✦", "#000"),
                                 posts, "https://kaokshi.github.io", narrow)
+        root = ET.fromstring(xml)
+        self.assertEqual(len(root.find("channel").findall("item")), 0)
+
+    def test_a_post_without_its_own_image_folder_stays_out_of_the_feed(self):
+        """Two articles of one channel name their images the same way.
+
+        Without a folder of its own, one article would overwrite the files of
+        another, so the feed would show the wrong illustrations.
+        """
+        import json
+        import tempfile
+        import unittest.mock as mock
+        now = datetime(2026, 12, 7, 12, 0, tzinfo=timezone.utc)
+        with tempfile.TemporaryDirectory() as directory:
+            folder = Path(directory)
+            article = {
+                "channel": "science", "slug": "example-article",
+                "title": "Заголовок статьи",
+                "body_html": body().replace("/assets/science/", "/assets/science/shared/"),
+                "status": "approved",
+                "publication_authorized": True, "release_hold": False,
+                "editorial_reviewed": True, "rights_reviewed": True,
+                "publish_at": "2026-12-07T10:00:00+00:00",
+                "image_files": [f"content/assets/science/shared/image-{n:02d}.jpg" for n in range(7)],
+                "ai_score": 0, "ai_reviewed": True,
+                "ai_checks": [{"provider": p, "status": "completed",
+                               "report_ref": "https://github.com/example"}
+                              for p in ("modernbert", "lightgbm", "transformer", "ai_accent_detector")],
+            }
+            (folder / "example.json").write_text(json.dumps(article, ensure_ascii=False), encoding="utf-8")
+            for name in article["image_files"]:
+                target = folder / name
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_bytes(JPEG_1440)
+            widths = {"/assets/science/shared/image-%02d.jpg" % n: 1440 for n in range(7)}
+            with mock.patch.object(build, "ARTICLES", folder), \
+                 mock.patch.object(build, "BASE", folder), \
+                 mock.patch.object(build, "config", return_value=({"publication_enabled": True}, "https://kaokshi.github.io")):
+                posts = build.read_posts(now)
+                self.assertEqual(posts, [])
+                xml = build.rss("science", ("За гранью очевидного", "Описание", "✦", "#000"),
+                                posts, "https://kaokshi.github.io", widths)
         root = ET.fromstring(xml)
         self.assertEqual(len(root.find("channel").findall("item")), 0)
 
