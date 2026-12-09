@@ -19,13 +19,9 @@ jobs:
           import os, sys, json
           from urllib.request import Request, build_opener
           token=os.environ["EDITORIAL_PRIVATE_TOKEN"]
-          for path in ("zen-core/v1/articles", "zen-core/v1/articles/", "zen-core/v1"):
-              req=Request("https://api.github.com/repos/kaokshi/zen-editorial-review/contents/"+path+"?ref=main",
-                          headers={"Authorization":"Bearer "+token,"Accept":"application/vnd.github.object+json"})
-              try:
-                  with build_opener().open(req, timeout=30) as r:
-                      data=json.loads(r.read())
-                      print("OK", path, "items:", len(data) if isinstance(data,list) else "obj")
-              except Exception as exc:
-                  print("FAIL", path, type(exc).__name__, exc)
+          req=Request("https://api.github.com/repos/kaokshi/zen-editorial-review/contents/zen-core/v1/articles?ref=main",
+                      headers={"Authorization":"Bearer "+token,"Accept":"application/vnd.github.object+json"})
+          with build_opener().open(req, timeout=30) as r:
+              print("FINAL_URL", r.geturl())
+              print("BODY", r.read(400).decode("utf-8","replace"))
           PY
