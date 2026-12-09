@@ -122,6 +122,22 @@ class GitHubStore:
                 names.append(name + item["name"])
         return names
 
+    def folders(self, name):
+        """The names of the subfolders of one folder of the private store."""
+        path = self.verified_path(name)
+        obj = self.api("/contents/" + path + "?ref=" + quote(self.branch), missing=True)
+        if obj is None:
+            return []
+        if not isinstance(obj, list):
+            raise CoreBlocked("cloud_artifact_metadata_invalid")
+        names = []
+        for item in obj:
+            if (not isinstance(item, dict) or not isinstance(item.get("name"), str)
+                    or item.get("type") != "dir"):
+                continue
+            names.append(name + item["name"] + "/")
+        return sorted(names)
+
     @timed("github_read")
     def read(self, name):
         obj = self._metadata(name)

@@ -374,19 +374,73 @@ def publish(store, article_id, *, owner_approved=False, dry_run=False, publish_a
             "written": str(path.relative_to(ROOT)).replace("\\", "/")}
 
 
+def finished_articles(store):
+    """The identifiers of every finished article of the private store.
+
+    An article is finished when its package carries a delivery manifest with
+    the accepted text and the illustrations of the article.
+    """
+    folders = getattr(store, "folders", None)
+    if not folders:
+        return []
+    found = []
+    for prefix in folders("articles/"):
+        raw, _ = store.read(prefix + "delivery/manifest.json")
+        if not raw:
+            continue
+        try:
+            manifest = json.loads(raw)
+        except ValueError:
+            continue
+        article = manifest.get("article")
+        if isinstance(article, str) and article.startswith("agent:"):
+            found.append(article)
+    return sorted(set(found))
+
+
+def publish_all(store, *, owner_approved=False, dry_run=False, publish_at=None):
+    """Publish every finished article that passes its own checks.
+
+    One article that fails its checks does not stop the others: the report
+    names every article and why it was refused, so the owner sees exactly
+    what reached the site and what did not.
+    """
+    published, refused = [], []
+    for article in finished_articles(store):
+        try:
+            result = publish(store, article, owner_approved=owner_approved,
+                             dry_run=dry_run, publish_at=publish_at)
+        except PublishBlocked as exc:
+            refused.append({"article": article, "reason": str(exc)})
+            continue
+        except (OSError, ValueError) as exc:
+            refused.append({"article": article, "reason": type(exc).__name__})
+            continue
+        published.append(result)
+    return {"published": published, "refused": refused}
+
+
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("--article", required=True)
+    parser.add_argument("--article")
+    parser.add_argument("--all", action="store_true",
+                        help="Publish every finished article of the private store")
     parser.add_argument("--owner-approved", action="store_true")
     parser.add_argument("--dry-run", action="store_true")
     parser.add_argument("--publish-at", default=None)
     args = parser.parse_args()
+    if not args.article and not args.all:
+        parser.error("Either --article or --all is required")
     try:
         from editorial_zen_cloud import GitHubStore
         import os
         store = GitHubStore(os.environ.get("EDITORIAL_PRIVATE_TOKEN"))
-        result = publish(store, args.article, owner_approved=args.owner_approved,
-                         dry_run=args.dry_run, publish_at=args.publish_at)
+        if args.all:
+            result = publish_all(store, owner_approved=args.owner_approved,
+                                 dry_run=args.dry_run, publish_at=args.publish_at)
+        else:
+            result = publish(store, args.article, owner_approved=args.owner_approved,
+                             dry_run=args.dry_run, publish_at=args.publish_at)
         print(json.dumps(result, ensure_ascii=False))
         return 0
     except PublishBlocked as exc:

@@ -3,9 +3,14 @@ on:
   workflow_dispatch:
     inputs:
       article:
-        description: 'Article identifier, e.g. agent:<uuid>/legends/1'
+        description: 'Article identifier, e.g. agent:<uuid>/legends/1; empty with all=true publishes every finished article'
         type: string
-        required: true
+        required: false
+        default: ''
+      all:
+        description: 'Publish every finished article of the private store that passes its checks'
+        type: boolean
+        default: false
       publish_at:
         description: 'Publication time in RFC 3339; empty means now'
         type: string
@@ -49,12 +54,16 @@ jobs:
         env:
           EDITORIAL_PRIVATE_TOKEN: ${{ secrets.EDITORIAL_PRIVATE_TOKEN }}
           ARTICLE: ${{ inputs.article }}
+          ALL: ${{ inputs.all }}
           PUBLISH_AT: ${{ inputs.publish_at }}
         run: |
           python - <<'PY'
-          import json, os, subprocess, sys
-          args=[sys.executable, "src/editorial_publish.py", "--article", os.environ["ARTICLE"],
-                "--owner-approved"]
+          import os, subprocess, sys
+          args=[sys.executable, "src/editorial_publish.py", "--owner-approved"]
+          if os.environ.get("ALL", "").lower() == "true":
+              args.append("--all")
+          else:
+              args += ["--article", os.environ["ARTICLE"]]
           publish_at=os.environ.get("PUBLISH_AT", "").strip()
           if publish_at:
               args += ["--publish-at", publish_at]
