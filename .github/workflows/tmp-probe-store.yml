@@ -1,0 +1,31 @@
+name: Probe private store access
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - env:
+          EDITORIAL_PRIVATE_TOKEN: ${{ secrets.EDITORIAL_PRIVATE_TOKEN }}
+        run: |
+          python - <<'PY'
+          import os, sys, json
+          sys.path.insert(0, "src")
+          from editorial_zen_cloud import GitHubStore
+          store = GitHubStore(os.environ.get("EDITORIAL_PRIVATE_TOKEN"))
+          try:
+              print("REPO", json.dumps(store.api(""), ensure_ascii=False)[:200])
+          except Exception as exc:
+              print("ERR", type(exc).__name__, exc)
+          try:
+              print("FOLDERS", store.folders("articles/")[:3])
+          except Exception as exc:
+              print("ERR2", type(exc).__name__, exc)
+          PY
