@@ -115,8 +115,10 @@ class GitHubStore:
         needs a fixed order sorts them itself.
         """
         path = self.verified_path(name)
-        obj = self.api("/contents/" + path + "?ref=" + quote(self.branch), missing=True,
-                       accept="application/vnd.github+json")
+        # A path with a trailing slash makes the API answer with a redirect,
+        # and the store refuses to follow a redirect, so the name is trimmed.
+        route = "/contents/" + path.rstrip("/") + "?ref=" + quote(self.branch)
+        obj = self.api(route, missing=True, accept="application/vnd.github+json")
         if obj is None:
             return []
         if not isinstance(obj, list):
