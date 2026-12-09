@@ -413,8 +413,11 @@ def publish_all(store, *, owner_approved=False, dry_run=False, publish_at=None):
         except PublishBlocked as exc:
             refused.append({"article": article, "reason": str(exc)})
             continue
-        except (OSError, ValueError) as exc:
-            refused.append({"article": article, "reason": type(exc).__name__})
+        except Exception as exc:
+            reason = str(exc)
+            refused.append({"article": article,
+                            "reason": reason if isinstance(exc, (PublishBlocked, ValueError))
+                            and re.fullmatch(r"[a-z0-9_]{1,100}", reason) else type(exc).__name__})
             continue
         published.append(result)
     return {"published": published, "refused": refused}
