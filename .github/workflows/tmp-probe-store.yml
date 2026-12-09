@@ -21,22 +21,30 @@ jobs:
           from urllib.error import HTTPError
           token=os.environ["EDITORIAL_PRIVATE_TOKEN"]
           base="https://api.github.com/repos/kaokshi/zen-editorial-review"
-          def get(url, accept):
+          def req_json(url, accept="application/vnd.github+json"):
+              req=Request(url, headers={"Authorization":"Bearer "+token,"Accept":accept})
+              with build_opener().open(req, timeout=30) as r:
+                  return json.loads(r.read())
+          def get(url, accept="application/vnd.github.object+json"):
               req=Request(url, headers={"Authorization":"Bearer "+token,"Accept":accept})
               try:
                   with build_opener().open(req, timeout=30) as r:
                       raw=r.read()
                       try: d=json.loads(raw)
                       except Exception: d=None
-                      return f"OK type={type(d).__name__} keys={list(d)[:3] if isinstance(d,dict) else len(raw)}"
+                      keys = list(d)[:3] if isinstance(d,dict) else None
+                      return f"OK type={type(d).__name__} keys={keys} len={len(raw)}"
               except HTTPError as exc:
                   return f"HTTP {exc.code} loc={exc.headers.get('Location','')[:80]}"
-          items=json.loads(build_opener().open(Request(base+"/contents/zen-core/v1/articles?ref=main", headers={"Authorization":"Bearer "+token,"Accept":"application/vnd.github+json"}), timeout=30).read())
-          p=[i["path"] for i in items if i["name"]!="05a88823c26022174e291400d00f02d9237bbb63af4542ff66849e81ce4f73f5"][0]
-          obj=json.loads(build_opener().open(Request(f"{base}/contents/{p}/delivery/manifest.json?ref=main", headers={"Authorization":"Bearer "+token,"Accept":"application/vnd.github.object+json"}), timeout=30).read())
+          items=req_json(base+"/contents/zen-core/v1/articles?ref=main")
+          p=items[0]["path"]
+          print("FOLDER", p)
+          obj=req_json(f"{base}/contents/{p}/delivery/manifest.json?ref=main","application/vnd.github.object+json")
+          print("manifest keys:", list(obj))
+          print("manifest encoding:", obj.get("encoding"), "content?", "content" in obj, "url?", bool(obj.get("url")))
           sha=obj["sha"]
-          for accept in ("application/vnd.github.object+json","application/vnd.github+json","application/vnd.github.raw"):
+          for accept in ("application/vnd.github.object+json","application/vnd.github+json"):
               print("BLOB", accept, "->", get(f"{base}/git/blobs/{sha}", accept))
-          print("CONTENTS object+json ->", get(f"{base}/contents/{p}/delivery/manifest.json?ref=main","application/vnd.github.object+json"))
-          print("CONTENTS raw ->", get(f"{base}/contents/{p}/delivery/manifest.json?ref=main","application/vnd.github.raw"))
+          print("CONTENTS obj ->", get(f"{base}/contents/{p}/delivery/manifest.json?ref=main","application/vnd.github.object+json"))
+          print("CONTENTS json ->", get(f"{base}/contents/{p}/delivery/manifest.json?ref=main","application/vnd.github+json"))
           PY
