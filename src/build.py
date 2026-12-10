@@ -48,7 +48,33 @@ def config():
         raise ValueError("Invalid public site_url")
     return result, url
 def strip_tags(raw):
-    return re.sub(r"<[^>]+>", "", raw)
+    """The visible text of a body, with the blocks separated by a space.
+
+    A tag is a block of its own, so the words around it must not be glued
+    together: the description of a feed item is shown in the card of the
+    material, and a readable card is part of the quality of the material.
+    """
+    text = re.sub(r"</(p|div|figure|figcaption|h1|h2|h3|h4|li|ul|ol|blockquote)>",
+                  " ", raw or "")
+    text = re.sub(r"<[^>]+>", " ", text)
+    return re.sub(r"\s+", " ", text).strip()
+def description_of(post):
+    """The short text of a material for the card of a feed item.
+
+    It is the beginning of the article itself, without the title and the
+    table of contents: a card that lists the sections of the article is
+    noise, not a description.
+    """
+    body = post.get("body_html", "")
+    body = re.sub(r"^\s*<h1[^>]*>.*?</h1>", " ", body, flags=re.S)
+    # The table of contents follows its heading as a list of paragraphs or as
+    # a list of links. The blocks are counted, so every entry of the contents
+    # goes with the heading.
+    body = re.sub(r"<h2[^>]*>\s*Оглавление\s*</h2>"
+                  r"(?:\s*<p\b[^>]*>(?:(?!</p>).)*</p>|\s*<ul\b[^>]*>(?:(?!</ul>).)*</ul>)*",
+                  " ", body, flags=re.S | re.I)
+    text = strip_tags(body)
+    return text[:320].strip()
 def parse_date(s):
     dt = datetime.fromisoformat(s.replace("Z", "+00:00"))
     if dt.tzinfo is None:
@@ -220,6 +246,10 @@ def rss(channel_key, channel, posts, site_url, widths=None):
     """
     name, desc, icon, color = channel
     widths = widths if widths is not None else {}
+    # The link of the feed is the page of the channel. The combined feed
+    # covers the whole site, and its page is the site itself, not a page of
+    # a channel that does not exist.
+    channel_link = site_url + "/" if channel_key == "all" else site_url + "/" + channel_key + "/"
     items = []
     for post in posts[:dzen_feed.MAX_ITEMS_PER_SUBMISSION]:
         # The width check runs on the site-relative paths, the same keys the
@@ -239,7 +269,7 @@ def rss(channel_key, channel, posts, site_url, widths=None):
             item = dzen_feed.build_item(
                 title=post["title"], link=site_url + post["path"],
                 guid=site_url + post["path"], date=post["date"],
-                description=strip_tags(post["body_html"])[:320],
+                description=description_of(post),
                 body_html=abs_content(with_attribution(post["body_html"], post.get("image_sources")), site_url),
                 cover_url=cover, cover_length=cover_length)
         except (dzen_feed.FeedContractError, ProvenanceError):
@@ -249,7 +279,7 @@ def rss(channel_key, channel, posts, site_url, widths=None):
             continue
         items.append("<item>" + item + "</item>")
     return dzen_feed.build_feed(
-        title=name, link=site_url + "/" + channel_key + "/", description=desc,
+        title=name, link=channel_link, description=desc,
         items=items, last_build=datetime.now(timezone.utc))
 def build(now=None):
     now=now or datetime.now(timezone.utc)

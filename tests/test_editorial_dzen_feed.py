@@ -242,6 +242,67 @@ class SiteFeedTest(unittest.TestCase):
         root = ET.fromstring(xml)
         self.assertEqual(len(root.find("channel").findall("item")), 0)
 
+    def test_the_description_of_an_item_is_readable(self):
+        """The description is shown in the card of the material.
+
+        The words of the blocks must not be glued together, and the card
+        must not be a list of the sections of the article.
+        """
+        post = {"body_html": '<h1>Заголовок</h1><h2>Оглавление</h2>'
+                            '<p>Первый раздел</p><p>Второй раздел</p>'
+                            '<h2>Первый раздел</h2><p>Текст статьи, который читатель видит в карточке.</p>'}
+        description = build.description_of(post)
+        self.assertIn("Текст статьи", description)
+        # The table of contents is gone; the heading of the first section
+        # stays, because it is the beginning of the article itself.
+        self.assertNotIn("Оглавление", description)
+        self.assertNotIn("Второй раздел", description)
+        self.assertEqual(description.count("Первый раздел"), 1)
+        # The words around a block are separated.
+        self.assertNotRegex(description, r"[а-яё][А-ЯЁ]")
+
+    def test_the_link_of_a_feed_is_the_page_of_its_channel(self):
+        """The combined feed covers the site, and its page is the site."""
+        import json
+        import tempfile
+        import unittest.mock as mock
+        from pathlib import Path
+        now = datetime(2026, 12, 7, 12, 0, tzinfo=timezone.utc)
+        with tempfile.TemporaryDirectory() as directory:
+            folder = Path(directory)
+            article = {
+                "channel": "science", "slug": "example-article",
+                "title": "Заголовок статьи",
+                "body_html": body(),
+                "status": "approved",
+                "publication_authorized": True, "release_hold": False,
+                "editorial_reviewed": True, "rights_reviewed": True,
+                "publish_at": "2026-12-07T10:00:00+00:00",
+                "image_files": [f"content/assets/science/{NS}/image-{n:02d}.jpg" for n in range(7)],
+                "ai_score": 0, "ai_reviewed": True,
+                "ai_checks": [{"provider": p, "status": "completed",
+                               "report_ref": "https://github.com/example"}
+                              for p in ("modernbert", "lightgbm", "transformer", "ai_accent_detector")],
+            }
+            (folder / "example.json").write_text(json.dumps(article, ensure_ascii=False), encoding="utf-8")
+            for name in article["image_files"]:
+                target = folder / name
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_bytes(JPEG_1440)
+            widths = {"/assets/science/%s/image-%02d.jpg" % (NS, n): 1440 for n in range(7)}
+            with mock.patch.object(build, "ARTICLES", folder), \
+                 mock.patch.object(build, "BASE", folder), \
+                 mock.patch.object(build, "config", return_value=({"publication_enabled": True}, "https://kaokshi.github.io")):
+                posts = build.read_posts(now)
+                combined = build.rss("all", ("Три истории мира", "Описание", "✦", "#000"),
+                                     posts, "https://kaokshi.github.io", widths)
+                channel = build.rss("science", ("За гранью очевидного", "Описание", "✦", "#000"),
+                                    posts, "https://kaokshi.github.io", widths)
+        self.assertEqual(ET.fromstring(combined).find("channel").findtext("link"),
+                         "https://kaokshi.github.io/")
+        self.assertEqual(ET.fromstring(channel).find("channel").findtext("link"),
+                         "https://kaokshi.github.io/science/")
+
     def test_the_built_robots_allows_the_feeds(self):
         import tempfile
         import unittest.mock as mock
