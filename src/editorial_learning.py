@@ -29,6 +29,32 @@ def valid(row):
             and row.get("partition") in ("development", "holdout"))
 
 
+def review_summary(rows):
+    """Count verified decisions once per candidate, keeping conflicting evidence visible."""
+    decisions = {}
+    defects = set()
+    for row in rows:
+        decision = row.get("owner_decision")
+        if decision not in ("accepted", "rejected") or row["partition"] != "development":
+            continue
+        model = row.get("model")
+        if not isinstance(model, str) or not re.fullmatch(r"[a-zA-Z0-9._/-]{1,120}", model):
+            model = "unknown"
+        key = (row["channel"], model, row["candidate_sha256"])
+        decisions.setdefault(key, set()).add(decision)
+        if decision == "rejected":
+            defects.add((row["channel"], row["issue"], row["candidate_sha256"]))
+    by_model = {}
+    for (channel, model, _), outcomes in sorted(decisions.items()):
+        counts = by_model.setdefault((channel, model), Counter())
+        counts[next(iter(outcomes)) if len(outcomes) == 1 else "conflicting"] += 1
+    reasons = Counter((channel, issue) for channel, issue, _ in defects)
+    return {"modelDecisions": [{"channel": channel, "model": model, **counts}
+                               for (channel, model), counts in by_model.items()],
+            "rejectionReasons": [{"channel": channel, "issue": issue, "count": n}
+                                 for (channel, issue), n in sorted(reasons.items())]}
+
+
 def evaluate_cases(rows, minimum):
     verified = [row for row in rows if valid(row)]
     development = [row for row in verified if row["partition"] == "development"]
@@ -73,7 +99,7 @@ def evaluate_cases(rows, minimum):
                           "rollback": "Keep the current production prompt.",
                           "requires_owner_approval": True})
     sources = {(r["channel"], r["issue"], r["source_sha256"]) for r in verified}
-    return {"verified_cases": len(sources), "proposals": proposals, "production_modified": False}
+    return {**review_summary(verified), "verified_cases": len(sources), "proposals": proposals, "production_modified": False}
 
 
 def historical_observations(root):

@@ -134,7 +134,7 @@ class ExtractSource(HTMLParser):
             self.parts.append(value)
 
 
-def sources(urls, domains):
+def sources(urls, domains, *, text_limit=15_000):
     records = []
     for url in dict.fromkeys(urls[:5]):
         try:
@@ -142,7 +142,7 @@ def sources(urls, domains):
             raw = request(url, domains, timeout=12, limit=2_500_000)
             parser = ExtractSource()
             parser.feed(raw.decode("utf-8", "replace"))
-            text = " ".join("".join(parser.parts).split())[:15_000]
+            text = " ".join("".join(parser.parts).split())[:text_limit]
             if len(text) < 400:
                 raise ProviderError("source_text_missing")
         except (ProviderError, TypeError, ValueError) as exc:

@@ -2,6 +2,7 @@
 from collections import Counter
 from functools import lru_cache
 import io
+import math
 import json
 from pathlib import Path
 import re
@@ -199,8 +200,18 @@ def duplicate_reason(sha, raw_sha, phash, embedding, hashes, vectors):
     if any(previous in (sha, raw_sha) or (int(phash, 16) ^ int(near, 16)).bit_count() <= 6
            for previous, near in hashes):
         return "image_duplicate"
-    if any(sum(a * b for a, b in zip(embedding, previous)) > .965 for previous in vectors):
-        return "image_semantically_near_duplicate"
+    if any(type(x) not in (int, float) or not math.isfinite(x) for x in embedding):
+        return "image_embedding_invalid"
+    for previous in vectors:
+        if not previous or not embedding:
+            continue  # Historical records may only carry perceptual hashes.
+        if len(embedding) != len(previous):
+            return "image_embedding_incompatible"
+        similarity = sum(a * b for a, b in zip(embedding, previous))
+        if not math.isfinite(similarity):
+            return "image_embedding_invalid"
+        if similarity > .965:
+            return "image_semantically_near_duplicate"
     return None
 
 

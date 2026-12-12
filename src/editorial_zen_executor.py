@@ -623,6 +623,8 @@ class Session:
         if filename.endswith("-qa.json"):
             filename = "reports/" + digest(data) + "/" + filename
         self.save(filename, data)
+        if filename.endswith("/image-qa.json"):
+            self.contact_sheet = json.loads(data)
         if filename.endswith("/qwen-plan.json") and self.channel in LEGENDS_CHANNELS:
             # The paid plan response is already checkpointed. A malformed body must
             # surface as the pipeline's own validation error, not as an uncaught
@@ -707,7 +709,11 @@ class Session:
     def source_records(self, urls, domains):
         prior = self.read("inputs/sources.json")
         if prior is not None:
-            return json.loads(prior)
+            records = json.loads(prior)
+            if (not isinstance(records, list) or not all(isinstance(r, dict) for r in records)
+                    or [r.get("url") for r in records] != list(dict.fromkeys(urls[:5]))):
+                raise CoreBlocked("source_checkpoint_input_changed")
+            return records
         records = sources(urls, domains)
         if len(records) >= 2 and all(row["status"] == "accessible" for row in records):
             self.save("inputs/sources.json", json_bytes(records))
@@ -963,6 +969,19 @@ class Session:
         from .editorial_enhancements import readability
         from .editorial_review import canonical
 
+        contact = getattr(self, "contact_sheet", {})
+        reviewed = contact.get("accepted_images", [])
+        hashes = [row.get("sha256") for row in rows]
+        image_review = (contact.get("status") == "passed" and len(rows) in (7, 8)
+                        and all(isinstance(h, str) and re.fullmatch(r"[a-f0-9]{64}", h) for h in hashes)
+                        and len(set(hashes)) == len(rows) and isinstance(reviewed, list)
+                        and all(isinstance(r, dict) for r in reviewed)
+                        and [r.get("sha256") for r in reviewed] == hashes)
+        review = contact.get("qwen") or {}
+        report["contact_sheet"] = {
+            "reviewed_set_matches": image_review,
+            "advisory_passed": review.get("passed") is True and review.get("issues") == [],
+            "suggested_cover": review.get("best_cover_slot")}
         self.quality_report = report
         report["readability"] = readability({"channel": self.channel,
                                                "body_html": "<p>" + escape(canonical(report["article"])) + "</p>"})
@@ -991,7 +1010,7 @@ class Session:
                   "rights": all(seed_verified if row.get("model") == MODELS["image"] else
                                 row.get("rights_status") in {"license_metadata_verified",
                                                              "original_programmatic_graphic"} for row in rows),
-                  "image_review": True}
+                  "image_review": image_review}
         if self.channel in CINEMA_CHANNELS:
             del checks["rights"]
             evidence = json.loads(self.read("inputs/cinema-evidence.json"))
@@ -1021,6 +1040,11 @@ class Session:
                 self.article, "qa", {"status": "blocked", "reason": "quality_gate_incomplete",
                                      "checks": statuses}), change=True)
             raise CoreBlocked("quality_gate_incomplete")
+        # Advisory notes are visible separately from mandatory image checks.
+        if not report["contact_sheet"]["advisory_passed"]:
+            statuses["contact_sheet_advisory"] = "pending"
+        if type(review.get("best_cover_slot")) is int and 0 < review["best_cover_slot"] < len(rows):
+            statuses["alternative_cover_" + str(review["best_cover_slot"])] = "pending"
         self.pass_stage("qa", statuses)
         self.permit("package")
 

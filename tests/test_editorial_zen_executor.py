@@ -242,12 +242,12 @@ class ExecutorTest(unittest.TestCase):
                 "items": [{"channel": "science", "count": 1}], "day": None, "instructions": ""}}), change=True)
         record = {"url": "https://www.usgs.gov/synthetic", "status": "accessible",
                   "text": "Synthetic source. Water is solid."}
-        records = [record, record]
+        records = [record, {**record, "url": "https://www.usgs.gov/synthetic-two"}]
         claim = {"claim": "Water is solid.", "source": "S1", "quote": "Water is solid.", "verdict": "supported"}
         raw = "Synthetic original text."
         corrected = "Synthetic revision. Water is solid."
         plan = {"title": "Synthetic article", "assignment": "Synthetic assignment", "source_topic": "Fixture"}
-        catalogue = [{"title": "Fixture", "angle": "Synthetic", "sources": [record["url"]]}]
+        catalogue = [{"title": "Fixture", "angle": "Synthetic", "sources": [r["url"] for r in records]}]
         resume = {"plan": json.dumps(plan), "draft": raw, "edited": raw, "audit": {"issues": [], "claims": []}}
         posts = []
 
