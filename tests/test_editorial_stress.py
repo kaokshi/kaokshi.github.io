@@ -237,3 +237,19 @@ class Drills(unittest.TestCase):
         self.assertEqual(state["stages"][5]["checks"]["contact_sheet_advisory"],"pending")
         self.assertEqual(state["stages"][5]["checks"]["alternative_cover_2"],"pending")
         self.assertEqual(state["stages"][6]["status"],"not_started")
+
+    def test_expensive_request_uses_previous_comparable_calls(self):
+        def seed(c):
+            for i in range(5):
+                job = "baseline"+str(i)
+                article = job+"/legends/1"
+                c.submit({"id":job,"plan":{"day":None,"items":[{"channel":"legends","count":1}],
+                                          "instructions":""}})
+                c.reserve_call(article+"/plan",article,"plan","new_article",1)
+                c.settle(article+"/plan","1")
+            c.reserve_call(A+"/plan",A,"plan","new_article",3)
+            c.settle(A+"/plan","2.01")
+            return build_receipt(c,JOB)
+        forecast = self.cloud.access(seed)["articles"][0]["forecast"]
+        self.assertEqual(forecast["unusualRequests"],1)
+        self.assertEqual(forecast["largestUnusualRub"],"2.01")

@@ -29,6 +29,7 @@ function cleanReport(d,job,now){
   if(slots!==undefined&&(!Array.isArray(slots)||slots.length>8||slots.some((x,i)=>!Number.isInteger(x)||x<0||x>7||i>0&&x<=slots[i-1])))return null;
   const f=a.forecast;
   if(f!==undefined&&(!f||!Number.isSafeInteger(f.sampleSize)||f.sampleSize<0||!money(f.pendingRub)||
+   (f.unusualRequests!==undefined&&(!Number.isSafeInteger(f.unusualRequests)||f.unusualRequests<1||!money(f.largestUnusualRub)))||
    (f.suggestedCoverSlot!==undefined&&(!Number.isInteger(f.suggestedCoverSlot)||f.suggestedCoverSlot<1||
     !slots?.includes(f.suggestedCoverSlot)))||
    (f.typicalRub!==undefined&&(!money(f.typicalRub)||f.sampleSize<3||typeof f.highCost!=="boolean"))||
@@ -36,6 +37,7 @@ function cleanReport(d,job,now){
    (f.blockedMinutes!==undefined&&(!Number.isSafeInteger(f.blockedMinutes)||f.blockedMinutes<0||
     !clean.some(s=>["failed","blocked"].includes(s.status))))))return null;
   const forecast=f&&{sampleSize:f.sampleSize,pendingRub:f.pendingRub,
+   ...(f.unusualRequests!==undefined?{unusualRequests:f.unusualRequests,largestUnusualRub:f.largestUnusualRub}:{}),
    ...(f.contactSheetReview===true?{contactSheetReview:true}:{}),
    ...(f.suggestedCoverSlot!==undefined?{suggestedCoverSlot:f.suggestedCoverSlot}:{}),
    ...(f.typicalRub!==undefined?{typicalRub:f.typicalRub,highCost:f.highCost}:{}),

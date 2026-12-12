@@ -14,6 +14,8 @@ export function reportEvents(old,next){
    events.push({id:a.id+":visual",label:name+" · есть замечания к серии изображений"});
   if(a.forecast?.suggestedCoverSlot&&a.forecast.suggestedCoverSlot!==prev?.forecast?.suggestedCoverSlot)
    events.push({id:a.id+":cover",label:name+" · кандидат на обложку №"+(a.forecast.suggestedCoverSlot+1)});
+  if(a.forecast?.unusualRequests>(prev?.forecast?.unusualRequests??0))
+   events.push({id:a.id+":unusual",label:name+" · дорогих запросов "+a.forecast.unusualRequests+" · максимум "+a.forecast.largestUnusualRub+" ₽"});
   if(a.forecast?.highCost&&!prev?.forecast?.highCost)events.push({id:a.id+":cost",label:name+" · расходы превысили двойную медиану канала"});
   if(a.forecast?.blockedMinutes>=30&&!(prev?.forecast?.blockedMinutes>=30))events.push({id:a.id+":delay",label:name+" · остановка длится не менее 30 минут"});
   const passed=a.stages.filter(s=>s.status==="passed").length;

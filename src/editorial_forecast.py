@@ -2,14 +2,40 @@
 from collections import defaultdict
 from decimal import Decimal
 from statistics import median
+import re
+import json
 
 from .editorial_zen_core import STAGES, amount
 
 
 def estimates(core, snapshot, job_id, now):
     pending = defaultdict(Decimal)
-    for article, main, reserve in core.db.execute("SELECT article,main,reserve FROM spend WHERE actual IS NULL"):
-        pending[article] += amount(main) + amount(reserve)
+    profiles = {}
+    for key, raw in core.db.execute("SELECT id,intent FROM jobs"):
+        plan = json.loads(raw)
+        models = plan.get("editorialSettings", {}).get("models", {})
+        profiles[key] = (models.get("hash"), plan.get("lengthPolicy", "v1"))
+    recent = defaultdict(list)
+    alerts = defaultdict(list)
+    # Compare only earlier charges of the same kind. Keep corrections separate
+    # from generation and do not mix the prices of different channel lanes.
+    for article, op, stage, reason, main, reserve, actual in core.db.execute(
+            "SELECT article,id,stage,reason,main,reserve,actual FROM spend ORDER BY rowid"):
+        if actual is None:
+            pending[article] += amount(main) + amount(reserve)
+            continue
+        price = amount(actual)
+        if not price:
+            continue
+        step = re.sub(r"^image-[0-9]{2}-", "image-", op.rsplit("/", 1)[-1])
+        owner, channel, _ = article.split("/")
+        peers = recent[profiles.get(owner), channel, stage, reason, step]
+        if owner == job_id and len(peers) >= 5:
+            center = median(peers[-30:])
+            deviation = median(abs(x-center) for x in peers[-30:])
+            if price > max(2 * center, center + 3 * deviation):
+                alerts[article].append(price)
+        peers.append(price)
     samples = defaultdict(list)
     for job in snapshot["jobs"]:
         if job["id"] == job_id:
@@ -28,6 +54,9 @@ def estimates(core, snapshot, job_id, now):
         key = article["id"]
         history = samples[key.split("/")[1]]
         row = result[key] = {"sampleSize": len(history), "pendingRub": format(pending.get(key, 0), "f")}
+        if alerts[key]:
+            row["unusualRequests"] = len(alerts[key])
+            row["largestUnusualRub"] = format(max(alerts[key]), "f")
         qa = next(s for s in article["stages"] if s["id"] == "qa")
         checks = qa.get("checks", {})
         if checks.get("contact_sheet_advisory") == "pending":
