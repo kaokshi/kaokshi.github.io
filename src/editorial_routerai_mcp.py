@@ -28,6 +28,7 @@ def rpc(method, params, ident=None):
         raise SystemExit("MCP HTTP status "+str(exc.code)) from None
     except Exception:
         raise SystemExit("MCP transport or parsing failure") from None
+    if not isinstance(obj, dict) or obj.get("id") != ident: raise SystemExit("MCP reply mismatch")
     if "error" in obj: raise SystemExit("MCP RPC rejected: "+method)
     return obj.get("result",{})
 
@@ -79,8 +80,20 @@ def read_generation_receipt(receipt, call=rpc):
     return read_generation(receipt.get("generationId"), call=call)
 
 
+def initialize_reader():
+    global token, version, session
+    session = None
+    token=os.environ.get("ROUTERAI_MCP_TOKEN","")
+    if not token.startswith("rmcp_"):
+        raise SystemExit("MCP token absent or invalid format")
+    init=rpc("initialize", {"protocolVersion":version,"capabilities":{},"clientInfo":{"name":"zen-finance-readonly","version":"1.0"}},1)
+    version=init.get("protocolVersion",version)
+    rpc("notifications/initialized", {})
+    names={t["name"] for t in rpc("tools/list",{},2).get("tools",[])}
+    return names
+
+
 def main():
-    global token, version
     import argparse
     from datetime import date
     p=argparse.ArgumentParser()
@@ -89,13 +102,7 @@ def main():
     p.add_argument("--to-date", default="2026-11-27")
     p.add_argument("--receipt", help="Local private generation receipt JSON file")
     args=p.parse_args()
-    token=os.environ.get("ROUTERAI_MCP_TOKEN","")
-    if not token.startswith("rmcp_"):
-        raise SystemExit("MCP token absent or invalid format")
-    init=rpc("initialize", {"protocolVersion":version,"capabilities":{},"clientInfo":{"name":"zen-finance-readonly","version":"1.0"}},1)
-    version=init.get("protocolVersion",version)
-    rpc("notifications/initialized", {})
-    names={t["name"] for t in rpc("tools/list",{},2).get("tools",[])}
+    names = initialize_reader()
     name={"balance":"get_balance","statement":"get_statement","audit":"get_statement","generation":"get_generation"}[args.mode]
     if name not in names: raise SystemExit("Required tool unavailable")
     if args.mode=="generation":

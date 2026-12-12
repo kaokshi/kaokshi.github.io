@@ -178,6 +178,7 @@ class GitHubStore:
         receipt = self.api("/contents/" + path, payload).get("content") or {}
         if receipt.get("path") != path or receipt.get("sha") != blob_sha(data):
             raise CoreBlocked("cloud_write_receipt_invalid")
+        return receipt["sha"]
 
     def _remember_immutable(self, name, sha):
         if not self._profile_storage or name == STATE:

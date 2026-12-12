@@ -91,22 +91,26 @@ def threshold_review(results):
     diagnostics = {}
     for name in MODEL_A:
         item = results.get(name, {})
-        data = item.get("data") if isinstance(item, dict) else None
+        if not isinstance(item, dict):
+            item = {}
+        data = item.get("data")
         value = data.get("score_percent") if isinstance(data, dict) else None
         complete = (item.get("status") == "completed"
                     and isinstance(value, (int, float)) and not isinstance(value, bool)
-                    and math.isfinite(value) and 0 <= value <= 100)
+                    and 0 <= value <= 100 and data.get("skipped") is not True)
         diagnostics[name] = {
             "status": item.get("status", "unavailable"),
             "index_0_100": round(value, 2) if complete else None,
             "unit": "uncalibrated_model_diagnostic",
         }
     item = results.get("ai_accent_detector", {})
-    data = item.get("data") if isinstance(item, dict) else None
+    if not isinstance(item, dict):
+        item = {}
+    data = item.get("data")
     accent = data.get("ai_accent_score") if isinstance(data, dict) else None
     accent_ok = (item.get("status") == "completed"
                  and isinstance(accent, (int, float)) and not isinstance(accent, bool)
-                 and math.isfinite(accent) and 0 <= accent <= 1)
+                 and 0 <= accent <= 1 and data.get("skipped") is not True)
     diagnostics["ai_accent_detector"] = {
         "status": item.get("status", "unavailable"),
         "index_0_100": round(accent * 100, 2) if accent_ok else None,

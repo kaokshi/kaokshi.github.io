@@ -79,7 +79,8 @@ def recovery_status(core, article):
     rows = core.check_stage(article, stage)
     result = json.loads(rows.get(stage, "{}"))
     slots = [r[0] for r in core.db.execute("SELECT slot FROM images WHERE article=? ORDER BY slot", (article,))]
-    missing = [i for i in range(7) if i not in slots]
+    expected = 8 if 7 in slots or "slot_7" in result.get("checks", {}) else 7
+    missing = [i for i in range(expected) if i not in slots]
     base = {"stage": stage, "modeRevision": plan["modeRevision"], "acceptedImageSlots": slots, "missingImageSlots": missing}
     if result.get("status") not in ("failed", "blocked"):
         return {**base, "status": "ready", "reason": None}

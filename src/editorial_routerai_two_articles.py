@@ -706,6 +706,10 @@ def visual_passes(verdict, hard_issues, *, has_pixels):
     Policy v2 orders (from 29 Nov 2026): the reviewer's explicit pass decides; minor
     notes in "issues" are kept in the report and do not override the pass.
     """
+    if not isinstance(verdict, dict) or not isinstance(verdict.get("issues"), list):
+        return False
+    if any(not isinstance(issue, str) or not issue.strip() for issue in verdict["issues"]):
+        return False
     if active_policy() != "v1":
         return (has_pixels and not hard_issues and verdict.get("passed") is True
                 and isinstance(verdict.get("issues"), list) and isinstance(verdict.get("evidence"), str)

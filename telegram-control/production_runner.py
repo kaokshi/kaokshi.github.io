@@ -66,8 +66,14 @@ def recover_recorded_response(core, account, lane=None):
     if raw is None:
         # A provider charge might have occurred. Only an owner reconciliation can clear it.
         raise CoreBlocked("financial_reconciliation_required")
-    response = json.loads(raw)
-    actual = response["answer"]["usage"]["cost"]
+    if lane is not None and article.split("/")[1:2] != [lane]:
+        raise CoreBlocked("account_hold_invalid")
+    try:
+        from decimal import Decimal
+        response = json.loads(raw, parse_float=Decimal)
+        actual = amount(response["answer"]["usage"]["cost"])
+    except (ValueError, KeyError, TypeError, CoreBlocked):
+        raise CoreBlocked("financial_reconciliation_required") from None
     core.access(lambda c: c.settle(op, actual), change=True)
     if lane is None:
         account("close", hold["id"], op, "settled")

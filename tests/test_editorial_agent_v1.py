@@ -8,11 +8,14 @@ sys.path.insert(0,str(Path(__file__).resolve().parents[1]/"src"))
 import editorial_agent_v1 as agent
 import editorial_ai_check as ai
 
-def data(text="Текст статьи"):
+def data(text="Текст статьи", score=91):
     a={"slug":"legends-test","channel":"legends","body_html":"<p>"+text+"</p>"}
-    score=91
+    # Synthetic diagnostics with the same shape as evaluate().
+    checks = {name: {"status": "completed", "data": {"score_percent": score}}
+              for name in agent.MODEL_A}
+    checks["ai_accent_detector"] = {"status": "completed", "data": {"ai_accent_score": 0.1}}
     r={"article_slug":a["slug"],"text_sha256":agent.article_digest(a),
-       "all_checks_completed":True,"checks":{m:{"status":"completed"} for m in (*agent.MODEL_A,"ai_accent_detector")},
+       "all_checks_completed":True,"checks":checks,
        "editorial_threshold":{"model_a_index_0_100":score}}
     return a,r
 
@@ -22,6 +25,26 @@ def attempt(stage,before,after):
             "substantive_changes":["Исправлена конкретная логическая ошибка"]}
 
 class AgentTests(unittest.TestCase):
+    def test_invalid_revision_chains(self):
+        for versions in (["ab", "bc", "bd"], ["ab", "ba"], ["za"], ["aB", "ba"]):
+            with self.subTest(versions=versions), self.assertRaises(ValueError):
+                agent.validate_history([attempt("agent", a * 64, b * 64) for a, b in versions])
+
+    def test_empty_object_is_not_history(self):
+        with self.assertRaises(ValueError):
+            agent.route(*data(), history={})
+
+    def test_incomplete_or_inconsistent_diagnostics(self):
+        for key, value in (("checks", None), ("editorial_threshold", []),
+                           ("modernbert", None), ("transformer", {"status": "completed"}),
+                           ("lightgbm", {"status": "completed", "data": {"score_percent": 0}}),
+                           ("ai_accent_detector", {"status": "completed", "data": {}})):
+            article, report = data()
+            target = report if key in report else report["checks"]
+            target[key] = value
+            with self.subTest(key=key):
+                self.assertEqual(agent.route(article, report)["decision"], "incomplete_or_stale_checks")
+
     def test_first_attempt(self):
         a,r=data()
         x=agent.route(a,r,substantive_issues=["Нарушена логика истории"])
@@ -57,8 +80,7 @@ class AgentTests(unittest.TestCase):
         r["text_sha256"]="f"*64
         self.assertEqual(agent.route(a,r)["decision"],"incomplete_or_stale_checks")
     def test_zero_and_eighty_not_trigger(self):
-        a,r=data()
-        r["editorial_threshold"]["model_a_index_0_100"]=80
+        a,r=data(score=80)
         self.assertEqual(agent.route(a,r)["decision"],"other_editorial_checks_required")
     def test_paused_cinema(self):
         a,r=data()

@@ -39,6 +39,14 @@ def fixture():
 
 
 class TransferTest(unittest.TestCase):
+    def test_table_cannot_be_silently_dropped(self):
+        doc = Document(io.BytesIO(fixture()))
+        doc.add_table(rows=1, cols=1)
+        raw = io.BytesIO()
+        doc.save(raw)
+        with self.assertRaisesRegex(ValueError, "unsupported_table"):
+            single_article_html(raw.getvalue(), 7)
+
     def test_legends_html_omits_only_decorative_word_image_labels(self):
         doc = Document(io.BytesIO(fixture()))
         image = next(p for p in doc.paragraphs if p._p.xpath(".//a:blip"))

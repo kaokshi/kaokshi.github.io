@@ -65,6 +65,38 @@ class RoutingTests(unittest.TestCase):
         self.assertLess(result["risk_score"], 20)
         self.assertFalse(result["publication_authorized"])
 
+    def test_identical_image_bytes_under_different_names(self):
+        first, second = (self.root / name for name in self.article["image_files"][:2])
+        second.write_bytes(first.read_bytes())
+        result = route.decide(self.article, self.make_evidence(self.article, 5))
+        self.assertIn("images_count_or_duplicate", result["blockers"])
+
+    def test_image_limit_and_malformed_references(self):
+        for extra in (["content/assets/8.jpg", "content/assets/9.jpg"], [{}]):
+            with self.subTest(extra=extra):
+                article = dict(self.article, image_files=self.article["image_files"] + extra)
+                for name in extra:
+                    if isinstance(name, str):
+                        (self.root / name).write_bytes(name.encode())
+                result = route.decide(article, self.evidence)
+                self.assertIn("images_count_or_duplicate", result["blockers"])
+
+    def test_broken_classifier_cannot_contribute_to_average(self):
+        for check in (None, {"status": "error", "score_percent": 99}):
+            self.evidence["ai"]["checks"]["modernbert"] = check
+            result = route.decide(self.article, self.evidence)
+            self.assertIn("ai_check_incomplete", result["blockers"])
+            self.assertIsNone(result["model_a_index_0_100"])
+
+    def test_duplicate_claims_and_malformed_verifications(self):
+        claim = {"id": "c1", "source_urls": ["https://example.org/1"]}
+        self.assertTrue(route.claims_covered([claim], ["c1"]))
+        self.assertFalse(route.claims_covered([claim, claim], ["c1"]))
+        self.assertFalse(route.claims_covered([claim, claim], ["c1", "c1"]))
+        self.assertFalse(route.claims_covered([claim], [{}]))
+        for url in (" ", "https://", "https://[", "https://example.org:invalid", "no-url"):
+            self.assertFalse(route.claims_covered([dict(claim, source_urls=[url])], ["c1"]))
+
     def test_above_score_routes_to_human(self):
         self.evidence["style_warning_count"] = 7
         result = route.decide(self.article, self.evidence)

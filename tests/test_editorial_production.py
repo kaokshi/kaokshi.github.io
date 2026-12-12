@@ -130,6 +130,15 @@ class ProductionTests(unittest.TestCase):
         report = evaluate_cases(development + holdout + [case(2, "holdout")], 20)
         self.assertEqual(report["proposals"][0]["status"], "candidate_improved")
         self.assertEqual(report["proposals"][0]["held_out_cases"], 5)
+        # A development source stays excluded even when the holdout arrives first.
+        reverse = evaluate_cases([case(2, "holdout")] + holdout + development, 20)
+        self.assertEqual(reverse["proposals"], report["proposals"])
+        repeated = [dict(row, article_id="single") for row in holdout]
+        self.assertEqual(evaluate_cases(development + repeated, 20)["proposals"][0]["status"],
+                         "independent_holdout_pending")
+        conflicting = holdout + [case(20, "holdout", regression=True)]
+        self.assertEqual(evaluate_cases(development + conflicting, 20)["proposals"][0]["status"],
+                         "rejected_regression")
         holdout[0]["regression"] = True
         self.assertEqual(evaluate_cases(development + holdout, 20)["proposals"][0]["status"],
                          "rejected_regression")

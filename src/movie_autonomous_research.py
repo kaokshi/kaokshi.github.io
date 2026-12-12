@@ -165,6 +165,34 @@ def movie_sources(task, payload, *, get_json=fetch_json):
     extract = page.get("extract", "") if isinstance(page, dict) else ""
     match = re.search(r"(?ms)^==\s*(?:Сюжет|Содержание)\s*==\s*(.*?)(?=^==\s*[^=]|\Z)", extract)
     plot = match.group(1).strip() if match else ""
+    movie_name, directors, cast, cast_roles, fact_lines = identity_lines(qid, movie, title, years, get_json)
+    identity_url = "https://www.wikidata.org/wiki/" + qid
+    plot_url = "https://ru.wikipedia.org/wiki/" + quote(wiki_title.replace(" ", "_"))
+    return {
+        "status": "source_documents_retrieved_not_plot_verified",
+        "film": {"qid": qid, "title": movie_name,
+                 "title_ru": movie.get("labels", {}).get("ru", {}).get("value"),
+                 "original_title": (movie.get("claims", {}).get("P1476") or [{}])[0]
+                     .get("mainsnak", {}).get("datavalue", {}).get("value", {}).get("text")
+                     or movie.get("labels", {}).get("en", {}).get("value") or movie_name,
+                 "imdb_id": (movie.get("claims", {}).get("P345") or [{}])[0]
+                     .get("mainsnak", {}).get("datavalue", {}).get("value"),
+                 "years": years, "release_dates": release_dates(movie),
+                 "directors": directors, "cast": cast, "cast_roles": cast_roles,
+                 "wikipedia_title": wiki_title},
+        "documents": [
+            {"url": identity_url, "title": "Wikidata: " + movie_name,
+             "text": "\n".join(fact_lines), "kind": "secondary"},
+            {"url": plot_url, "title": "Описание сюжета: " + wiki_title,
+             "text": plot[:18000], "kind": "secondary"},
+        ],
+        "plot_events_verified_against_film": False,
+        "character_roles_verified": False,
+        "publication_authorized": False,
+    }
+
+
+def identity_lines(qid, movie, title, years, get_json):
     # P453 is a character-role qualifier of an individual cast (P161) claim,
     # not an actor name. Keep the mapping attached to its actual actor statement.
     cast_claims = movie.get("claims", {}).get("P161", [])[:8]
@@ -201,27 +229,4 @@ def movie_sources(task, payload, *, get_json=fetch_json):
     if cast_roles:
         fact_lines.append("Актёры и роли по отдельным утверждениям Wikidata P161/P453 (возможны ошибки): " +
                           "; ".join(row["actor"] + " — " + row["character"] for row in cast_roles))
-    identity_url = "https://www.wikidata.org/wiki/" + qid
-    plot_url = "https://ru.wikipedia.org/wiki/" + quote(wiki_title.replace(" ", "_"))
-    return {
-        "status": "source_documents_retrieved_not_plot_verified",
-        "film": {"qid": qid, "title": movie_name,
-                 "title_ru": movie.get("labels", {}).get("ru", {}).get("value"),
-                 "original_title": (movie.get("claims", {}).get("P1476") or [{}])[0]
-                     .get("mainsnak", {}).get("datavalue", {}).get("value", {}).get("text")
-                     or movie.get("labels", {}).get("en", {}).get("value") or movie_name,
-                 "imdb_id": (movie.get("claims", {}).get("P345") or [{}])[0]
-                     .get("mainsnak", {}).get("datavalue", {}).get("value"),
-                 "years": years, "release_dates": release_dates(movie),
-                 "directors": directors, "cast": cast, "cast_roles": cast_roles,
-                 "wikipedia_title": wiki_title},
-        "documents": [
-            {"url": identity_url, "title": "Wikidata: " + movie_name,
-             "text": "\n".join(fact_lines), "kind": "secondary"},
-            {"url": plot_url, "title": "Описание сюжета: " + wiki_title,
-             "text": plot[:18000], "kind": "secondary"},
-        ],
-        "plot_events_verified_against_film": False,
-        "character_roles_verified": False,
-        "publication_authorized": False,
-    }
+    return movie_name, directors, cast, cast_roles, fact_lines

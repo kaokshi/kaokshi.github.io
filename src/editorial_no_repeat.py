@@ -115,6 +115,10 @@ def topic_duplicate_reason(channel, topic, prior_titles=()):
             return "near_previous_title"
         known=words(old)
         if len(proposed)>=2 and len(known)>=2:
+            # Reordered titles can acquire a short subtitle without changing the subject.
+            if (min(len(proposed), len(known)) >= 4 and (proposed <= known or known <= proposed)
+                    and abs(len(proposed) - len(known)) <= 2):
+                return "near_previous_topic"
             union=len(proposed|known)
             if union and len(proposed&known)/union>=0.67:
                 return "near_previous_topic"

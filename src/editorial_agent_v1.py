@@ -8,11 +8,10 @@ No operation publishes, activates RSS, or changes article source.
 import argparse
 from hashlib import sha256
 import json
-import math
+import re
 from pathlib import Path
-from editorial_ai_check import extract_text
+from editorial_ai_check import MODEL_A, extract_text, threshold_review
 
-MODEL_A = ("modernbert", "lightgbm", "transformer")
 THRESHOLD = 80.0
 POLICY = json.loads((Path(__file__).resolve().parents[1] / "config" /
                      "ai_revision_policy.json").read_text(encoding="utf-8"))
@@ -36,11 +35,14 @@ def validate_ai_report(article, report):
         return None
     if report.get("all_checks_completed") is not True:
         return None
-    if not all(report.get("checks", {}).get(name, {}).get("status") == "completed"
-               for name in (*MODEL_A, "ai_accent_detector")):
+    checks = report.get("checks")
+    summary = report.get("editorial_threshold")
+    if not isinstance(checks, dict) or not isinstance(summary, dict):
         return None
-    score = report.get("editorial_threshold", {}).get("model_a_index_0_100")
-    if isinstance(score, bool) or not isinstance(score, (int, float)) or not math.isfinite(score) or not 0 <= score <= 100:
+    score = summary.get("model_a_index_0_100")
+    if isinstance(score, bool) or not isinstance(score, (int, float)):
+        return None
+    if threshold_review(checks)["model_a_index_0_100"] != score:
         return None
     return float(score)
 
@@ -57,12 +59,16 @@ def validate_history(history):
     if "assistant" in stages and stages.count("agent") != MAX_AGENT:
         raise ValueError("Assistant stage requires exhaustion of the agent stage")
     digests = set()
+    previous = None
     for entry in history:
         before, after = entry.get("before_text_sha256"), entry.get("after_text_sha256")
-        if not (isinstance(before, str) and isinstance(after, str) and len(before)==64 and len(after)==64):
+        if not all(isinstance(h, str) and re.fullmatch(r"[0-9a-f]{64}", h) for h in (before, after)):
             raise ValueError("Missing immutable pre/post revision hashes")
         if before == after:
             raise ValueError("Unchanged text cannot count as a revision attempt")
+        if previous is not None and before != previous:
+            raise ValueError("History revisions are not chained")
+        digests.add(before)
         if after in digests:
             raise ValueError("Repeated text version")
         if not isinstance(entry.get("ai_report_ref"), str) or not entry["ai_report_ref"].strip():
@@ -71,14 +77,14 @@ def validate_history(history):
             raise ValueError("Changed text requires all fresh model checks")
         if not isinstance(entry.get("substantive_changes"), list) or not entry["substantive_changes"] or not all(isinstance(x,str) and x.strip() for x in entry["substantive_changes"]):
             raise ValueError("Each attempt needs real, documented editorial changes")
-        if digests and before not in digests:
-            raise ValueError("History revisions are not chained")
+        previous = after
         digests.add(after)
     return stages
 
 def route(article, report, history=None, substantive_issues=None):
     """Fail closed; a score alone never proves bad writing."""
-    history = history or []
+    if history is None:
+        history = []
     stages = validate_history(history)
     current = article_digest(article)
     common = {"schema": "zen-editorial-agent-routing-v1",
