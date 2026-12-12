@@ -1,0 +1,8 @@
+[Unit]
+Description=Verify a private ZEN CORE snapshot and trial restore
+
+[Service]
+Type=oneshot
+EnvironmentFile=%h/.config/zen-ledger-backup.env
+UMask=0077
+ExecStart=/bin/sh -ec 'cd "$$ZEN_CODE" && exec python3 -m src.editorial_ledger_audit "$$ZEN_LEDGER" --backup-dir "$$ZEN_BACKUPS"'

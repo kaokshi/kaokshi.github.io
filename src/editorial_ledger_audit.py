@@ -1,4 +1,4 @@
-"""Offline inspection, verified snapshot and restore of a private ledger checkout."""
+"""Inspect and restore a private ledger. RouterAI reads require explicit opt-in."""
 import argparse
 from collections import Counter
 from contextlib import closing
@@ -7,6 +7,7 @@ import json
 import os
 from pathlib import Path
 import sqlite3
+from tempfile import TemporaryDirectory
 
 from .editorial_memory import digest
 from .editorial_zen_core import Core, CoreBlocked, amount
@@ -42,7 +43,35 @@ def copy_verified(source, target, expected):
         raise CoreBlocked("ledger_copy_failed")
 
 
-def compare(core, root, statement):
+def verified_backup(source, directory):
+    """Deduplicate by hash and verify a trial restore even for an existing copy."""
+    directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+    sha = digest(checked_bytes(source))
+    target = directory / (sha + ".sqlite")
+    with TemporaryDirectory(dir=directory) as tmp:
+        if not target.exists():
+            staged = Path(tmp) / "snapshot.sqlite"
+            copy_verified(source, staged, sha)
+            try:
+                os.link(staged, target)
+            except FileExistsError:
+                pass
+        copy_verified(target, Path(tmp) / "restored.sqlite", sha)
+    return sha
+
+
+def fetch_generation(rec):
+    from .editorial_routerai_mcp import read_generation_receipt
+    row = read_generation_receipt(rec)
+    if row.get("id") != rec["generationId"]:
+        raise CoreBlocked("provider_generation_mismatch")
+    # Missing finality or currency must remain unverified.
+    return {"generationId": row["id"], "provider": "RouterAI", "model": row.get("model"),
+            "currency": row.get("currency"), "billingFinal": row.get("billingFinal"),
+            "actualRub": row.get("cost")}
+
+
+def compare(core, root, statement, *, lookup=None):
     """Match normalized final RUB entries to immutable receipts. Never book a charge."""
     if not isinstance(statement, list) or not all(
             isinstance(row, dict) and isinstance(row.get("generationId"), str)
@@ -72,6 +101,10 @@ def compare(core, root, statement):
             continue
         key = rec["generationId"]
         row = entries.get(key)
+        if lookup and counts[key] == 1:
+            row = lookup(rec)
+            if row.get("generationId") != key:
+                raise CoreBlocked("provider_generation_mismatch")
         if counts[key] != 1:
             item["match"] = "ambiguous_receipt"
         elif not row:
@@ -90,7 +123,10 @@ def compare(core, root, statement):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("ledger", type=Path)
-    parser.add_argument("--statement", type=Path)
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--statement", type=Path)
+    mode.add_argument("--routerai-readonly", action="store_true")
+    parser.add_argument("--backup-dir", type=Path)
     parser.add_argument("--details", action="store_true")
     parser.add_argument("--copy-to", type=Path)
     parser.add_argument("--expected-sha256")
@@ -102,10 +138,16 @@ def main():
         if digest(raw) != args.expected_sha256:
             raise CoreBlocked("ledger_digest_changed")
         copy_verified(args.ledger, args.copy_to, args.expected_sha256)
+    if args.backup_dir and verified_backup(args.ledger, args.backup_dir) != digest(raw):
+        raise CoreBlocked("ledger_digest_changed")
+    if args.routerai_readonly:
+        from .editorial_routerai_mcp import initialize_reader
+        if "get_generation" not in initialize_reader():
+            raise CoreBlocked("provider_lookup_unavailable")
     statement = json.loads(args.statement.read_bytes(), parse_float=Decimal) if args.statement else []
     core = Core(":memory:", checkpoint=raw)
     with closing(core.db):
-        report = compare(core, args.ledger.parent, statement)
+        report = compare(core, args.ledger.parent, statement, lookup=fetch_generation if args.routerai_readonly else None)
     if not args.details:
         report = {"entries": report["entries"], "articles": len(report["articleCosts"]),
                   "matches": Counter(item["match"] for item in report["pending"]),
