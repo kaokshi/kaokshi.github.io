@@ -9,10 +9,10 @@ import io
 from zipfile import ZipFile
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from document_delivery import send_document
+from document_delivery import send_document, send_once
 from src.editorial_dzen_transfer import transfer_zip, single_article_html
 from src.editorial_memory import digest, json_bytes
-from src.editorial_zen_cloud import CloudCore, GitHubStore, Conflict
+from src.editorial_zen_cloud import CloudCore, GitHubStore
 from src.editorial_zen_core import (STAGES, CoreBlocked, MAX_ARTICLES_PER_ORDER)
 
 REQUEST = "dzen-transfer/request.json"
@@ -50,21 +50,9 @@ def deliver_transfer_documents(store, articles, job, token, owner, *, send=send_
         store.immutable(dest+"manifest.json", json_bytes({"article": article["id"],
             "sha256": digest(package), "source_docx_sha256": digest(word), "images": manifest["images"],
             "live_dzen_verified": False, "publication_authorized": False}))
-        claim = {"status": "sending", "sha256": digest(package)}
-        try:
-            store.write(dest+"telegram.json", json_bytes(claim), None)
-        except Conflict:
-            counts["unconfirmed"] += 1
-            continue
-        _, revision = store.read(dest+"telegram.json")
-        try:
-            filename = f"{match[1]}-{match[2]}-article-v4.html" if single_file else f"{match[1]}-{match[2]}-dzen-v3.zip"
-            mid = send(token, owner, filename, package)
-        except (OSError, ValueError, CoreBlocked):
-            counts["unconfirmed"] += 1
-            continue
-        store.write(dest+"telegram.json", json_bytes({**claim, "status": "sent", "message_id": mid}), revision)
-        counts["sent"] += 1
+        filename = f"{match[1]}-{match[2]}-article-v4.html" if single_file else f"{match[1]}-{match[2]}-dzen-v3.zip"
+        confirmed = send_once(store, dest+"telegram.json", token, owner, filename, package, send)
+        counts["sent" if confirmed else "unconfirmed"] += 1
     return counts
 
 

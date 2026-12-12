@@ -416,6 +416,46 @@ class DocumentDeliveryTest(unittest.TestCase):
         runner.deliver_documents(self.store, articles, self.job, self.token, self.owner, send=send)
         self.assertEqual(len(calls), 1)
 
+    def test_lost_claim_response_requires_own_claim(self):
+        from unittest.mock import Mock, patch
+        from src.editorial_zen_cloud import StorageUnavailable
+        write = self.store.write
+        for own in (False, True):
+            self.store.data.pop(self.prefix + "telegram.json", None)
+            send = Mock(return_value=123)
+            def flaky(key, raw, revision):
+                if not revision:
+                    other = json.dumps({**json.loads(raw), "claim_id": "other"}).encode()
+                    write(key, raw if own else other, revision)
+                    raise StorageUnavailable("synthetic_timeout")
+                return write(key, raw, revision)
+            with patch.object(self.store, "write", side_effect=flaky):
+                args = (self.store, [self.article], self.job, self.token, self.owner)
+                result = runner.deliver_documents(*args, send=send)
+                self.assertEqual(result["sent"], int(own))
+                self.assertEqual(send.call_count, int(own))
+
+    def test_lost_receipt_write_response_never_repeats_transport(self):
+        from unittest.mock import Mock, patch
+        from src.editorial_zen_cloud import StorageUnavailable
+        write = self.store.write
+        for committed in (False, True):
+            self.store.data.pop(self.prefix + "telegram.json", None)
+            send = Mock(return_value=123)
+            lost = []
+            def flaky(key, raw, revision):
+                if revision and not lost:
+                    lost.append(True)
+                    if committed:
+                        write(key, raw, revision)
+                    raise StorageUnavailable("synthetic_timeout")
+                return write(key, raw, revision)
+            with patch.object(self.store, "write", side_effect=flaky):
+                args = (self.store, [self.article], self.job, self.token, self.owner)
+                self.assertEqual(runner.deliver_documents(*args, send=send)["sent"], 1)
+                self.assertEqual(runner.deliver_documents(*args, send=send)["sent"], 0)
+                send.assert_called_once()
+
     def test_unknown_delivery_outcome_is_not_resent(self):
         from unittest.mock import Mock
 

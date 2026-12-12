@@ -5,7 +5,7 @@ from urllib.request import Request
 from uuid import uuid4
 
 from src.editorial_memory import digest
-from src.editorial_zen_cloud import Conflict
+from src.editorial_zen_cloud import Conflict, StorageUnavailable
 from src.editorial_zen_core import CoreBlocked, STAGES
 from src.editorial_zen_transport import bridge_opener
 
@@ -22,8 +22,9 @@ def send_document(token, owner, filename, data):
                       headers={"Content-Type": f"multipart/form-data; boundary={boundary}"})
     with bridge_opener().open(request, timeout=45) as response:
         result = json.loads(response.read(100_001))
-    message = result.get("result", {})
-    if (result.get("ok") is not True or message.get("chat", {}).get("id") != int(owner)
+    message = result.get("result") if isinstance(result, dict) else None
+    if (not isinstance(message, dict) or result.get("ok") is not True
+            or not isinstance(message.get("chat"), dict) or message["chat"].get("id") != int(owner)
             or type(message.get("message_id")) is not int or message["message_id"] <= 0):
         raise CoreBlocked("telegram_document_receipt_invalid")
     return message["message_id"]
@@ -52,19 +53,50 @@ def deliver_documents(store, articles, job, token, owner, *, send=send_document)
         if (not raw or receipt.get("sha256") != digest(raw) or receipt.get("article") != article["id"]
                 or receipt.get("publication_authorized") is not False or receipt.get("images") not in (7, 8)):
             raise CoreBlocked("telegram_document_manifest_invalid")
-        claim = {"status": "sending", "sha256": receipt["sha256"]}
-        try:
-            store.write(marker, json.dumps(claim).encode(), None)
-        except Conflict:
-            continue
-        _, revision = store.read(marker)
-        try:
-            message_id = send(token, owner, f"{match[1]}-{match[2]}.docx", raw)
-        except (OSError, ValueError, CoreBlocked):
-            # Telegram may have accepted the document before the connection failed.
-            # Keep the claim until the owner can reconcile it.
-            counts["unconfirmed"] += 1
-            continue
-        store.write(marker, json.dumps({**claim, "status": "sent", "message_id": message_id}).encode(), revision)
-        counts["sent"] += 1
+        name = f"{match[1]}-{match[2]}.docx"
+        confirmed = send_once(store, marker, token, owner, name, raw, send)
+        counts["sent" if confirmed else "unconfirmed"] += 1
     return counts
+
+
+def send_once(store, marker, token, owner, filename, data, send):
+    """Claim before transport. Only the receipt write may be retried."""
+    claim = {"status": "sending", "sha256": digest(data), "claim_id": uuid4().hex}
+    encoded = json.dumps(claim).encode()
+    try:
+        revision = store.write(marker, encoded, None)
+        if revision is None:  # Older store adapters have no write receipt.
+            current, revision = store.read(marker)
+            if current != encoded or not revision:
+                return False
+    except Conflict:
+        return False
+    except StorageUnavailable:
+        # Only this invocation knows its fresh claim ID. A competing claim cannot be adopted.
+        try:
+            current, revision = store.read(marker)
+        except StorageUnavailable:
+            return False
+        if current != encoded or not revision:
+            return False
+    try:
+        message_id = send(token, owner, filename, data)
+    except (OSError, ValueError, CoreBlocked):
+        return False
+    if type(message_id) is not int or message_id <= 0:
+        return False
+    receipt = json.dumps({**claim, "status": "sent", "message_id": message_id}).encode()
+    for _ in range(2):
+        try:
+            store.write(marker, receipt, revision)
+            return True
+        except (Conflict, StorageUnavailable):
+            try:
+                current, version = store.read(marker)
+            except StorageUnavailable:
+                return False
+            if current == receipt:
+                return True
+            if current != encoded or version != revision:
+                return False
+    return False
