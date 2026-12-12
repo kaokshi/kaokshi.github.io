@@ -17,14 +17,22 @@ from .editorial_memory import digest
 
 
 def audit(core):
-    rows = core.db.execute("SELECT id,day,main,reserve,actual FROM spend ORDER BY rowid").fetchall()
+    rows = core.db.execute("SELECT id,article,day,main,reserve,actual FROM spend ORDER BY rowid").fetchall()
     settled = sum((amount(r["actual"]) for r in rows if r["actual"] is not None), Decimal(0))
     bounded = {r[0] for r in core.db.execute("SELECT request FROM bounded_uncertain_charges")}
     pending = [{"operation": r["id"], "day": r["day"],
                 "reservedRub": str(amount(r["main"]) + amount(r["reserve"])),
                 "status": "bounded_uncertain" if r["id"] in bounded else "unsettled"}
                for r in rows if r["actual"] is None]
-    return {"entries": len(rows), "settledRub": str(settled), "pending": pending,
+    costs = {}
+    for row in rows:
+        item = costs.setdefault(row["article"], {"confirmedRub": Decimal(0), "reservedPendingRub": Decimal(0)})
+        if row["actual"] is None:
+            item["reservedPendingRub"] += amount(row["main"]) + amount(row["reserve"])
+        else:
+            item["confirmedRub"] += amount(row["actual"])
+    return {"articleCosts": {key: {k: str(v) for k, v in item.items()} for key, item in costs.items()},
+            "entries": len(rows), "settledRub": str(settled), "pending": pending,
             "budget": core.budget(core.day())}
 
 
@@ -51,7 +59,8 @@ def inspect(cloud, account, now=None, *, lane=None, allow_execution=False):
             or "production" not in state or "chat" not in state or LANES[lane] not in state):
         raise CoreBlocked("account_status_invalid")
     # Never mistake a missing cloud checkpoint for an empty, reconciled ledger.
-    if cloud.store.read(STATE)[0] is None:
+    checkpoint, revision = cloud.store.read(STATE)
+    if not checkpoint or not revision:
         raise CoreBlocked("cloud_ledger_missing")
     # The Claudy editorial lane has its own lock on a separate account and key.
     hold = state[LANES[lane]]
@@ -84,9 +93,9 @@ def inspect(cloud, account, now=None, *, lane=None, allow_execution=False):
                 report["productionRecovery"] = "settled_hold_can_close"
                 report["confirmedRub"] = str(amount(row["actual"]))
         return report
-    report = cloud.access(read)
+    report = cloud.access(read, expected_revision=revision)
     return {**report, "productionHold": hold, "chatHold": state["chat"],
-            "executionEnabled": False, "publicationAuthorized": False}
+            "executionEnabled": state["executionEnabled"], "publicationAuthorized": False}
 
 
 def recover(cloud, account, *, confirm=False, expected_operation=None, now=None, lane=None):
@@ -152,6 +161,7 @@ def recover_owner_waived(cloud, account, *, confirm=False, expected_reserve=None
         report["pending"] = [item for item in report["pending"] if item["status"] == "unsettled"
                              and (channel is None or item["operation"].split("/")[1:2] == [channel])]
     if (not hold or len(report["pending"]) != 1
+            or report["pending"][0]["operation"] != hold["operation"]
             or report["productionRecovery"] not in
             {"unsettled_requires_evidence", "bounded_hold_can_close"}
             or amount(report["reservedRub"]) != amount(expected_reserve)):

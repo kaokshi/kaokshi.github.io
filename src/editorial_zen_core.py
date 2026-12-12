@@ -1,5 +1,6 @@
 """Local durable ZEN CORE contract. No model transport or release side effects."""
 import argparse
+from collections import defaultdict
 import hashlib
 from datetime import datetime, date, timezone, timedelta
 from decimal import Decimal, InvalidOperation
@@ -647,19 +648,28 @@ class Core:
         jobs = []
         with self.db:
             self.db.execute("BEGIN")
+            # Read each table once inside the same transaction, including all job lanes.
+            modes = {job: (mode, revision) for job, mode, revision in self.db.execute(
+                "SELECT job,mode,revision FROM job_modes")}
+            results = defaultdict(dict)
+            slots = defaultdict(list)
+            costs = defaultdict(Decimal)
+            for article, stage, result in self.db.execute("SELECT article,stage,result FROM stages"):
+                results[article][stage] = result
+            for article, slot in self.db.execute("SELECT article,slot FROM images ORDER BY article,slot"):
+                slots[article].append(slot)
+            for article, actual in self.db.execute("SELECT article,actual FROM spend WHERE actual IS NOT NULL ORDER BY rowid"):
+                costs[article] += amount(actual)
             for row in self.db.execute("SELECT * FROM jobs ORDER BY rowid"):
                 plan = json.loads(row["intent"])
                 articles = []
                 for article in self.articles(row["id"], plan):
-                    statuses = dict(self.db.execute("SELECT stage,result FROM stages WHERE article=?", (article,)))
-                    expenses = self.db.execute("SELECT actual FROM spend WHERE article=? AND actual IS NOT NULL", (article,))
-                    image_slots = [r[0] for r in self.db.execute(
-                        "SELECT slot FROM images WHERE article=? ORDER BY slot", (article,))]
-                    articles.append({"id": article, "acceptedImageSlots": image_slots, "meteredRub": str(sum((amount(r[0]) for r in expenses), Decimal(0))),
+                    statuses = results[article]
+                    articles.append({"id": article, "acceptedImageSlots": slots[article], "meteredRub": str(costs[article]),
                                      "stages": [{"id": stage, **json.loads(statuses.get(stage, '{"status":"not_started"}'))}
                                                 for stage in STAGES]})
                 # Owner instructions and private result bodies are not a control-plane payload.
-                mode, revision = self.mode_state(row["id"], plan)
+                mode, revision = modes.get(row["id"], (plan.get("mode", "manual"), 0))
                 jobs.append({"id": row["id"], "items": plan["items"], "day": plan["day"],
                              "releaseAt": plan["releaseAt"], "mode": mode, "modeRevision": revision,
                              "articles": articles})
