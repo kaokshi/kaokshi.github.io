@@ -11,6 +11,7 @@ import hashlib
 import json
 from pathlib import Path
 import re
+from urllib.parse import urlsplit
 
 from editorial_ai_check import ROOT, CONTENT
 from editorial_length import check_html_length
@@ -104,6 +105,16 @@ def valid_evidence(report, digest):
             and bool(report["report_ref"].strip()))
 
 
+def valid_source_url(url):
+    if not isinstance(url, str) or any(ch.isspace() for ch in url):
+        return False
+    try:
+        parts = urlsplit(url)
+        return parts.scheme == "https" and bool(parts.hostname) and parts.username is None and parts.port != 0
+    except ValueError:
+        return False
+
+
 def claims_covered(claims, checked):
     if not isinstance(claims, list) or not claims or not isinstance(checked, list):
         return False
@@ -116,7 +127,7 @@ def claims_covered(claims, checked):
         key, urls = claim.get("id"), claim.get("source_urls")
         if not isinstance(key, str) or not key.strip() or key in ids:
             return False
-        if not isinstance(urls, list) or not urls or any(not isinstance(url, str) or not url.strip() for url in urls):
+        if not isinstance(urls, list) or not urls or not all(valid_source_url(url) for url in urls):
             return False
         ids.add(key)
     return ids == set(checked)
@@ -155,8 +166,7 @@ def decide(article, evidence):
     for name in hashes:
         item = src.get(name, {})
         if (not isinstance(item.get("license"), str) or item["license"] not in ALLOWED_RIGHTS or
-                not isinstance(item.get("source_page"), str) or
-                not item["source_page"].startswith("https://") or
+                not valid_source_url(item.get("source_page")) or
                 item.get("license_verified") is not True):
             blockers.append("image_license_unverified")
             break

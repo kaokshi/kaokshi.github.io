@@ -26,6 +26,8 @@ def transfer_zip(word, image_count, *, channel=None):
     doc = Document(io.BytesIO(word))
     if type(image_count) is not int or image_count not in (7, 8):
         raise ValueError("dzen_transfer_image_count_invalid")
+    if doc.tables:
+        raise ValueError("dzen_transfer_unsupported_table")
     blocks, files, seen = [], {}, set()
     for p in doc.paragraphs:
         drawings = p._p.xpath(".//a:blip")
@@ -67,7 +69,7 @@ def transfer_zip(word, image_count, *, channel=None):
             reconstructed.append(value)
             fragment = escape(value)
             if isinstance(item, Hyperlink):
-                if urlsplit(item.url).scheme != "https":
+                if urlsplit(item.url).scheme != "https" or not urlsplit(item.url).hostname:
                     raise ValueError("dzen_transfer_unsupported_link")
                 links.append({"text": value, "url": item.url})
                 fragment = f'<a href="{escape(item.url, quote=True)}">{fragment}</a>'

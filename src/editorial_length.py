@@ -3,6 +3,7 @@ from html.parser import HTMLParser
 import re
 
 from contextlib import contextmanager
+from contextvars import ContextVar
 
 # Versioned length policies (non-whitespace characters): (minimum, standard maximum,
 # exceptional maximum that needs a recorded length_exception_reason).
@@ -18,28 +19,27 @@ CURRENT_POLICY = "v3"  # assigned to newly submitted orders
 # Legacy constants (v1) for callers that validate historical material.
 MIN_CHARS, STANDARD_MAX, HARD_MAX = POLICIES["v1"]
 
-_active = DEFAULT_POLICY
+_active = ContextVar("editorial_length_policy", default=DEFAULT_POLICY)
 
 
 def active_policy():
-    return _active
+    return _active.get()
 
 
 def limits():
-    return POLICIES[_active]
+    return POLICIES[active_policy()]
 
 
 @contextmanager
 def length_policy(name):
     """Apply one order's pinned length policy for the duration of its pipeline run."""
-    global _active
     if name not in POLICIES:
         raise ValueError("unknown_length_policy")
-    previous, _active = _active, name
+    token = _active.set(name)
     try:
         yield
     finally:
-        _active = previous
+        _active.reset(token)
 
 
 def check_length(visible_text, reason=None):

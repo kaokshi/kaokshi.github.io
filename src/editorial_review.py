@@ -424,10 +424,16 @@ def improves(previous, candidate):
     if any(previous[key]["status"] == "completed" and candidate[key]["status"] != "completed"
            for key in ("editorial", "grammar", "facts", "model_a")):
         return False
+    if previous["facts"]["status"] == "findings" and candidate["facts"]["status"] != "completed":
+        return False
     if sum(after.values()) < sum(before.values()):
         return True
     if before["article_length"]:
-        minimum, _, maximum = limits()
-        distance = lambda n: max(minimum - n, n - maximum, 0)
-        return distance(candidate["chars_without_spaces"]) < distance(previous["chars_without_spaces"])
+        minimum, standard, hard = limits()
+        def distance(report):
+            reason = report.get("length_exception_reason")
+            maximum = hard if isinstance(reason, str) and reason.strip() else standard
+            size = report["chars_without_spaces"]
+            return max(minimum - size, size - maximum, 0)
+        return distance(candidate) < distance(previous)
     return False

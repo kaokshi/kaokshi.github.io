@@ -94,7 +94,8 @@ class RoutingTests(unittest.TestCase):
         self.assertFalse(route.claims_covered([claim, claim], ["c1"]))
         self.assertFalse(route.claims_covered([claim, claim], ["c1", "c1"]))
         self.assertFalse(route.claims_covered([claim], [{}]))
-        self.assertFalse(route.claims_covered([dict(claim, source_urls=[" "])], ["c1"]))
+        for url in (" ", "https://", "https://[", "https://example.org:invalid", "no-url"):
+            self.assertFalse(route.claims_covered([dict(claim, source_urls=[url])], ["c1"]))
 
     def test_above_score_routes_to_human(self):
         self.evidence["style_warning_count"] = 7

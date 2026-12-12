@@ -19,31 +19,33 @@ SHA = re.compile(r"[a-f0-9]{64}")
 
 def valid(row):
     return (isinstance(row, dict) and row.get("owner_verified") is True
-            and row.get("channel") in CHANNEL_KEYS
-            and row.get("issue") in CATEGORIES and isinstance(row.get("article_id"), str)
+            and isinstance(row.get("channel"), str) and row["channel"] in CHANNEL_KEYS
+            and isinstance(row.get("issue"), str) and row["issue"] in CATEGORIES
+            and isinstance(row.get("article_id"), str) and bool(row["article_id"].strip())
             and isinstance(row.get("provenance"), str) and bool(row["provenance"].strip())
             and all(isinstance(row.get(k), str) and SHA.fullmatch(row[k])
                     for k in ("text_sha256", "source_sha256", "baseline_sha256", "candidate_sha256"))
             and row["baseline_sha256"] != row["candidate_sha256"]
-            and row.get("partition") in {"development", "holdout"})
+            and row.get("partition") in ("development", "holdout"))
 
 
 def evaluate_cases(rows, minimum):
-    unique = {}
-    for row in rows:
-        if valid(row):
-            key = (row["channel"], row["issue"], row["source_sha256"])
-            unique.setdefault(key, row)
-    development = [row for row in unique.values() if row["partition"] == "development"]
-    dev_artifacts = {row[k] for row in development
-                     for k in ("source_sha256", "text_sha256", "baseline_sha256", "candidate_sha256")}
+    verified = [row for row in rows if valid(row)]
+    development = [row for row in verified if row["partition"] == "development"]
+    fields = ("source_sha256", "text_sha256", "baseline_sha256", "candidate_sha256")
+    # Include every development version before deduplication, regardless of input order.
+    dev_artifacts = {row[k] for row in development for k in fields}
     dev_articles = {row["article_id"] for row in development}
+    unique = {}
+    for row in development:
+        unique.setdefault((row["channel"], row["issue"], row["source_sha256"]), row)
+    development = list(unique.values())
     counts = Counter((row["channel"], row["issue"]) for row in development)
     proposals = []
     for (channel, issue), count in counts.most_common():
         if count < minimum:
             continue
-        cases = [row for row in unique.values()
+        cases = [row for row in verified
                  if (row["partition"] == "holdout" and row["channel"] == channel
                      and row["issue"] == issue and row["article_id"] not in dev_articles
                      and not dev_artifacts.intersection(row[k] for k in
@@ -51,10 +53,16 @@ def evaluate_cases(rows, minimum):
                      and row.get("candidate_instruction") == CATEGORIES[issue]
                      and all(type(row.get(k)) is bool for k in
                              ("baseline_resolved", "candidate_resolved", "regression")))]
-        baseline = sum(row["baseline_resolved"] for row in cases)
-        candidate = sum(row["candidate_resolved"] for row in cases)
+        # Multiple versions of the same article cannot provide independent evidence.
+        # A conflicting duplicate must never hide a reported regression.
         regressions = sum(row["regression"] or (row["baseline_resolved"] and not row["candidate_resolved"])
                           for row in cases)
+        articles = Counter(row["article_id"] for row in cases)
+        artifacts = Counter(h for row in cases for h in {row[k] for k in fields})
+        cases = [row for row in cases if articles[row["article_id"]] == 1
+                 and all(artifacts[row[k]] == 1 for k in fields)]
+        baseline = sum(row["baseline_resolved"] for row in cases)
+        candidate = sum(row["candidate_resolved"] for row in cases)
         status = ("rejected_regression" if regressions else "independent_holdout_pending"
                   if len(cases) < 5 else "candidate_improved" if candidate > baseline
                   else "rejected_no_improvement")
@@ -64,7 +72,8 @@ def evaluate_cases(rows, minimum):
                           "status": status, "instruction": CATEGORIES[issue],
                           "rollback": "Keep the current production prompt.",
                           "requires_owner_approval": True})
-    return {"verified_cases": len(unique), "proposals": proposals, "production_modified": False}
+    sources = {(r["channel"], r["issue"], r["source_sha256"]) for r in verified}
+    return {"verified_cases": len(sources), "proposals": proposals, "production_modified": False}
 
 
 def historical_observations(root):

@@ -1,6 +1,7 @@
 """Opt-in scene ranking, with pinned CPU models and independent caption evidence."""
 from dataclasses import dataclass
 from functools import lru_cache
+import math
 import os
 from pathlib import Path
 import re
@@ -40,13 +41,13 @@ class Scene:
 
 
 def mention(caption, phrase):
-    words = re.findall(r"[a-z0-9]+", phrase.casefold())
+    words = re.findall(r"[^\W_]+", phrase.casefold())
     if not words:
         return False
     pattern = re.compile(r"\b" + r"[\s-]+".join(map(re.escape, words)) + r"\b")
     for match in pattern.finditer(caption.casefold()):
         prefix = caption[:match.start()].casefold()
-        if not re.search(r"\b(?:no|not|without|rather than)\s+(?:\w+\s+){0,3}$", prefix):
+        if not re.search(r"\b(?:no|not|without|rather than|нет|без|не)\s+(?:\w+\s+){0,3}$", prefix):
             return True
     return False
 
@@ -207,14 +208,17 @@ def baseline_order(rows):
 
 
 def shortlist(rows):
-    return sorted(rows, key=lambda row: rank_key(row["scores"]), reverse=True)[:SHORTLIST]
+    usable = [row for row in rows if isinstance(row.get("scores"), (list, tuple))
+              and len(row["scores"]) >= 3 and all(type(v) in (float, int) and math.isfinite(v)
+                                                for v in row["scores"])]
+    return sorted(usable, key=lambda row: rank_key(row["scores"]), reverse=True)[:SHORTLIST]
 
 
 def verified_order(scene, rows, captions):
     judged = []
     for row in shortlist(rows):
         key = row["id"]
-        judged.append({**row, "caption_check": verify_caption(scene, captions[key])})
+        judged.append({**row, "caption_check": verify_caption(scene, captions.get(key) or "")})
     accepted = [row for row in judged if row["caption_check"]["verdict"] == "supported"
                 and rank_key(row["scores"])[1] > 0]
     return accepted, judged
