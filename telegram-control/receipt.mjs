@@ -27,7 +27,21 @@ function cleanReport(d,job,now){
   }
   const slots=a.acceptedImageSlots;
   if(slots!==undefined&&(!Array.isArray(slots)||slots.length>8||slots.some((x,i)=>!Number.isInteger(x)||x<0||x>7||i>0&&x<=slots[i-1])))return null;
-  articles.push({id,meteredRub:a.meteredRub,stages:clean,...(slots!==undefined?{acceptedImageSlots:slots}:{})});
+  const f=a.forecast;
+  if(f!==undefined&&(!f||!Number.isSafeInteger(f.sampleSize)||f.sampleSize<0||!money(f.pendingRub)||
+   (f.suggestedCoverSlot!==undefined&&(!Number.isInteger(f.suggestedCoverSlot)||f.suggestedCoverSlot<1||
+    !slots?.includes(f.suggestedCoverSlot)))||
+   (f.typicalRub!==undefined&&(!money(f.typicalRub)||f.sampleSize<3||typeof f.highCost!=="boolean"))||
+   (f.typicalMinutesLeft!==undefined&&(!f.typicalRub||!Number.isSafeInteger(f.typicalMinutesLeft)||f.typicalMinutesLeft<1))||
+   (f.blockedMinutes!==undefined&&(!Number.isSafeInteger(f.blockedMinutes)||f.blockedMinutes<0||
+    !clean.some(s=>["failed","blocked"].includes(s.status))))))return null;
+  const forecast=f&&{sampleSize:f.sampleSize,pendingRub:f.pendingRub,
+   ...(f.contactSheetReview===true?{contactSheetReview:true}:{}),
+   ...(f.suggestedCoverSlot!==undefined?{suggestedCoverSlot:f.suggestedCoverSlot}:{}),
+   ...(f.typicalRub!==undefined?{typicalRub:f.typicalRub,highCost:f.highCost}:{}),
+   ...(f.typicalMinutesLeft!==undefined?{typicalMinutesLeft:f.typicalMinutesLeft}:{}),
+   ...(f.blockedMinutes!==undefined?{blockedMinutes:f.blockedMinutes}:{})};
+  articles.push({id,meteredRub:a.meteredRub,stages:clean,...(forecast?{forecast}:{}),...(slots!==undefined?{acceptedImageSlots:slots}:{})});
  }
  const b=d.budget;
  if(!b||!/^\d{4}-\d{2}-\d{2}$/.test(b.day)||b.timezone!=="Europe/Moscow"||
@@ -68,9 +82,11 @@ export async function recordReceipt(storage,d,now=Date.now()){
   if(old&&receipt.observedAt===old.observedAt)return JSON.stringify(old)===JSON.stringify(receipt)?{status:200,body:{accepted:true,replay:true}}:bad(409,"receipt_conflict");
   if(old&&old.articles.some((a,i)=>a.stages.some((s,j)=>s.status==="passed"&&receipt.articles[i].stages[j].status!=="passed")))return bad(409,"passed_stage_regression");
   if(old&&old.articles.some((a,i)=>a.acceptedImageSlots?.some(s=>!receipt.articles[i].acceptedImageSlots?.includes(s))))return bad(409,"accepted_image_regression");
-  await tx.put(key,{...job,executorReceipt:receipt,...(receipt.stageAcknowledgment?{stageAcknowledgment:receipt.stageAcknowledgment}:{})});
+  const events=reportEvents(old,receipt);
+  const history=[...(job.executorHistory||[]),...events.map(e=>({at:receipt.observedAt,label:e.label}))].slice(-60);
+  await tx.put(key,{...job,executorHistory:history,executorReceipt:receipt,...(receipt.stageAcknowledgment?{stageAcknowledgment:receipt.stageAcknowledgment}:{})});
   const latest=await tx.get("budget:executor-report");
   if(!latest||receipt.observedAt>latest.observedAt)await tx.put("budget:executor-report",{observedAt:receipt.observedAt,budget:receipt.budget,reserveReasons:receipt.reserveReasons??[]});
-  return {status:200,body:{accepted:true,replay:false},receipt,events:reportEvents(old,receipt)};
+  return {status:200,body:{accepted:true,replay:false},receipt,events};
  });
 }

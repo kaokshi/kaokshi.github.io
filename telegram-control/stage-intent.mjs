@@ -9,7 +9,7 @@ export async function requestStage(storage,d,now=Date.now()){
   const mode=ops.requestedMode==="assisted"?"semi_autonomous":ops.requestedMode;
   if(!exportIntent(job)||ops.stopped||ops.version!==d.version||d.modeRevision!==(ops.modeRevision??0)||job.origin==="schedule"&&(await tx.get("core:settings"))?.paused!==false)return fail(409,"stage_control_changed");
   const r=job.executorReceipt;
-  if(!r||r.effectiveMode!==mode||r.modeRevision!==d.modeRevision||r.observedAt!==d.observedAt)return fail(409,"stage_receipt_changed");
+  if(!r||now-r.observedAt>300000||r.observedAt>now+30000||r.effectiveMode!==mode||r.modeRevision!==d.modeRevision||r.observedAt!==d.observedAt)return fail(409,"stage_receipt_changed");
   const article=r.articles.find(a=>a.id===d.article),next=article?.stages.find(s=>s.status!=="passed");
   if(!next||next.id!==d.stage||!(mode==="manual"||mode==="semi_autonomous"&&["images","package"].includes(d.stage)))return fail(409,"stage_not_available");
   const prior=job.stageIntent;

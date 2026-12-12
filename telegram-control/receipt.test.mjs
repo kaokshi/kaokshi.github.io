@@ -30,3 +30,19 @@ test("recovery information is bounded and accepted illustrations never regress",
  const bad=structuredClone(r);bad.observedAt++;bad.articles[0].stages[4].reason="private text / token";assert.equal((await recordReceipt(s,bad,now)).status,409);
  const good=structuredClone(r);good.observedAt++;good.articles[0].acceptedImageSlots=[0,1,2,4];assert.equal((await recordReceipt(s,good,now)).status,200);
 });
+
+test("forecast, review alerts and bounded event history are repeat-safe",async()=>{
+ const s=storage(),r=structuredClone(report),a=r.articles[0];
+ a.stages[0]={id:"plan",status:"blocked",reason:"cloud_storage_unavailable"};
+ a.forecast={sampleSize:3,typicalRub:"3",pendingRub:"1",highCost:true,blockedMinutes:35,privateText:"fixture"};
+ const response=await recordReceipt(s,r,now);
+ assert.equal(response.status,200);
+ assert.equal(response.events.length,3);
+ assert.equal(response.receipt.articles[0].forecast.privateText,undefined);
+ assert.equal((await recordReceipt(s,r,now)).body.replay,true);
+ assert.equal((await s.get("production:job:"+job.id)).executorHistory.length,3);
+ for(const change of [{pendingRub:"-1"},{sampleSize:1},{blockedMinutes:-1},{suggestedCoverSlot:7}]){
+  const bad=structuredClone(r);bad.observedAt++;Object.assign(bad.articles[0].forecast,change);
+  assert.equal((await recordReceipt(s,bad,now)).status,409);
+ }
+});

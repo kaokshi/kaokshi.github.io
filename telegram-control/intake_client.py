@@ -81,6 +81,9 @@ def build_receipt(core, job_id, observed_at=None, command_id=None, *, production
     jobs = [j for j in snapshot["jobs"] if j["id"] == job_id]
     if len(jobs) != 1:
         raise ValueError("job_missing")
+    from src.editorial_forecast import estimates
+    observed_at = int(time.time() * 1000) if observed_at is None else observed_at
+    forecast = estimates(core, snapshot, job_id, observed_at)
     reserve_by_reason = {}
     for item in snapshot["budget"]["reserveUses"]:
         reason = item["reason"]
@@ -95,10 +98,10 @@ def build_receipt(core, job_id, observed_at=None, command_id=None, *, production
             "revision": spec["revision"], "hash": spec["hash"]}}}
     return {**settings_report, **({"stageAcknowledgment": core.stage_acknowledgment(job_id, command_id)} if command_id else {}),
             "schema": "zen-core/receipt-v1", "jobId": job_id,
-            "observedAt": int(time.time() * 1000) if observed_at is None else observed_at,
+            "observedAt": observed_at,
             "modeRevision": jobs[0]["modeRevision"], "effectiveMode": jobs[0]["mode"],
             "articles": [{"id": a["id"], "meteredRub": format(Decimal(a["meteredRub"]), "f"),
-                          "acceptedImageSlots": a["acceptedImageSlots"],
+                          "acceptedImageSlots": a["acceptedImageSlots"], "forecast": forecast[a["id"]],
                           "stages": [{"id": s["id"],
                                       "status": "not_started" if s["status"] == "released" else s["status"],
                                       **({"reason": s["reason"]} if s.get("reason") else {})} for s in a["stages"]]}
