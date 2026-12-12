@@ -60,18 +60,33 @@ LEGEND_SAFETY = frozenset({"original_fiction_confirmed", "fiction_not_presented_
 SCIENTIFIC_SAFETY = frozenset({"claim_sources_checked", "no_unresolved_factual_contradictions"})
 
 
+def image_hashes(article):
+    files = article.get("image_files")
+    hashes = {}
+    if isinstance(files, list):
+        for name in files:
+            if not isinstance(name, str):
+                continue
+            path = ROOT / name
+            valid = (name.startswith("content/assets/") and ".." not in path.parts
+                     and "\x00" not in name and path.is_file()
+                     and path.resolve().is_relative_to((ROOT / "content/assets").resolve()))
+            hashes[name] = hashlib.sha256(path.read_bytes()).hexdigest() if valid else "MISSING"
+    return hashes
+
+
 def digest_article(article):
     """Release digest includes content, images and provenance, not mutable flags."""
+    return _digest_article(article, image_hashes(article))
+
+
+def _digest_article(article, hashes):
     fields = {name: article.get(name) for name in (
         "channel", "slug", "title", "body_html", "image_files", "image_sources",
         "rights_basis", "claims", "source_docx")}
     if "length_exception_reason" in article:
         fields["length_exception_reason"] = article["length_exception_reason"]
-    fields["image_content_sha256"] = {
-        name: (hashlib.sha256((ROOT / name).read_bytes()).hexdigest()
-               if isinstance(name, str) and (ROOT / name).is_file() else "MISSING")
-        for name in (article.get("image_files") or []) if isinstance(name, str)
-    }
+    fields["image_content_sha256"] = hashes
     payload = json.dumps(fields, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()
 
@@ -89,6 +104,24 @@ def valid_evidence(report, digest):
             and bool(report["report_ref"].strip()))
 
 
+def claims_covered(claims, checked):
+    if not isinstance(claims, list) or not claims or not isinstance(checked, list):
+        return False
+    if len(claims) != len(checked) or any(not isinstance(key, str) for key in checked):
+        return False
+    ids = set()
+    for claim in claims:
+        if not isinstance(claim, dict):
+            return False
+        key, urls = claim.get("id"), claim.get("source_urls")
+        if not isinstance(key, str) or not key.strip() or key in ids:
+            return False
+        if not isinstance(urls, list) or not urls or any(not isinstance(url, str) or not url.strip() for url in urls):
+            return False
+        ids.add(key)
+    return ids == set(checked)
+
+
 def decide(article, evidence):
     """Fail closed; route to 'approval' unless everything necessary is evidenced."""
     blockers = []
@@ -103,28 +136,31 @@ def decide(article, evidence):
     _, length_issue = check_html_length(article.get("body_html", ""), article.get("length_exception_reason"))
     if length_issue:
         blockers.append(length_issue)
-    imgs = article.get("image_files") or []
-    if len(imgs) < 7 or len(set(imgs)) != len(imgs):
+    hashes = image_hashes(article)
+    imgs = article.get("image_files")
+    present = [digest for digest in hashes.values() if digest != "MISSING"]
+    if (not isinstance(imgs, list) or not 7 <= len(imgs) <= 8 or len(hashes) != len(imgs)
+            or len(set(present)) != len(present)):
         blockers.append("images_count_or_duplicate")
-    for name in imgs:
-        if (not isinstance(name, str) or not name.startswith("content/assets/")
-                or Path(name).is_absolute() or ".." in Path(name).parts
-                or not (ROOT / name).is_file()):
-            blockers.append("image_missing_or_unsafe")
-            break
-    src = {x.get("file"): x for x in article.get("image_sources", [])
+    if (not isinstance(imgs, list) or any(not isinstance(name, str) for name in imgs)
+            or "MISSING" in hashes.values()):
+        blockers.append("image_missing_or_unsafe")
+    sources = article.get("image_sources")
+    if not isinstance(sources, list):
+        sources = []
+    src = {x.get("file"): x for x in sources
            if isinstance(x, dict) and isinstance(x.get("file"), str)}
-    if not article.get("rights_basis") or len(imgs) != len(src):
+    if not article.get("rights_basis") or len(sources) != len(src) or hashes.keys() != src.keys():
         blockers.append("rights_evidence_missing")
-    for name in imgs:
+    for name in hashes:
         item = src.get(name, {})
-        if (item.get("license") not in ALLOWED_RIGHTS or
+        if (not isinstance(item.get("license"), str) or item["license"] not in ALLOWED_RIGHTS or
                 not isinstance(item.get("source_page"), str) or
                 not item["source_page"].startswith("https://") or
                 item.get("license_verified") is not True):
             blockers.append("image_license_unverified")
             break
-    dg = digest_article(article)
+    dg = _digest_article(article, hashes)
     ai = evidence.get("ai")
     if not valid_evidence(ai, dg):
         blockers.append("ai_report_missing_or_stale")
@@ -133,14 +169,14 @@ def decide(article, evidence):
         ai_checks = ai.get("checks") or {}
         if (not isinstance(ai_checks, dict) or
                 not REQUIRED_AI.issubset(ai_checks) or
-                any(ai_checks[p].get("status") != "completed" for p in REQUIRED_AI)):
+                any(not isinstance(ai_checks[p], dict) or ai_checks[p].get("status") != "completed" for p in REQUIRED_AI)):
             blockers.append("ai_check_incomplete")
     # Model A score requires three actual, complete classifier values.
     component_scores = []
     for model in ("modernbert", "lightgbm", "transformer"):
         item = ai_checks.get(model, {}) if isinstance(ai_checks, dict) else {}
         value = item.get("score_percent") if isinstance(item, dict) else None
-        if not finite_percent(value):
+        if not finite_percent(value) or item.get("status") != "completed":
             blockers.append("model_a_component_missing")
         else:
             component_scores.append(value)
@@ -168,10 +204,7 @@ def decide(article, evidence):
         if channel in SCIENCE_CHANNELS:
             claims = article.get("claims") or []
             checked = facts.get("verified_claim_ids") or []
-            if (not claims or not isinstance(claims, list) or
-                    any(not isinstance(x, dict) or not x.get("id") or not x.get("source_urls") for x in claims)
-                    or any(not isinstance(x.get("source_urls"), list) for x in claims)
-                    or set(x["id"] for x in claims) != set(checked)):
+            if not claims_covered(claims, checked):
                 blockers.append("science_claim_coverage_missing")
     if evidence.get("unresolved_critical_findings"):
         blockers.append("unresolved_critical_findings")
