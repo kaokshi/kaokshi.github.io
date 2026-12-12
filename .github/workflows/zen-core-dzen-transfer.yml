@@ -25,6 +25,7 @@ jobs:
       - name: Verify the native-transfer contract
         run: python -m unittest tests.test_editorial_dzen_transfer -q
       - name: Send explicitly requested private transfer packages
+        if: github.event_name == 'workflow_dispatch'
         env:
           EDITORIAL_PRIVATE_TOKEN: ${{ secrets.EDITORIAL_PRIVATE_TOKEN }}
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
