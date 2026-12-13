@@ -947,23 +947,37 @@ class Session:
         from .editorial_cinema_sources import merge_library, supplement
         merge_library(registry, self.core.store.read("sources/cinema-library.json")[0])
         pending = {}
+        archive_hosts = {"commons_film": "commons.wikimedia.org", "internet_archive_film": "archive.org"}
         for qid, row in list(registry.items()):
             if not eligible_year(row["year"]):
                 registry.pop(qid)
                 continue
-            if row.get("source_page"):
-                try:
+            film = {"qid": qid, "original_title": row["original_title"], "year": row["year"]}
+            # Only fresh plans reach here. Never charge for an archive kit
+            # that already contradicts the source checked again at drafting.
+            page = row.get("source_page")
+            try:
+                host = urlsplit(page).hostname if isinstance(page, str) and page else None
+                expected = []
+                stills = []
+                for still in registered_stills(film, registry):
+                    kind = still["source_type"]
+                    if kind in archive_hosts:
+                        if still["source_page"] != page or host != archive_hosts[kind]:
+                            continue
+                        expected.append(still)
+                    elif kind in {"official_press", "rights_holder"} and not press_scene_candidate(
+                            still["asset_url"], still["scene"]):
+                        continue
+                    stills.append(still)
+                if page:
                     identity = archive_film_identity(qid, row)["film"]
                     verify_original_year(row["year"], identity)
-                    archive_source_record(row["source_page"])
-                except (Blocked, KeyError, ValueError):
-                    registry.pop(qid)
-                    continue
-            film = {"qid": qid, "original_title": row["original_title"], "year": row["year"]}
-            # Frozen registries above preserve all existing request inputs.
-            row["stills"] = [still for still in registered_stills(film, registry)
-                             if still["source_type"] not in {"official_press", "rights_holder"}
-                             or press_scene_candidate(still["asset_url"], still["scene"])]
+                    archive_source_record(page, expected_rights=expected)
+            except (Blocked, KeyError, ValueError):
+                registry.pop(qid)
+                continue
+            row["stills"] = stills
             if not prepare_fresh_stills(film, registry, private_read=self.shared_asset):
                 pending[qid] = registry.pop(qid)
         supplement(self, registry, pending)

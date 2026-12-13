@@ -844,6 +844,70 @@ class PressBackoffTests(unittest.TestCase):
                 self.assertEqual([r["asset_url"] for r in rows], assets[:2] if stop else assets[:2] + assets[3:])
 
 
+class FreshArchiveQueueTests(unittest.TestCase):
+    @staticmethod
+    def archive():
+        entry, files = private_entry(ONE)
+        entry["source_page"] = "https://archive.org/details/fixture"
+        license_url = "https://creativecommons.org/publicdomain/mark/1.0/"
+        for row in entry["stills"]:
+            row.update(source_type="internet_archive_film", source_page=entry["source_page"],
+                       asset_url="https://archive.org/download/fixture/Full.mp4",
+                       license="Public Domain Mark", license_url=license_url)
+        metadata = {"metadata": {"identifier": "fixture", "title": ONE["title"], "mediatype": "movies",
+                                 "description": "A sufficiently long synthetic film description.",
+                                 "licenseurl": license_url}, "files": [{"name": "Full.mp4", "size": "1200000"}]}
+        return entry, files, metadata
+
+    def test_preflight_filters_stale_archive_links_before_the_plan_and_can_recover(self):
+        for problem in ("private", "missing", "licence", "detached", "different_page"):
+            entry, files, metadata = self.archive()
+            good = json.dumps(metadata).encode()
+            original = json.dumps({ONE["qid"]: entry}).encode()
+            if problem == "private":
+                metadata["files"][0]["private"] = True
+            if problem == "missing":
+                metadata["files"] = []
+            if problem == "licence":
+                metadata["metadata"]["licenseurl"] = "https://creativecommons.org/publicdomain/zero/1.0/"
+            if problem == "detached":
+                del entry["source_page"]
+            if problem == "different_page":
+                entry["stills"][3]["source_page"] = "https://archive.org/details/another"
+            store = Store()
+            store.data.update(files)
+            store.data["sources/cinema.json"] = json.dumps({ONE["qid"]: entry}).encode()
+            spend = Mock(image_price=0)
+            spend.chat.side_effect = ReachedPlan()
+            with (self.subTest(problem=problem), patch("src.editorial_cinema_sources.supplement"),
+                  patch("src.editorial_zen_executor.archive_film_identity", return_value={"film": {"years": [2024]}}),
+                  patch("src.editorial_cinema.request", return_value=json.dumps(metadata).encode()) as read):
+                session = executor(store)
+                with self.assertRaisesRegex(UnsafeToTest, "cinema_verified_stills_unavailable"):
+                    plan(session, spend)
+                spend.chat.assert_not_called()
+                self.assertIsNone(session.read("inputs/cinema-sources.json"))
+                self.assertEqual(read.call_count, int(problem != "detached"))
+                store.data["sources/cinema.json"] = original
+                read.return_value = good
+                with self.assertRaises(ReachedPlan):
+                    plan(executor(store), spend)
+                spend.chat.assert_called_once()
+                self.assertIn(ONE["qid"], spend.chat.call_args.args[3])
+
+    def test_paid_archive_snapshot_is_not_rechecked_or_rewritten(self):
+        entry, _, _ = self.archive()
+        frozen = json.dumps({ONE["qid"]: entry}, indent=2).encode()
+        session = executor(Store())
+        session.save("inputs/cinema-sources.json", frozen)
+        session.save("requests/plan.json", b"synthetic")
+        with (patch("src.editorial_zen_executor.archive_film_identity", side_effect=AssertionError("lookup")),
+              patch("src.editorial_cinema.request", side_effect=AssertionError("metadata"))):
+            self.assertEqual(session.cinema_registry(), json.loads(frozen))
+        self.assertEqual(session.read("inputs/cinema-sources.json"), frozen)
+        self.assertIsNone(session.read("inputs/cinema-sources-refreshed.json"))
+
+
 class CinemaSourcesTest(unittest.TestCase):
     def test_repeated_outages_do_not_freeze_a_catalogue_with_only_archived_films(self):
         store = Store()
