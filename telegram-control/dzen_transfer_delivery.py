@@ -10,6 +10,7 @@ from zipfile import ZipFile
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from document_delivery import send_document, send_once
+from delivery_evidence import batch_receipt
 from src.editorial_dzen_transfer import transfer_zip, single_article_html
 from src.editorial_memory import digest, json_bytes
 from src.editorial_zen_cloud import CloudCore, GitHubStore
@@ -34,15 +35,16 @@ def deliver_transfer_documents(store, articles, job, token, owner, *, send=send_
         prefix = "articles/" + digest(article["id"]) + "/delivery/"
         version = SINGLE_VERSION if single_file else VERSION
         dest = prefix + version + "/"
-        existing, _ = store.read(dest+"telegram.json")
-        if existing is not None:
-            counts["alreadySent" if json.loads(existing).get("status") == "sent" else "unconfirmed"] += 1
+        prior = batch_receipt(store, article["id"], version)
+        if prior is not None:
+            counts[prior] += 1
             continue
         word, _ = store.read(prefix+"article.docx")
         raw, _ = store.read(prefix+"manifest.json")
         manifest = json.loads(raw or b"{}")
         if (not word or manifest.get("article") != article["id"] or manifest.get("sha256") != digest(word)
-                or manifest.get("publication_authorized") is not False or manifest.get("images") not in (7, 8)):
+                or manifest.get("publication_authorized") is not False
+                or type(manifest.get("images")) is not int or manifest["images"] not in (7, 8)):
             raise CoreBlocked("dzen_transfer_source_not_verified")
         package = (single_article_html(word, manifest["images"], channel=match[1]) if single_file
                    else transfer_zip(word, manifest["images"], channel=match[1]))
