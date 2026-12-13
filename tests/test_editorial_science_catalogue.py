@@ -6,8 +6,8 @@ from urllib.parse import urlsplit
 
 from src.editorial_science_catalogue import (angle_for, build_candidates, catalogue_digest,
                                              clean_text, page_description, page_title,
-                                             store_catalogue)
-from src.editorial_http import ProviderError
+                                             photo_candidates, refresh_catalogue, store_catalogue)
+from src.editorial_http import Blocked, ProviderError
 from src.editorial_memory import digest
 from src.editorial_review import sources
 from src.editorial_routerai import UnsafeToTest
@@ -103,6 +103,72 @@ class ScienceCatalogueTest(unittest.TestCase):
         for bad in ([None, {}], list(reversed(records([entry["url"], entry["confirm"]], DOMAINS)))):
             self.assertEqual(build_candidates(DOMAINS, [entry], verify=lambda *_: bad,
                                               fetch_page=lambda *_: self.fail("wrong source")), [])
+
+    @staticmethod
+    def photo(number, *, status="license_metadata_verified"):
+        return {"source_page": f"https://commons.wikimedia.org/wiki/File:fixture{number}.jpg",
+                "asset_url": f"https://upload.wikimedia.org/thumb/{number}.jpg",
+                "original_asset_url": f"https://upload.wikimedia.org/original/{number}.jpg",
+                "rights_status": status}
+
+    def test_thumbnail_original_and_file_page_count_as_one_photo_without_relaxing_rights(self):
+        first, last = self.photo(1), self.photo(2)
+        by_original = dict(self.photo(3), original_asset_url=first["original_asset_url"])
+        by_page = dict(self.photo(4), source_page=first["source_page"] + "#section", original_asset_url=None)
+        by_asset = dict(self.photo(5), asset_url=first["asset_url"] + "?width=640")
+        pending = self.photo(6, status="rights_review_pending")
+        invalid = dict(self.photo(7), original_asset_url="https://outside.invalid/fixture.jpg")
+        rows = [first, by_original, by_page, by_asset, pending, None, invalid, last]
+        with patch("src.editorial_science_catalogue.commons_photos", return_value=rows):
+            self.assertEqual(photo_candidates("synthetic research image"), [first, last])
+
+    def test_two_previews_of_one_file_never_authorize_an_angle(self):
+        one = self.photo(1)
+        other = dict(one, asset_url="https://upload.wikimedia.org/thumb/preview.jpg")
+        ask = Mock(side_effect=AssertionError("paid angle"))
+        with (patch("src.editorial_review.request", return_value=page("Publisher", "Fixture")),
+              patch("src.editorial_science_catalogue.commons_photos", return_value=[one, other])):
+            report = refresh_catalogue(DOMAINS, token="fixture", ask=ask)
+        self.assertEqual(report, {"candidates": 0, "written": 0, "topics": []})
+        ask.assert_not_called()
+
+    def test_commons_refusal_after_good_photos_prevents_partial_replacement_and_model_calls(self):
+        entries = [{"url": f"https://www.nps.gov/{n}", "confirm": "https://www.esa.int/other",
+                    "query": "synthetic"} for n in (1, 2, 3)]
+        ask = Mock(side_effect=AssertionError("paid angle"))
+        for code in ("http_401_authorization", "http_402_payment_required", "http_403_forbidden",
+                     "http_429_quota_or_rate_limit"):
+            with (patch("src.editorial_review.request", return_value=page("Publisher", "Fixture")),
+                  patch("src.editorial_science_catalogue.commons_photos",
+                        side_effect=[[self.photo(1), self.photo(2)], ProviderError(code, stop=True)]) as photos,
+                  self.assertRaisesRegex(ProviderError, code)):
+                refresh_catalogue(DOMAINS, token="fixture", ask=ask, source_list=entries)
+            self.assertEqual(photos.call_count, 2)
+        ask.assert_not_called()
+
+    def test_publisher_refusal_aborts_replacement_without_discarding_an_independent_preview(self):
+        entries = [{"url": f"https://{host}/synthetic", "confirm": "https://www.esa.int/other",
+                    "query": "synthetic"} for host in ("www.nps.gov", "science.nasa.gov")]
+        ask = Mock(side_effect=AssertionError("paid angle"))
+
+        def read(url, *args, **kwargs):
+            if urlsplit(url).hostname == "science.nasa.gov":
+                raise ProviderError("http_403_forbidden", stop=True)
+            return page("Publisher", "Fixture")
+
+        with (patch("src.editorial_review.request", side_effect=read),
+              patch("src.editorial_science_catalogue.commons_photos", return_value=[self.photo(1), self.photo(2)])):
+            report = refresh_catalogue(DOMAINS, source_list=entries)
+            self.assertEqual(report, {"candidates": 1, "written": 0, "topics": []})
+            with self.assertRaisesRegex(Blocked, "science_source_provider_stopped"):
+                refresh_catalogue(DOMAINS, token="fixture", ask=ask, source_list=entries)
+        ask.assert_not_called()
+
+    def test_nonterminal_photo_miss_still_allows_other_variants(self):
+        expected = [self.photo(1), self.photo(2)]
+        with patch("src.editorial_science_catalogue.commons_photos",
+                   side_effect=[ProviderError("http_404_request_failed"), expected, [], []]):
+            self.assertEqual(photo_candidates("synthetic space travel"), expected)
 
     def test_a_topic_needs_accessible_sources_and_illustrations(self):
         entry = {"title": "Mars", "url": "https://science.nasa.gov/solar-system/mars/",

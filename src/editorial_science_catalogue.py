@@ -19,7 +19,8 @@ import json
 import re
 from urllib.parse import urlsplit
 
-from .editorial_http import Blocked, request
+from .editorial_commons_images import asset_url_ok
+from .editorial_http import Blocked, ProviderError, request
 from .editorial_images import commons_photos
 from .editorial_memory import digest
 from .editorial_review import ExtractSource, source_reader, sources
@@ -168,30 +169,56 @@ def photo_candidates(query):
     for variant in photo_queries(query):
         try:
             for row in commons_photos(variant):
-                if row["asset_url"] in seen:
+                if not isinstance(row, dict):
                     continue
-                seen.add(row["asset_url"])
-                if row["rights_status"] == "license_metadata_verified":
+                urls = [row.get("asset_url"), row.get("source_page")]
+                if row.get("original_asset_url") is not None:
+                    urls.append(row["original_asset_url"])
+                if not all(asset_url_ok(url) for url in urls):
+                    continue
+                # A preview and the original are not two independent photos.
+                # Also retain the file page identity when the API omits the original.
+                keys = {(p.hostname, p.path) for p in map(urlsplit, urls)}
+                repeated = not seen.isdisjoint(keys)
+                seen.update(keys)
+                if not repeated and row.get("rights_status") == "license_metadata_verified":
                     verified.append(row)
+        except ProviderError as exc:
+            if exc.stop:
+                # The same Commons provider serves all variants and topics.
+                # Abandon this refresh before model calls or a partial replacement.
+                raise
+            continue
         except (Blocked, ValueError, KeyError, OSError):
             continue
     return verified
 
 
 def build_candidates(domains, source_list=SOURCES, photos=photo_candidates, fetch_page=fetch,
-                     verify=candidate_records):
+                     verify=candidate_records, *, for_replacement=False):
     """Topics whose sources are accessible and whose slots can be illustrated."""
     candidates = []
     seen_pages = set()
     # In the default path the title and angle must come from the very bytes
     # already verified for this candidate, not a second version of the page.
     reader = source_reader(domains, reuse_pages=True) if verify is candidate_records and fetch_page is fetch else None
+
+    def read_for_verification(url):
+        try:
+            return reader(url)
+        except ProviderError as exc:
+            if for_replacement and exc.stop:
+                # Read-only discovery may still inspect independent publishers.
+                # A replacement must not erase the refused publisher's topics.
+                raise Blocked("science_source_provider_stopped") from None
+            raise
+
     for entry in source_list:
         urls = [entry["url"], entry["confirm"]]
         if entry["url"] in seen_pages:
             continue
         try:
-            records = verify(urls, domains, reader=reader) if reader else verify(urls, domains)
+            records = verify(urls, domains, reader=read_for_verification) if reader else verify(urls, domains)
         except (ValueError, KeyError, TypeError):
             continue
         # Check the records here as well, so an injected verifier cannot let an
@@ -306,7 +333,7 @@ def refresh_catalogue(domains, token=None, ask=None, source_list=SOURCES, model=
     the catalogue is not rewritten, because a Russian topic is editorial
     content and must not be written by hand.
     """
-    candidates = build_candidates(domains, source_list)
+    candidates = build_candidates(domains, source_list, for_replacement=ask is not None and token is not None)
     if ask is None or token is None:
         return {"candidates": len(candidates), "written": 0, "topics": []}
     topics = []
