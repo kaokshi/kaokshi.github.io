@@ -533,6 +533,116 @@ class ScienceSourceCheckpointTests(unittest.TestCase):
     def session(self):
         return Session(self.cloud, self.article, target="plan")
 
+    def test_executor_replays_original_order_angles_and_urls_after_catalogue_refresh(self):
+        from unittest.mock import Mock
+        from src.editorial_routerai_two_articles import ASTEROID_SOURCE, CAVE_SOURCE
+        from src.editorial_zen_executor import execute
+
+        topics = [{"title": "Fixture", "angle": "Synthetic", "sources": [ASTEROID_SOURCE, self.urls[1]]},
+                  {"title": "Second", "angle": "Another", "sources": [CAVE_SOURCE, self.urls[0]]}]
+        records = [dict(row, url=url) for row, url in zip(self.good, topics[0]["sources"])]
+        plan = {"title": "Synthetic article", "assignment": "Synthetic assignment", "source_topic": "Fixture"}
+        calls = []
+
+        def transport(path, _, body=None, **kwargs):
+            if path == "/models":
+                rates = {"prompt": "0.000001", "completion": "0.000001"}
+                return {"data": [{"id": name, "pricing": rates,
+                                  "pricing_units": dict.fromkeys(rates, "token")} for name in set(MODELS.values())]}
+            self.assertEqual(path, "/chat/completions")
+            pinned = json.loads(self.session().read("inputs/history.json"))
+            self.assertEqual(pinned["scienceOptions"], topics)
+            calls.append(body)
+            return {"usage": {"cost": "0.0001"}, "choices": [
+                {"finish_reason": "stop", "message": {"content": json.dumps(plan)}}]}
+
+        key = "sources/science.json"
+        initial = [dict(topics[0], unrelated="private"), topics[1],
+                   {"title": "Photo only", "angle": "Unused", "sources": self.urls}]
+        with (patch("src.editorial_archive.archive", return_value=({"science": []}, [], [])),
+              patch("src.editorial_zen_executor.ImageIndex"),
+              patch("src.editorial_zen_executor.sources", return_value=records) as fetch,
+              patch.object(self.store, "read", wraps=self.store.read) as read):
+            for rows in (initial, topics[::-1], [dict(topics[0], angle="Changed")],
+                         [dict(topics[0], sources=[ASTEROID_SOURCE, self.urls[0]])], []):
+                self.store.data[key] = json.dumps(rows).encode()
+                execute(self.cloud, self.article, "fixture", target="plan", transport=transport,
+                        balance=lambda _: 100, guard=lambda *_: 0, account=lambda *a, **k: {}, claudy=Mock())
+                self.assertEqual(self.session().next_stage, "draft")
+                self.assertEqual(json.loads(self.session().read("inputs/sources.json")), records)
+            self.assertEqual(sum(call.args == (key,) for call in read.call_args_list), 1)
+        self.assertEqual(len(calls), 1)
+        fetch.assert_called_once()
+        self.assertEqual(fetch.call_args.args[0], topics[0]["sources"])
+
+    def test_science_history_rejects_lost_or_changed_choices_without_renewal(self):
+        from src.editorial_memory import digest
+        from src.editorial_routerai_two_articles import json_bytes
+
+        rows = [{"title": "Fixture", "angle": "Synthetic", "sources": self.urls}]
+        history = {"titles": [], "prose": [], "schema": "zen-core/science-history-v1",
+                   "scienceOptions": rows, "scienceOptionsSha256": digest(json_bytes(rows))}
+        session = self.session()
+        before = self.store.data.copy()
+        with patch.object(session, "_science_catalogue", side_effect=AssertionError("catalogue refresh")):
+            for field in ("schema", "scienceOptions", "scienceOptionsSha256"):
+                damaged = history.copy()
+                del damaged[field]
+                with self.assertRaisesRegex(CoreBlocked, "science_catalogue_snapshot_invalid"):
+                    session.science_options(damaged, fresh=False)
+            rows[0]["sources"] = self.urls[::-1]
+            with self.assertRaisesRegex(CoreBlocked, "science_catalogue_snapshot_invalid"):
+                session.science_options(history, fresh=False)
+        self.assertEqual(self.store.data, before)
+
+    def test_old_science_history_is_not_backfilled_or_reinterpreted(self):
+        from src.editorial_routerai_two_articles import json_bytes
+
+        history = {"titles": ["Original"], "prose": []}
+        session = self.session()
+        session.save("inputs/history.json", json_bytes(history))
+        session.save("requests/plan.claudy-before.json", b"{}")
+        rows = [{"title": "Legacy", "angle": "The original angle", "sources": self.urls}]
+        self.store.data["sources/science.json"] = json_bytes(rows)
+        before = self.store.data.copy()
+        self.assertEqual(session.science_options(history, fresh=False), rows)
+        self.assertEqual(self.store.data, before)
+        self.assertEqual(set(history), {"titles", "prose"})
+
+    def test_no_eligible_topic_does_not_freeze_an_unusable_science_catalogue(self):
+        from src.editorial_routerai import UnsafeToTest
+        from src.editorial_routerai_two_articles import ASTEROID_SOURCE, json_bytes
+        from src.editorial_length import length_policy
+
+        history = {"titles": [], "prose": []}
+        invalid = [{"title": "Missing sources", "angle": "Synthetic"}, None]
+        good = {"title": "Fixture", "angle": "Synthetic", "sources": [ASTEROID_SOURCE, self.urls[1]]}
+        with length_policy("v1"):
+            self.store.data["sources/science.json"] = json_bytes(invalid)
+            with self.assertRaisesRegex(UnsafeToTest, "science_topic_without_verified_diagram_template"):
+                self.session().science_options(history, fresh=True)
+            self.assertIsNone(self.session().read("inputs/history.json"))
+            self.store.data["sources/science.json"] = json_bytes([*invalid, good])
+            self.assertEqual(self.session().science_options(history, fresh=True), [good])
+
+    def test_other_channels_never_read_an_unrelated_private_science_catalogue(self):
+        from unittest.mock import Mock
+        from src.editorial_zen_executor import execute
+
+        for channel in ("legends", "cinema"):
+            self.cloud.access(lambda c: c.submit({
+                "id": channel, "mode": "autonomous", "plan": {
+                    "items": [{"channel": channel, "count": 1}], "day": None, "instructions": ""}}), change=True)
+            pipeline = Mock(side_effect=Pause("plan boundary"))
+            with (patch("src.editorial_archive.archive", return_value=({channel: []}, [], [])),
+                  patch("src.editorial_zen_executor.ImageIndex"),
+                  patch("src.editorial_zen_executor.MeteredRouter"),
+                  patch.object(self.store, "read", wraps=self.store.read) as read):
+                execute(self.cloud, channel + "/" + channel + "/1", "fixture", pipeline=pipeline,
+                        guard=lambda *_: 0, account=lambda *_: {}, claudy=Mock())
+                self.assertFalse(any(c.args == ("sources/science.json",) for c in read.call_args_list))
+                self.assertEqual(pipeline.call_args.args[6], [])
+
     def test_science_plan_outage_then_success_and_replay_never_dispatch_a_draft(self):
         from unittest.mock import Mock
         from src import editorial_routerai_two_articles as pipeline

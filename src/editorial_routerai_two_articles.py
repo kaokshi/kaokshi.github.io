@@ -2690,6 +2690,23 @@ def _saved_text_reply(checkpoints, stage):
     return False
 
 
+def science_plan_options(channel, catalogue, history_titles, *, queued):
+    """Keep the original order, diagram preference and the order's length policy."""
+    sources_with_diagrams = {"https://science.nasa.gov/solar-system/comets/"}
+    if queued:
+        sources_with_diagrams.update((ASTEROID_SOURCE, CAVE_SOURCE))
+    options = [row for row in catalogue
+               if sources_with_diagrams.intersection(row["sources"])
+               and not topic_duplicate_reason(channel, row["title"], history_titles)]
+    if not options and active_policy() != "v1":
+        # Owner decision 2026-11-29: when every diagram topic is used, offer the
+        # remaining verified-source topics; they are illustrated with photos.
+        options = [row for row in catalogue if not topic_duplicate_reason(channel, row["title"], history_titles)]
+    if not options:
+        raise UnsafeToTest("science_topic_without_verified_diagram_template")
+    return options
+
+
 def evaluate_channel(channel, spend, save, report, index, path, catalogue, prior, resume, *, checkpoints=None):
     from .editorial_marker_cleanup import (RECOVERY_ARTICLE, clean_markers, pin_contract, recovery_text)
 
@@ -2747,9 +2764,6 @@ def evaluate_channel(channel, spend, save, report, index, path, catalogue, prior
             if channel in LEGENDS_CHANNELS else
             "Научпоп. Выбери тему из предложенного каталога первичных источников.")
     film_options = []
-    sources_with_diagrams = {"https://science.nasa.gov/solar-system/comets/"}
-    if checkpoints:
-        sources_with_diagrams.update((ASTEROID_SOURCE, CAVE_SOURCE))
     if channel in CINEMA_CHANNELS:
         film_registry = checkpoints.cinema_registry()
         for qid, entry in film_registry.items():
@@ -2791,18 +2805,7 @@ def evaluate_channel(channel, spend, save, report, index, path, catalogue, prior
             else:
                 film_options = json.loads(frozen)
     if channel in SCIENCE_CHANNELS and not resume:
-        # Only offer topics with an implemented, source-backed schematic template.
-        with_diagrams = [row for row in catalogue
-                         if sources_with_diagrams.intersection(row["sources"])
-                         and not topic_duplicate_reason(channel, row["title"], history_titles)]
-        if not with_diagrams and active_policy() != "v1":
-            # Owner decision 2026-11-29: when every diagram topic is used, offer the
-            # remaining verified-source topics; they are illustrated with photos.
-            with_diagrams = [row for row in catalogue
-                             if not topic_duplicate_reason(channel, row["title"], history_titles)]
-        catalogue = with_diagrams
-        if not catalogue:
-            raise UnsafeToTest("science_topic_without_verified_diagram_template")
+        catalogue = science_plan_options(channel, catalogue, history_titles, queued=bool(checkpoints))
     options = json.dumps([{"title": row["title"], "angle": row["angle"]} for row in catalogue],
                          ensure_ascii=False) if channel in SCIENCE_CHANNELS else json.dumps(film_options, ensure_ascii=False)
     plan_schema = ('Верни JSON {"title":"заголовок","assignment":"задание и план",'
