@@ -7,6 +7,9 @@ try{
  for(const width of [320,375,430,1280]){
   const page=await browser.newPage({viewport:{width,height:800},reducedMotion:"reduce"});
   const errors=[],requests=[];let release;
+  const firstHistory=new Promise(resolve=>{release=resolve;});
+  let fresh=true;
+  const report=(day,value)=>({start:day,end:day,days:1,observedAt:day,dzen:{opens:value,reads_and_views:10,impressions:100,watch_minutes:15},all:{subscriptions:2}});
   page.on("pageerror",e=>errors.push(e.message));
   await page.route("**/*",async route=>{
    const url=new URL(route.request().url()),p=url.pathname;
@@ -16,10 +19,14 @@ try{
    if(p==="/app.css")return route.fulfill({contentType:"text/css",body:CSS});
    if(p==="/app.js")return route.fulfill({contentType:"application/javascript",body:JS});
    requests.push(p);
-   if(p==="/api/dashboard")return route.fulfill({json:{balance:45.41,checkedAt:Date.now()}});
+   if(p==="/api/dashboard")return route.fulfill({json:{balance:1240.5,checkedAt:Date.now(),
+    review:{articles:[{channel:"science",name:"Тестовый материал",assembled:true,textQA:"passed",imageQA:"passed",images:[]}],models:[],status:"completed",checkedAt:Date.now()}}});
+   if(p==="/api/core")return route.fulfill({json:{settings:{channels:["cinema","legends","science"].map(channel=>({channel,enabled:channel!=="cinema",times:channel==="cinema"?[]:["12:00","16:00"]})),paused:false,leadMinutes:60},next:[{at:Date.now(),channel:"science",type:"prepare"}],orders:[],events:[]}});
+   if(p==="/api/core/budget")return route.fulfill({json:{policy:{ownerSaved:true,mainKop:15000,reserveKop:5000},totalKop:20000,production:{ledgerConnected:fresh,mainSpentKop:fresh?4800:null,reserveRemainingKop:5000},chat:{}}});
+   if(p==="/api/analytics")return route.fulfill({json:{quota:{remainingMs:null},channels:[{channel:"science",latest:report("2026-01-02",21),history:[report("2026-01-01",19)]}]}});
    if(p==="/api/core/developer")return route.fulfill({json:{policy:{version:0,perTaskKop:1000,dailyKop:5000,monthlyKop:150000},tasks:[{id:"synthetic",text:"Проверить проект",reasoning:"high",limitKop:500,status:"queued_blocked",chargedRub:null}],executionEnabled:false,stopped:false}});
    if(p==="/api/core/agent"){
-    if(release)await new Promise(r=>setTimeout(r,180));
+    await firstHistory;
     return route.fulfill({json:fixtures});
    }
    // No actual requests to the provider or production endpoints are possible.
@@ -27,16 +34,39 @@ try{
   });
   await page.goto("https://zen-ui.test/");
   await page.locator("#auth").filter({hasText:"Владелец"}).waitFor();
+  await page.waitForFunction(()=>document.querySelector("#solar-usage")?.value===4800);
+  assert.equal(await page.locator("#home .sun-art:visible").count(),1);
+  assert.equal(await page.locator("#home .sun-art:visible").evaluate(el=>el.getAnimations({subtree:true}).length),0);
+  assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1));
+  await page.locator("#themetoggle").click();
+  assert.equal(await page.locator("#home .day:visible").count(),1);
+  await page.locator("#themetoggle").click();
+  await page.locator("#home [data-open-tab=finance]").click();
+  await page.locator("#solar-budget").getByText("32%").waitFor();
+  fresh=false;
+  await page.locator("[data-tab=home]").click();
+  await page.locator("#home [data-open-tab=finance]").click();
+  await page.waitForFunction(()=>document.querySelector("#solar-budget").hidden);
+  await page.locator("[data-tab=analytics]").click();
+  await page.locator(".solar-plot").getByText("Подписки · все источники").click();
+  assert.equal(await page.locator(".solar-bars button").count(),2);
+  await page.locator("[data-tab=articles]").click();
+  await page.locator("#articlelist .solar-label").waitFor();
+  await page.locator("[data-tab=home]").click();
   const visible=await page.locator("nav [data-tab]:visible").evaluateAll(xs=>xs.map(x=>x.dataset.tab));
   if(width<750)assert.deepEqual(visible,["home","articles","chat","analytics","more"]);
   assert.equal(requests.filter(x=>x==="/api/core/agent").length,0);
-  release=true;
+
   const start=Date.now();
   await page.locator('[data-tab="chat"]').click();
   await page.locator('[data-tab="chat"]').click();
+  release();
   await page.locator("#agenthistory").getByText("Тестовый ответ").waitFor();
   assert.equal(requests.filter(x=>x==="/api/core/agent").length,1);
   const elapsed=Date.now()-start;
+  await page.locator("[data-quick]").first().click();
+  assert.ok(await page.locator("#agenttext").inputValue());
+  assert.equal(requests.filter(x=>x==="/api/core/agent/chat").length,0);
   await page.locator("#agenttext").fill("Привет");
   assert.equal(await page.locator("#agentcount").textContent(),"6 / 1200");
   page.once("dialog",d=>d.dismiss());
@@ -73,6 +103,11 @@ try{
    for(const id of ["finance","models","core","settings"]){
     await page.locator('#more [data-open-tab="'+id+'"]').click();
     assert.equal(await page.locator("#"+id).isVisible(),true);
+    if(id==="core")await page.locator(".solar-week button").first().waitFor();
+    if(id==="settings"){
+     await page.locator("#solar-motion").selectOption("off");
+     assert.equal(await page.locator("html").getAttribute("data-motion"),"off");
+    }
     assert.equal(await page.locator('[data-tab="more"]').getAttribute("aria-current"),"page");
     assert.equal(await page.evaluate(()=>document.activeElement?.tagName),"H1");
     await page.locator('[data-tab="more"]').click();

@@ -29,11 +29,25 @@ async function renderModelPolicy(root){
  const roles=e("div",null,root);roles.className="core-row";
  for(const role of d.roles){
   const block=e("article",null,roles);block.className="mode-panel";
+  const symbol=role.capability==="image"?"▧":({brain:"◎",draft:"✎",edit:"✓",research:"⌕"})[role.id]||"◇";
+  e("span",symbol,block).className="solar-role";
   e("h2",role.role,block);
+
   const current=d.requested.models[role.id];
   const line=e("p",null,block);line.className="muted";
   const currentRoute=(d.requested.providers||{})[role.id]||"routerai";
   line.textContent="Сейчас: "+modelName(current)+" · мышление "+levelName(d.requested.reasoning[role.id]||"off")+" · "+(currentRoute==="claudy"?"Claudy":"RouterAI");
+  const model=d.catalogue.find(item=>item.id===current);
+  if(currentRoute==="routerai"&&model?.priceVerified){
+   const pricing=model.pricing||{},rates=[];
+   for(const [key,name] of [["prompt","Ввод"],["completion","Вывод"],["image_output","Изображение"]]){
+    const price=pricing[key];
+    if(!price||!Number.isFinite(Number(price.value)))continue;
+    const tokens=key!=="image_output"||price.unit==="token";
+    rates.push(name+" "+money2(Number(price.value)*(tokens?1000:1))+(tokens?"/тыс. токенов":""));
+   }
+   if(rates.length)e("p",rates.join(" · "),block).className="muted";
+  }
   const target=providers.get(current);
   if(target?.targetProvider==="claudy"&&currentRoute!=="claudy")e("p",d.claudyExecutionEnabled?"Эту роль можно выполнять через Claudy":"Целевой маршрут: Claudy · платное исполнение отключено",block).className="muted";
   e("label","Модель",block).className="field-label";

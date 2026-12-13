@@ -40,6 +40,7 @@ async function telegram(method,payload={}){
  return res.result;
 }
 async function main(){
+ const silent=process.env.ZEN_SILENT_UPDATE==="true";
  const production=process.env.ZEN_CONTROL_ENABLE_PRIVATE_EXECUTOR==="true";
  const testChat=process.env.ZEN_CONTROL_TEST_ISOLATED_CHAT==="true";
  const inspectOnly=process.env.ZEN_CONTROL_PREFLIGHT_ONLY==="true";
@@ -138,7 +139,7 @@ async function main(){
  const form=new FormData();
  form.set("metadata",new Blob([JSON.stringify({main_module:"entry.mjs",compatibility_date:"2026-11-24",bindings,...migrations,observability:{enabled:false}})],{type:"application/json"}));
  form.set("worker.mjs",new Blob([code],{type:"application/javascript+module"}),"worker.mjs");
- for(const module of ["entry.mjs","miniapp.mjs","ui.mjs","ui-models.mjs","snapshot.mjs","journal.mjs","core.mjs","editorial-channels.mjs","developer.mjs","agent.mjs","agent-settings.mjs","model-settings.mjs","model-prices.mjs","settings-sync.mjs","production.mjs","budget.mjs","ops.mjs","adapter.mjs","intake.mjs","receipt.mjs","memory.mjs","notifications.mjs","diagnostics.mjs","recovery.mjs","account.mjs","release.mjs","probe.mjs","stage-intent.mjs","studio-analytics.mjs","studio-auth.mjs","studio-channels.mjs","claudy-adapter.mjs","claudy-monitor.mjs","claudy-preflight.mjs","claudy-role-keys.mjs","claudy-admission.mjs","claudy-coordinator.mjs","claudy-agent-preview.mjs","claudy-chat.mjs"]){
+ for(const module of ["entry.mjs","miniapp.mjs","ui.mjs","solar.mjs","ui-models.mjs","snapshot.mjs","journal.mjs","core.mjs","editorial-channels.mjs","developer.mjs","agent.mjs","agent-settings.mjs","model-settings.mjs","model-prices.mjs","settings-sync.mjs","production.mjs","budget.mjs","ops.mjs","adapter.mjs","intake.mjs","receipt.mjs","memory.mjs","notifications.mjs","diagnostics.mjs","recovery.mjs","account.mjs","release.mjs","probe.mjs","stage-intent.mjs","studio-analytics.mjs","studio-auth.mjs","studio-channels.mjs","claudy-adapter.mjs","claudy-monitor.mjs","claudy-preflight.mjs","claudy-role-keys.mjs","claudy-admission.mjs","claudy-coordinator.mjs","claudy-agent-preview.mjs","claudy-chat.mjs"]){
   const source=await readFile(new URL("./"+module,import.meta.url),"utf8");
   form.set(module,new Blob([source],{type:"application/javascript+module"}),module);
  }
@@ -325,7 +326,7 @@ async function main(){
  console.log("IMAGE_PREVIEW_CONFIGURED="+(dashboard.imagePreview===true));
  console.log("MINIAPP_AUTH_CONFIRMED");
  console.log("MINIAPP_BALANCE_AVAILABLE="+(typeof dashboard.balance==="number"));
- if(webhookSecret){
+ if(webhookSecret&&!silent){
  stage="verify_owner_reply";
  const ownerReply=await fetch(endpoint+"/telegram",{method:"POST",headers:{"X-Telegram-Bot-Api-Secret-Token":webhookSecret,"Content-Type":"application/json"},body:JSON.stringify({message:{chat:{type:"private",id:Number(owner)},from:{id:Number(owner),is_bot:false},text:"/start"}}),redirect:"error",signal:AbortSignal.timeout(20000)});
  requireOk(ownerReply.ok,"owner_reply_http_"+ownerReply.status);
@@ -338,10 +339,12 @@ async function main(){
  const menu=await telegram("getChatMenuButton",{chat_id:Number(owner)});
  requireOk(menu.type==="web_app"&&menu.web_app.url===endpoint+"/app?v=16","miniapp_menu_not_verified");
  console.log("MINIAPP_MENU_CONFIRMED");
+ if(!silent){
  stage="send_inline_launch";
  const launch=await telegram("sendMessage",{chat_id:Number(owner),text:"ZEN CONTROL обновлён. Закройте старое окно и войдите через кнопку ниже.",reply_markup:{inline_keyboard:[[{text:"Открыть ZEN CONTROL",web_app:{url:endpoint+"/app?v=16"}}]]}});
  requireOk(Number.isInteger(launch?.message_id),"inline_launch_failed");
  console.log("INLINE_LAUNCH_SENT");
+ }
  console.log("MINIAPP_URL="+endpoint+"/app?v=16");
  stage="commands";
  try { requireOk(await telegram("setMyCommands",{scope:{type:"chat",chat_id:Number(owner)},commands:[
