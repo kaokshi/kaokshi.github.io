@@ -21,7 +21,7 @@ from .editorial_claudy import (CLAUDY_PATH, EDITORIAL_LANE, RATES as CLAUDY_RATE
                                inspect_response, request_bound, request_identifier)
 from .editorial_cinema import (CINEMA_GALLERY_ROUNDS, CREATOR_STUDIO_GALLERY, CinemaAssets, archive_film_identity, archive_source_record, eligible_year, prepare_fresh_stills,
                                press_scene_candidate, registered_stills, validate_evidence_binding,
-                               verify_original_year)
+                               verify_fresh_release)
 from .editorial_images import ImageIndex
 from .editorial_memory import digest
 from .editorial_length import DEFAULT_POLICY, length_policy
@@ -978,7 +978,7 @@ class Session:
                     stills.append(still)
                 if page:
                     identity = archive_film_identity(qid, row)["film"]
-                    verify_original_year(row["year"], identity)
+                    verify_fresh_release(row["year"], identity)
                     checking = host
                     archive_source_record(page, expected_rights=expected)
             except (Blocked, KeyError, ValueError) as exc:

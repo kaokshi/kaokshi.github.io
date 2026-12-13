@@ -979,6 +979,40 @@ class FreshArchiveQueueTests(unittest.TestCase):
                 self.assertEqual(verify.call_count, 2)
                 self.assertEqual(session.shared_asset.stopped, {host})
 
+    def test_archive_plan_waits_for_current_year_premiere_without_pinning_the_failed_attempt(self):
+        from datetime import date
+
+        class Today(date):
+            @classmethod
+            def today(cls):
+                return cls(2025, 6, 1)
+
+        entry, files, metadata = self.archive()
+        entry["year"] = 2025
+        for row in entry["stills"]:
+            row["year"] = 2025
+        store = Store()
+        store.data.update(files)
+        store.data["sources/cinema.json"] = json.dumps({ONE["qid"]: entry}).encode()
+        spend = Mock(image_price=0)
+        spend.chat.side_effect = ReachedPlan()
+        with (patch("src.editorial_cinema.date", Today), patch("src.editorial_cinema_sources.supplement"),
+              patch("src.editorial_zen_executor.archive_film_identity") as identity,
+              patch("src.editorial_cinema.request", return_value=json.dumps(metadata).encode()) as describe):
+            for dates in ([], ["2025-06-02"], ["2024-06-01"]):
+                identity.return_value = {"film": {"years": [2025], "release_dates": dates}}
+                session = executor(store)
+                with self.assertRaisesRegex(UnsafeToTest, "cinema_verified_stills_unavailable"):
+                    plan(session, spend)
+                self.assertIsNone(session.read("inputs/cinema-sources.json"))
+                describe.assert_not_called()
+                spend.chat.assert_not_called()
+            identity.return_value = {"film": {"years": [2025], "release_dates": ["2025-06-01"]}}
+            with self.assertRaises(ReachedPlan):
+                plan(executor(store), spend)
+            describe.assert_called_once()
+            spend.chat.assert_called_once()
+
     def test_paid_archive_snapshot_is_not_rechecked_or_rewritten(self):
         entry, _, _ = self.archive()
         frozen = json.dumps({ONE["qid"]: entry}, indent=2).encode()

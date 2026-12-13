@@ -280,6 +280,33 @@ class ArchiveSourceRecoveryTests(unittest.TestCase):
         alternate.assert_not_called()
         self.assertEqual(store.data, {})
 
+    def test_this_year_needs_a_calendar_day_before_archive_metadata_and_download(self):
+        from datetime import date
+
+        class Today(date):
+            @classmethod
+            def today(cls):
+                return cls(2025, 6, 1)
+
+        qid, name, identity = self.candidate(12)
+        identity["year"] = 2025
+        source = ("commons_film", (catalogue.UPLOAD,), lambda: [(qid, name, identity)], self.lookup)
+        for dates, ok in (([], False), (None, False), (["2025"], False), (["2025-02-29"], False),
+                          (["2024-01-01"], False), (["2025-06-02"], False), (["2025-06-01"], True),
+                          (["2025-06-02", "2025-05-01"], True)):
+            store = Store()
+            reply = {"film": {"years": [2025], "release_dates": dates}}
+            with (self.subTest(dates=dates), patch("src.editorial_cinema.date", Today),
+                  patch.object(catalogue, "archive_film_identity", return_value=reply),
+                  patch.object(catalogue, "archive_source_record") as describe,
+                  patch.object(catalogue, "request", return_value=b"synthetic-video") as download):
+                result = refresh_catalogue(store, sources=(source,), extract=self.frames)
+                self.assertEqual(result["added"], int(ok))
+                self.assertEqual(describe.call_count, int(ok))
+                self.assertEqual(download.call_count, int(ok))
+                if not ok:
+                    self.assertEqual(store.data, {})
+
     def test_real_year_gate_still_precedes_video_and_shared_store_writes(self):
         source = ("commons_film", (catalogue.UPLOAD,),
                   lambda: [self.candidate(11), self.candidate(12)], self.lookup)
