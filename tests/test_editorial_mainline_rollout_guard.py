@@ -79,6 +79,41 @@ class DefaultBranchTriggerTests(unittest.TestCase):
                 self.assertIn(command, steps[0])
                 self.assertIn("        if: github.event_name == 'workflow_dispatch'", steps[0].splitlines())
 
+    def test_model_cutover_push_only_runs_offline_authorization(self):
+        workflow = (ROOT / ".github/workflows/zen-control-model-cutover.yml").read_text(encoding="utf-8")
+        self.assertIn("  push:", workflow)
+        self.assertIn("  workflow_dispatch:", workflow)
+        self.assertIn("node --test ./*.test.mjs", workflow)
+        private = [step for step in workflow.split("\n      - ") if "secrets." in step
+                   or "model_cutover.py " in step or "node deploy.mjs" in step]
+        self.assertEqual(len(private), 4)
+        manual = "        if: github.event_name == 'workflow_dispatch'"
+        for step, gate in zip(private, (manual, manual + " && env.ZEN_MODEL_CUTOVER_DEPLOY == 'true'",
+                                        manual + " && env.ZEN_MODEL_EDITOR_APPLY == 'true'", manual)):
+            self.assertIn(gate, step.splitlines())
+
+    def test_performance_order_requires_manual_confirmation_or_approved_schedule(self):
+        workflow = (ROOT / ".github/workflows/zen-core-performance-validation.yml").read_text(encoding="utf-8")
+        self.assertIn("    - cron: '11,26,41,56 * * * *'", workflow)
+        job = workflow.split("  order:\n", 1)[1]
+        conditions = [line.strip() for line in job.splitlines() if line.startswith("    if:")]
+        self.assertEqual(len(conditions), 1)
+        self.assertEqual(conditions[0], "if: github.repository == 'kaokshi/kaokshi.github.io' && "
+                        "github.ref == 'refs/heads/main' && github.run_attempt == 1 && "
+                        "((github.event_name == 'workflow_dispatch' && inputs.confirm) || "
+                        "(github.event_name == 'schedule' && vars.ZEN_CHAT_RESUME_ENABLED == 'true'))")
+        self.assertIn("ZEN_PROFILE_SCHEDULED: ${{ github.event_name != 'workflow_dispatch' }}", job)
+
+    def test_a_mailbox_workflow_edit_does_not_consume_a_private_request(self):
+        workflow = (ROOT / ".github/workflows/zen-core-chat-mailbox.yml").read_text(encoding="utf-8")
+        self.assertIn("    - cron: '4,19,34,49 * * * *'", workflow)
+        self.assertIn("python -m unittest tests.test_editorial_zen_chat_mailbox -q", workflow)
+        private = [step for step in workflow.split("\n      - ")
+                   if "secrets." in step or "python -m src.editorial_zen_chat_mailbox" in step]
+        self.assertEqual(len(private), 1)
+        self.assertIn("        if: github.event_name == 'workflow_dispatch' || github.event_name == 'schedule'",
+                      private[0].splitlines())
+
     def test_studio_preflight_runs_on_the_default_branch(self):
         studio = (ROOT / ".github/workflows/zen-studio-deploy.yml").read_text(encoding="utf-8")
         push = studio.split("workflow_dispatch:")[0]
