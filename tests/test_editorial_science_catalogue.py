@@ -1,10 +1,15 @@
 """Synthetic fixtures only: the science catalogue never authors its own topics."""
 import json
 import unittest
+from unittest.mock import Mock, patch
+from urllib.parse import urlsplit
 
 from src.editorial_science_catalogue import (angle_for, build_candidates, catalogue_digest,
                                              clean_text, page_description, page_title,
                                              store_catalogue)
+from src.editorial_http import ProviderError
+from src.editorial_memory import digest
+from src.editorial_review import sources
 from src.editorial_routerai import UnsafeToTest
 
 DOMAINS = ("nasa.gov", "noaa.gov", "nps.gov", "esa.int")
@@ -23,6 +28,82 @@ def records(urls, domains, status="accessible", text="Source body " * 120):
 
 
 class ScienceCatalogueTest(unittest.TestCase):
+    def test_verified_page_bytes_drive_the_angle_and_expire_at_the_end_of_the_refresh(self):
+        first, second, common = (f"https://science.nasa.gov/synthetic/{n}" for n in range(3))
+        entries = [{"url": url, "confirm": common, "query": "synthetic"} for url in (first, second)]
+        received = {}
+
+        def changing(url, domains, **kwargs):
+            self.assertEqual(kwargs, {"timeout": 12, "limit": 2_500_000})
+            copies = received.setdefault(url, [])
+            revision = f"Revision {len(copies) + 1}"
+            copies.append(page(revision, "Synthetic", (revision + " source material. ") * 50))
+            return copies[-1]
+
+        with (patch("src.editorial_review.request", side_effect=changing),
+              patch("src.editorial_science_catalogue.request", side_effect=AssertionError("second fetch"))):
+            for revision in (1, 2):
+                rows = build_candidates(DOMAINS, entries, photos=lambda _: [{}] * 3)
+                self.assertEqual([r["source_page"] for r in rows], [first, second])
+                self.assertEqual({url: len(items) for url, items in received.items()},
+                                 {first: revision, second: revision, common: revision})
+                for row in rows:
+                    self.assertEqual(row["publisher_title"], f"Revision {revision}")
+                    self.assertIn(f"Revision {revision}", row["angle_source"])
+                    for record in row["source_records"]:
+                        self.assertEqual(record["body_sha256"], digest(received[record["url"]][-1]))
+
+    def test_refusal_stops_one_host_across_a_refresh_not_other_publishers_or_later_runs(self):
+        denied = "science.nasa.gov"
+        entries = [{"url": f"https://{host}/synthetic/{n}", "confirm": "https://www.nps.gov/shared",
+                    "query": "synthetic"} for n, host in enumerate((denied, denied, "www.esa.int"))]
+        requested = []
+
+        def answer(url, *args, **kwargs):
+            requested.append(urlsplit(url).hostname)
+            if requested[-1] == denied:
+                raise ProviderError("http_429_quota_or_rate_limit", stop=True)
+            return page("Publisher", "Synthetic")
+
+        with (patch("src.editorial_review.request", side_effect=answer),
+              patch("src.editorial_science_catalogue.request", side_effect=AssertionError("second fetch"))):
+            for attempt in (1, 2):
+                rows = build_candidates(DOMAINS, entries, photos=lambda _: [{}] * 3)
+                self.assertEqual([r["source_page"] for r in rows], [entries[-1]["url"]])
+                self.assertEqual(requested.count(denied), attempt)
+                self.assertEqual(requested.count("www.esa.int"), attempt)
+                self.assertEqual(requested.count("www.nps.gov"), attempt)
+
+    def test_article_refusals_preserve_source_positions_and_do_not_hide_another_host(self):
+        urls = ["https://science.nasa.gov/one", "https://SCIENCE.NASA.GOV:443/two", "https://www.nps.gov/other"]
+        for code in ("http_401_authorization", "http_402_payment_required", "http_403_forbidden",
+                     "http_429_quota_or_rate_limit"):
+            with patch("src.editorial_review.request", side_effect=[
+                    ProviderError(code, stop=True), page("Other", "Synthetic")]) as read:
+                evidence = sources(urls, DOMAINS)
+            self.assertEqual([c.args[0] for c in read.call_args_list], [urls[0], urls[2]])
+            self.assertEqual([r["url"] for r in evidence], urls)
+            self.assertEqual([r["status"] for r in evidence], ["unavailable", "unavailable", "accessible"])
+            self.assertEqual([r["reason"] for r in evidence[:2]], [code, code])
+
+    def test_local_rejection_and_page_miss_do_not_poison_a_healthy_sibling(self):
+        urls = ["http://science.nasa.gov/local", "https://science.nasa.gov/missing", "https://science.nasa.gov/good"]
+        with patch("src.editorial_review.request", side_effect=[
+                ProviderError("http_404_request_failed"), page("Good", "Synthetic")]) as read:
+            evidence = sources(urls, DOMAINS)
+        self.assertEqual([c.args[0] for c in read.call_args_list], urls[1:])
+        self.assertEqual([r["status"] for r in evidence], ["unavailable", "unavailable", "accessible"])
+
+    def test_mismatched_page_or_unbound_source_does_not_reach_photo_search(self):
+        entry = {"url": "https://science.nasa.gov/first", "confirm": "https://www.nps.gov/second",
+                 "query": "synthetic"}
+        with patch("src.editorial_science_catalogue.source_reader",
+                   return_value=Mock(side_effect=[page("v1", "a"), page("other", "b"), page("v2", "c")])):
+            self.assertEqual(build_candidates(DOMAINS, [entry], photos=lambda q: self.fail("photo search")), [])
+        for bad in ([None, {}], list(reversed(records([entry["url"], entry["confirm"]], DOMAINS)))):
+            self.assertEqual(build_candidates(DOMAINS, [entry], verify=lambda *_: bad,
+                                              fetch_page=lambda *_: self.fail("wrong source")), [])
+
     def test_a_topic_needs_accessible_sources_and_illustrations(self):
         entry = {"title": "Mars", "url": "https://science.nasa.gov/solar-system/mars/",
                  "confirm": "https://science.nasa.gov/earth/", "subject": "Mars",
