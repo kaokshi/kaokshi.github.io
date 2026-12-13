@@ -419,3 +419,19 @@ test("aggregate-only daily reports preserve missing Dzen metrics", async()=>{
  assert.equal(row.dzen,null);
  assert.ok(Number.isFinite(row.all.opens));
 });
+
+test("empty daily export neither binds a channel nor erases previously verified data",async()=>{
+ const f=fixture();
+ await enroll(f);
+ const empty={channel:"science",start:day,end:day,empty:true};
+ assert.equal((await finish(f,"science",[empty])).ok,false);
+ await finish(f,"science",[report("science")]);
+ await finish(f,"all",STUDIO_CHANNELS.map(c=>report(c)));
+ const rows=STUDIO_CHANNELS.map(c=>c==="science"?empty:{...report(c,7),start:day});
+ assert.equal((await finish(f,"hourly",rows)).ok,true);
+ const status=await f.body("status");
+ assert.equal(status.channels.find(c=>c.channel==="science").emptyDate,day);
+ assert.equal(status.channels.find(c=>c.channel==="science").latest.dzen.impressions,3);
+ assert.equal(status.channels.filter(c=>c.daily.length).length,2);
+ assert.equal((await finish(f,"hourly",rows.map(r=>r.empty?{...r,all:{}}:r))).ok,false);
+});

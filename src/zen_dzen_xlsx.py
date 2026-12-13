@@ -112,6 +112,13 @@ def parse_sheet(rows, channel, name):
             "publications": [publications[k] for k in sorted(publications)],
             "total_minus_publication_sum": {k: totals[k]-sums[k] for k in keys}}
 
+class EmptyDailyReport(ValueError):
+    """No publication links to bind. Do not return or store any metrics."""
+    def __init__(self, day):
+        super().__init__("channel_binding_mismatch")
+        self.day = day
+
+
 def import_report(data, channel, expected_channel_id=None, *, period_days=1, allow_all_only=False):
     """Import one Studio workbook.
 
@@ -163,6 +170,9 @@ def import_report(data, channel, expected_channel_id=None, *, period_days=1, all
     if platform is not None and any(main[k] != platform[k] for k in ("start", "end", "channel_id")):
         raise ValueError("sheet_identity_mismatch")
     if expected_channel_id is not None and main["channel_id"] != expected_channel_id:
+        if (allow_all_only and period_days == 1 and main["start"] == main["end"]
+                and main["publication_count"] == 0 and main["channel_id"] is None):
+            raise EmptyDailyReport(main["end"])
         raise ValueError("channel_binding_mismatch")
     # The workbook prints its own window. A report for a longer window must not
     # be presented as the shorter one the owner asked for.
