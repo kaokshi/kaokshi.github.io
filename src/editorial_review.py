@@ -1,5 +1,6 @@
 """Immutable article versions, source evidence, and checks on canonical visible text."""
 from collections import Counter
+from functools import lru_cache
 from html.parser import HTMLParser
 import re
 import unicodedata
@@ -182,12 +183,36 @@ class ExtractSource(HTMLParser):
             self.parts.append(value)
 
 
-def sources(urls, domains, *, text_limit=15_000):
+def source_reader(domains, *, reuse_pages=False):
+    """One bounded lookup session. Neither refusals nor bytes persist across runs."""
+    allowed = tuple(domains)
+    stopped = {}
+
+    @lru_cache(maxsize=12 if reuse_pages else 0)
+    def read(url):
+        # A local rejection (e.g. a bad scheme) is not a refusal by the host.
+        check_url(url, allowed)
+        host = urlsplit(url).hostname
+        if host in stopped:
+            raise ProviderError(stopped[host], stop=True)
+        try:
+            return request(url, allowed, timeout=12, limit=2_500_000)
+        except ProviderError as exc:
+            if exc.stop:
+                stopped[host] = str(exc)
+            raise
+
+    return read
+
+
+def sources(urls, domains, *, text_limit=15_000, reader=None):
     records = []
+    read = reader if reader is not None else source_reader(domains)
     for url in dict.fromkeys(urls[:5]):
         try:
-            check_url(url, domains)
-            raw = request(url, domains, timeout=12, limit=2_500_000)
+            if reader is not None:
+                check_url(url, domains)
+            raw = read(url)
             parser = ExtractSource()
             parser.feed(raw.decode("utf-8", "replace"))
             text = " ".join("".join(parser.parts).split())[:text_limit]

@@ -22,7 +22,7 @@ from urllib.parse import urlsplit
 from .editorial_http import Blocked, request
 from .editorial_images import commons_photos
 from .editorial_memory import digest
-from .editorial_review import ExtractSource, sources
+from .editorial_review import ExtractSource, source_reader, sources
 from .editorial_routerai_two_articles import photo_queries
 
 DOMAINS = "config/editorial_production.json"
@@ -154,9 +154,9 @@ def fetch(url, domains):
     return request(url, domains, timeout=20, limit=2_500_000)
 
 
-def candidate_records(urls, domains):
+def candidate_records(urls, domains, *, reader=None):
     """Verify the primary sources exactly the way an article would."""
-    records = sources(urls, domains)
+    records = sources(urls, domains, reader=reader)
     if len(records) < 2 or any(row["status"] != "accessible" for row in records):
         raise ValueError("science_primary_sources_unavailable")
     return records
@@ -183,21 +183,28 @@ def build_candidates(domains, source_list=SOURCES, photos=photo_candidates, fetc
     """Topics whose sources are accessible and whose slots can be illustrated."""
     candidates = []
     seen_pages = set()
+    # In the default path the title and angle must come from the very bytes
+    # already verified for this candidate, not a second version of the page.
+    reader = source_reader(domains, reuse_pages=True) if verify is candidate_records and fetch_page is fetch else None
     for entry in source_list:
         urls = [entry["url"], entry["confirm"]]
         if entry["url"] in seen_pages:
             continue
         try:
-            records = verify(urls, domains)
+            records = verify(urls, domains, reader=reader) if reader else verify(urls, domains)
         except (ValueError, KeyError, TypeError):
             continue
         # Check the records here as well, so an injected verifier cannot let an
         # unanswered source through.
-        if (not isinstance(records, list) or len(records) < 2
-                or any(row.get("status") != "accessible" for row in records)):
+        if (not isinstance(records, list) or len(records) != len(urls)
+                or any(not isinstance(row, dict) or row.get("status") != "accessible" for row in records)
+                or [row.get("url") for row in records] != urls):
             continue
         try:
-            html = fetch_page(entry["url"], domains).decode("utf-8", "replace")
+            raw = reader(entry["url"]) if reader else fetch_page(entry["url"], domains)
+            if reader and digest(raw) != records[0].get("body_sha256"):
+                continue
+            html = raw.decode("utf-8", "replace")
         except (Blocked, ValueError, OSError):
             continue
         title = page_title(html) or entry["title"]
