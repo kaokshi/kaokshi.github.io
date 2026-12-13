@@ -1,4 +1,5 @@
 """Private RSS preflight. This module neither publishes nor authorizes release."""
+from html import escape
 import io
 import json
 import re
@@ -17,6 +18,19 @@ from .editorial_channels import LEGENDS_CHANNELS
 
 class PreflightBlocked(ValueError):
     pass
+
+
+def _subscription_link_matches(last, channel):
+    target = approved_url(channel)
+    split = split_cta(last["text"], channel, target)
+    if not split or not CTA.search(last["text"]):
+        return False
+    before, name, after = split
+    # Checking just the label and URL would accept the wrong occurrence
+    # when the author also mentioned the channel before the actual CTA.
+    expected = f'<p>{escape(before)}<a href="{escape(target, quote=True)}">{escape(name)}</a>{escape(after)}</p>'
+    rendered = last["html"].replace("<strong>", "").replace("</strong>", "")
+    return last["links"] == [{"url": target, "text": name}] and rendered == expected
 
 
 def preflight(article_id, word, report_bytes, rows, image_bytes, *, release=False):
@@ -98,11 +112,7 @@ def preflight(article_id, word, report_bytes, rows, image_bytes, *, release=Fals
                 raise PreflightBlocked("layout_appendix_invalid")
             if release:
                 last = blocks[position - 1]
-                target = approved_url(channel)
-                split = split_cta(last["text"], channel, target)
-                if (not split or not CTA.search(last["text"])
-                        or last["links"] != [{"url": target, "text": split[1]}]
-                        or any(b.get("links") for b in blocks if b is not last)):
+                if not _subscription_link_matches(last, channel) or any(b.get("links") for b in blocks if b is not last):
                     raise PreflightBlocked("article_subscription_link_invalid")
             image_blocks = [block for block in blocks if block["kind"] == "image"]
             if [b["sha256"] for b in image_blocks] != [r["sha256"] for r in rows]:

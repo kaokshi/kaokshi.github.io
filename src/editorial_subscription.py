@@ -42,8 +42,8 @@ def split_cta(value, channel, url):
     name = CHANNELS.get(channel)
     if not url or not name:
         return None
-    # Link the channel's name only, preserving punctuation and quotation marks.
-    matches = list(re.finditer(re.escape(name), value, flags=re.IGNORECASE))
+    # Keep the last complete name, not a prefix/suffix of a different one.
+    matches = list(re.finditer(r"(?<!\w)" + re.escape(name) + r"(?!\w)", value, flags=re.IGNORECASE))
     if not matches:
         return None
     match = matches[-1]

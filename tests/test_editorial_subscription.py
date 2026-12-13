@@ -95,6 +95,38 @@ class SubscriptionTests(unittest.TestCase):
                     self.assertEqual((folder / "Текст для SHA-256.txt").read_text(encoding="utf-8"),
                                      canonical_text)
 
+    def test_only_a_whole_channel_name_is_linked_for_all_channels_and_exporters(self):
+        from src.editorial_routerai_two_articles import render
+        from src.editorial_subscription import CHANNELS
+        from html import escape
+
+        with TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            for channel in ("science", "legends", "cinema"):
+                name = CHANNELS[channel]
+                url = approved_url(channel)
+                with self.subTest(channel=channel):
+                    for altered in ("Не" + name, name + "2", name + "а", name + "_другое"):
+                        self.assertIsNone(split_cta("Подпишитесь на «" + altered + "».", channel, url))
+                    before = f"«{name}» & подписчики. Подпишитесь на «"
+                    after = f"», а не на «{name}2»."
+                    final = before + name + after
+                    self.assertEqual(split_cta(final, channel, url), (before, name, after))
+                    article = {"intro": [], "sections": [{"heading": "История", "paragraphs": [final]}]}
+                    text = canonical(article)
+                    report = {"article": article, "text_sha256": digest(text), "facts": {"evidence": []}}
+                    folder = root / (channel + "-01")
+                    package(folder, "Тест", [], report, [], root, {})
+                    md = before + f"[{name}]({url})" + after
+                    self.assertIn(md, render(article, "Тест", None, {}, [], private_preview=True, channel=channel))
+                    self.assertIn(md, (folder / "Статья.md").read_text(encoding="utf-8"))
+                    expected = f'<p>{escape(before)}<a href="{url}">{name}</a>{escape(after)}</p>'
+                    self.assertIn(expected, (folder / "Статья.html").read_text(encoding="utf-8"))
+                    paragraph = Document(folder / "Статья.docx").paragraphs[-1]
+                    self.assertEqual([p.text for p in paragraph.iter_inner_content()], [before, name, after])
+                    self.assertEqual([h.address for h in paragraph.hyperlinks], [url])
+                    self.assertEqual((folder / "Текст для SHA-256.txt").read_text(encoding="utf-8"), text)
+
     def test_missing_url_keeps_text_and_flags_pending(self):
         with TemporaryDirectory() as directory:
             root = Path(directory)
