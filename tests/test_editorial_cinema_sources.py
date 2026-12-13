@@ -104,6 +104,138 @@ def plan(session, spend, titles=()):
                          [], (list(titles), []), None, checkpoints=session)
 
 
+class AlternativeStillSourceTests(unittest.TestCase):
+    @staticmethod
+    def press(row, name):
+        return {**{k: row[k] for k in ("qid", "year", "original_title", "sha256", "scene")},
+                "source_type": "rights_holder", "source_page": "https://paramount.com/fixture",
+                "asset_url": f"https://paramount.com/fixture/{name}.jpg"}
+
+    def test_preflight_ranking_and_gallery_recover_one_photo_via_its_verified_alternate(self):
+        from src import editorial_routerai_two_articles as pipeline
+
+        entry, files = private_entry(ONE)
+        backup = entry["stills"][0]
+        primary = self.press(backup, "unavailable")
+        entry["stills"] = [primary] * 30 + entry["stills"] + [backup]
+        registry = {ONE["qid"]: entry}
+        before = json.dumps(registry)
+        for failure in (TimeoutError("fixture"), b"modified bytes"):
+            with self.subTest(failure=type(failure).__name__):
+                self._verify_sources(pipeline, backup, registry, files, failure)
+        self.assertEqual(json.dumps(registry), before)
+
+    def _verify_sources(self, pipeline, backup, registry, files, failure):
+        from src.editorial_cinema import still_candidates
+
+        down = Mock(side_effect=failure) if isinstance(failure, Exception) else Mock(return_value=failure)
+        assets = CinemaAssets(files.get)
+        self.assertTrue(has_usable_stills(ONE, registry, private_read=assets, downloader=down))
+        down.assert_called_once()
+        down.reset_mock()
+        rows = still_candidates({"subject": "Scene number 0"}, ONE, registry)
+        cache = {}
+
+        def fetch(row, film, private_read):
+            return fetch_still(row, film, down, private_read=private_read)
+
+        with patch.object(pipeline, "fetch_still", side_effect=fetch), \
+                patch.object(pipeline, "compare_pixels",
+                             side_effect=lambda model, image, subjects: ([0.75] * len(subjects), None)) as scores:
+            pools = [(subject, pipeline.gallery_pool(rows)) for subject in ("fixture A", "fixture B")]
+            pipeline.warm_gallery_scores(cache, ONE, pools, assets)
+            for subject, pool in pools:
+                ranked = pipeline.ranked_film_stills(cache, ONE, pool, subject, assets)
+                self.assertEqual(len(ranked), 7)
+                self.assertEqual(len({digest(raw) for raw, _ in ranked}), 7)
+                actual = next(meta for raw, meta in ranked if digest(raw) == backup["sha256"])
+                self.assertEqual(actual["source"], "licensed_still")
+                self.assertEqual(actual["asset_url"], backup["asset_url"])
+                self.assertEqual(actual["attribution"], backup["attribution"])
+                self.assertEqual(actual["rights_status"], "not_checked")
+            self.assertEqual(scores.call_count, 7)
+            down.assert_called_once()
+
+    def test_failed_or_valid_route_never_authenticates_another_registration(self):
+        from src.editorial_routerai_two_articles import cached_still
+
+        entry, files = private_entry(ONE)
+        source = entry["stills"][0]
+        cache = {}
+        self.assertIsNotNone(cached_still(cache, ONE, source, files.get))
+        for changed in ({"year": 2001}, {"qid": TWO["qid"]}, {"original_title": "Another film"},
+                        {"valid_through": "2000-01-01"}, {"private_path": "wrong-path"}):
+            with self.subTest(field=next(iter(changed))):
+                self.assertIsNone(cached_still(cache, ONE, {**source, **changed}, files.get))
+        other = {**source, "attribution": "Another verified archive"}
+        self.assertEqual(cached_still(cache, ONE, other, files.get)[1]["attribution"], other["attribution"])
+        self.assertIsNone(cached_still(cache, {**ONE, "original_title": "Another film"}, source, files.get))
+
+    def test_provider_stop_applies_to_other_urls_but_not_to_private_verified_files(self):
+        entry, files = private_entry(ONE)
+        first = self.press(entry["stills"][0], "one")
+        second = self.press(entry["stills"][1], "two")
+        down = Mock(side_effect=ProviderError("synthetic_stop", stop=True))
+        assets = CinemaAssets(files.get)
+        for row in (first, second):
+            with self.assertRaises(Blocked):
+                fetch_still(row, ONE, down, private_read=assets)
+        down.assert_called_once()
+        self.assertEqual(fetch_still(entry["stills"][0], ONE, down, private_read=assets)[0], jpg(0))
+        with self.assertRaises(ProviderError):
+            fetch_still(first, ONE, down, private_read=CinemaAssets(files.get))
+        self.assertEqual(down.call_count, 2)
+
+    def test_frozen_selection_accepts_alternates_only_for_the_chosen_pixels(self):
+        from src import editorial_routerai_two_articles as pipeline
+
+        entry, files = private_entry(ONE)
+        backup = entry["stills"][0]
+        selected = self.press(backup, "chosen")
+        entry["stills"].append(selected)
+        checkpoint, spend = Mock(), Mock(image_price=0)
+        checkpoint.image.return_value = None
+        checkpoint.read_attempt_asset.return_value = None
+        checkpoint.shared_asset = CinemaAssets(files.get)
+        scene = {"kind": "photo", "subject": "Synthetic", "brief": "Synthetic"}
+        with patch.object(pipeline, "ranked_film_stills", side_effect=ReachedPlan) as rank:
+            with self.assertRaises(ReachedPlan):
+                pipeline.illustrate(spend, Mock(), {}, "cinema", {}, "Fixture", "", [scene],
+                                    Mock(), Path("."), 0, [], checkpoints=checkpoint, film=ONE,
+                                    film_registry={ONE["qid"]: entry}, repairs={0: scene},
+                                    repair_round=3, gallery_stills={0: selected})
+        self.assertEqual(rank.call_args.args[2], [selected, backup])
+        spend.chat.assert_not_called()
+        spend.generate.assert_not_called()
+        checkpoint.save.assert_not_called()
+
+    def test_too_many_mirrors_do_not_crowd_out_a_reviewed_local_copy(self):
+        from src.editorial_cinema import still_routes
+
+        entry, files = private_entry(ONE)
+        backup = entry["stills"][0]
+        entry["stills"][:0] = [self.press(backup, i) for i in range(50)]
+        routes = still_routes(entry["stills"])[backup["sha256"]]
+        self.assertEqual(len(routes), 3)
+        self.assertIn(backup, routes)
+        down = Mock(side_effect=TimeoutError("fixture"))
+        self.assertTrue(has_usable_stills(ONE, {ONE["qid"]: entry},
+                                         private_read=CinemaAssets(files.get), downloader=down))
+        self.assertEqual(down.call_count, 2)
+
+    def test_gallery_budget_prefers_distinct_pixels_and_never_uses_more_than_24_records(self):
+        from src.editorial_routerai_two_articles import gallery_pool
+
+        entry, _ = private_entry(ONE)
+        origin = entry["stills"][0]
+        variants = [self.press(origin, i) for i in range(50)]
+        distinct = [{**origin, "sha256": digest(str(i))} for i in range(25)]
+        self.assertEqual(gallery_pool(variants + distinct), [variants[0], *distinct[:23]])
+        few = gallery_pool(variants + distinct[:2])
+        self.assertEqual(len(few), 5)
+        self.assertEqual(len({row["sha256"] for row in few}), 3)
+
+
 class CinemaSourcesTest(unittest.TestCase):
     def test_repeated_outages_do_not_freeze_a_catalogue_with_only_archived_films(self):
         store = Store()

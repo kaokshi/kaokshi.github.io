@@ -318,10 +318,26 @@ def registered_stills(film, registry):
                  or press_scene_candidate(row["asset_url"], row["scene"]))]
 
 
+def still_routes(rows):
+    """One logical frame can have several independently verified locations."""
+    groups = {}
+    for row in rows:
+        sources = groups.setdefault(row["sha256"], {})
+        route = (row.get("source_type"), row.get("source_page"), row.get("asset_url"))
+        if len(sources) == 3 and row.get("source_type") in PRIVATE_STILL_KINDS and not any(
+                existing.get("source_type") in PRIVATE_STILL_KINDS for existing in sources.values()):
+            # A long list of public mirrors must not crowd out a reviewed
+            # local copy. Verification of its bytes is still mandatory.
+            sources.popitem()
+        if len(sources) < 3:
+            sources.setdefault(route, row)
+    return {sha: list(sources.values()) for sha, sources in groups.items()}
+
+
 def has_usable_stills(film, registry, *, private_read, minimum=7, downloader=request):
     """Skip films with missing, corrupt or near-duplicate source images before drafting."""
-    candidates = registered_stills(film, registry)
-    if len({row["sha256"] for row in candidates}) < minimum:
+    candidates = still_routes(registered_stills(film, registry))
+    if len(candidates) < minimum:
         return False
 
     from imagehash import phash
@@ -329,17 +345,16 @@ def has_usable_stills(film, registry, *, private_read, minimum=7, downloader=req
     from .editorial_images import decode_candidate
 
     signatures = []
-    seen = set()
-    for row in candidates:
-        sha = row["sha256"]
-        if sha in seen:
+    for routes in candidates.values():
+        for row in routes:
+            try:
+                raw, _ = fetch_still(row, film, downloader, private_read=private_read)
+                image, _ = decode_candidate(raw)
+                break
+            except (Blocked, TypeError, ValueError, OSError):
+                continue
+        else:
             continue
-        try:
-            raw, _ = fetch_still(row, film, downloader, private_read=private_read)
-            image, _ = decode_candidate(raw)
-        except (Blocked, TypeError, ValueError, OSError):
-            continue
-        seen.add(sha)
         signature = phash(image)
         if any(signature - previous <= 6 for previous in signatures):
             continue
@@ -351,7 +366,8 @@ def has_usable_stills(film, registry, *, private_read, minimum=7, downloader=req
 
 def still_candidates(scene, film, registry):
     query = set(normalize(scene["subject"]).split())
-    return sorted(registered_stills(film, registry), key=lambda row: -len(
+    groups = still_routes(registered_stills(film, registry))
+    return sorted((row for routes in groups.values() for row in routes), key=lambda row: -len(
         query & set(normalize(row["scene"]).split())))
 
 
@@ -387,8 +403,9 @@ class CinemaAssets:
     """One session's bounded, in-memory press bytes. Never checkpoint this cache."""
     MAX_BYTES = 96_000_000
 
-    def __init__(self, read, press=None):
+    def __init__(self, read, press=None, *, stopped=None):
         self.read = read
+        self.stopped = set() if stopped is None else stopped
         self.press = OrderedDict() if press is None else press
 
     def __call__(self, path):
@@ -446,7 +463,15 @@ def fetch_still(row, film, downloader=request, *, private_read=None):
         cache = private_read if isinstance(private_read, CinemaAssets) else None
         raw = cache.press.get((row["asset_url"], row["sha256"])) if cache is not None else None
         if raw is None:
-            raw = downloader(row["asset_url"], domains, timeout=10)
+            host = urlsplit(row["asset_url"]).hostname
+            if cache is not None and host in cache.stopped:
+                raise Blocked("cinema_provider_stopped")
+            try:
+                raw = downloader(row["asset_url"], domains, timeout=10)
+            except ProviderError as exc:
+                if cache is not None and exc.stop:
+                    cache.stopped.add(host)
+                raise
             if raw is not None and cache is not None:
                 cache.remember(row["asset_url"], row["sha256"], raw)
     if raw is None or digest(raw) != row["sha256"]:
