@@ -46,6 +46,60 @@ class WebsiteTest(unittest.TestCase):
                 self.assertIn('<div class="article-body">' + original + '</div>', page)
                 self.assertEqual(record["body_html"], original)
 
+    def test_listing_and_meta_use_the_same_real_intro_without_title_contents_or_credit(self):
+        import tempfile
+        from unittest.mock import patch
+        now = datetime(2026, 12, 12, tzinfo=timezone.utc)
+        intro = '<p>A &amp; B: <em>short</em>, &lt;literal&gt; and &quot;quoted&quot;.</p>'
+        expected = 'A &amp; B: short, &lt;literal&gt; and &quot;quoted&quot;.'
+        for prefix in ("", "<h1>Title</h1><h2>Оглавление</h2><p>Section</p>",
+                       '<H1 id="embedded">Title</H1><h2>Оглавление</h2><ul><li>Section</li></ul>'):
+            original = (prefix + "<figure><figcaption>Credit</figcaption></figure>" +
+                        intro + "<h2>Section</h2><p>Other text.</p>")
+            record = {"channel": "science", "slug": "fixture",
+                      "title": "Title", "date": now, "path": "/science/fixture/",
+                      "body_html": original, "image_files": []}
+            with self.subTest(prefix=prefix), tempfile.TemporaryDirectory() as folder, \
+                    patch.object(build, "OUT", Path(folder)), \
+                    patch.object(build, "read_posts", return_value=[record]):
+                build.build(now=now)
+                listing = (Path(folder) / "science/index.html").read_text(encoding="utf-8")
+                page = (Path(folder) / "science/fixture/index.html").read_text(encoding="utf-8")
+                self.assertIn(f'<h2>Title</h2><p>{expected}</p>', listing)
+                self.assertIn(f'<meta name="description" content="{expected}">', page)
+                self.assertIn('<div class="article-body">' + original + '</div>', page)
+                self.assertEqual(record["body_html"], original)
+
+    def test_web_preview_cuts_at_a_word_boundary_and_never_escapes_twice(self):
+        text = "abc " * 37 + "longer"
+        preview = build.web_preview({"body_html": "<p>" + text + "</p>"})
+        self.assertEqual(preview, text.rsplit(" ", 1)[0] + "…")
+        self.assertLessEqual(len(preview), 150)
+        self.assertEqual(build.web_preview({"body_html": "<p>" + "x" * 155 + "</p>"}), "x" * 149 + "…")
+        self.assertEqual(build.web_preview({"body_html": "<p>&amp;lt; &amp;gt;</p>"}), "&lt; &gt;")
+        self.assertEqual(build.web_preview({"body_html": "<p> </p><p>First<br>line.</p>"}), "First line.")
+        self.assertEqual(build.web_preview({"body_html": "# Raw Markdown"}), "")
+
+    def test_preview_ignores_non_prose_and_never_falls_back_to_private_fields(self):
+        ignored = (
+            '<meta name="description" content="metadata-canary">'
+            '<nav><p>navigation-canary</p></nav><h1>title-canary</h1>'
+            '<h2>Оглавление</h2><p>section-canary</p>'
+            '<figure><img alt="alt-canary"><figcaption><p>caption-canary</p></figcaption></figure>'
+            '<aside><p>source-canary</p></aside><p class="photo-caption">credit-canary</p>'
+            '<div hidden><p>hidden-canary</p></div><p aria-hidden="true">aria-canary</p>'
+            '<div style="display: none"><p>draft-canary</p></div>'
+            '<script>const text = "<p>script-canary</p>";</script>'
+            '<p class="meta">meta-canary</p><p>title: metadata-canary</p><p>__markdown-canary__</p>'
+            '<p aria-hidden="TRUE">hidden-canary</p><p data-private>private-canary</p>'
+            '<p>**markdown-canary**</p><p>![label](file-canary)</p><p># header-canary</p>'
+        )
+        post = {"body_html": ignored, "title": "title-canary", "description": "metadata-canary",
+                "markdown": "# private-canary", "caption": "caption-canary", "source": "source-canary"}
+        self.assertEqual(build.web_preview(post), "")
+        post["body_html"] += '<p>Public <strong>intro</strong><span hidden>secret-canary</span>.</p>'
+        self.assertEqual(build.web_preview(post), "Public intro.")
+
     def test_build_produces_three_valid_rss(self):
         build.build(datetime(2026,11,19,tzinfo=timezone.utc))
         for key in build.CHANNELS:

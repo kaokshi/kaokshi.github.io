@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Build a three-channel static site with gated publication and RSS 2.0."""
 import html
+from html.parser import HTMLParser
 from hashlib import sha256
 import json
 import re
@@ -65,6 +66,83 @@ def page_heading(post):
     if heading and html.unescape(strip_tags(heading[1])).split() == post["title"].split():
         return ""
     return f'<h1>{esc(post["title"])}</h1>'
+
+
+class _WebIntro(HTMLParser):
+    """Select the first public prose paragraph, never an arbitrary record field."""
+    VISIBLE = {"html", "body", "main", "article", "section", "div", "p", "h2",
+               "span", "a", "strong", "em", "b", "i", "u", "s", "sup", "sub", "mark"}
+    VOID = {"area", "base", "br", "col", "embed", "hr", "img", "input", "link",
+            "meta", "param", "source", "track", "wbr"}
+
+    NON_PROSE = re.compile(
+        r"^(?:#{1,6}\s|---(?:\s|$)|```|https?://\S+$|(?:title|slug|description|caption|author|source|metadata)\s*:)"
+        r"|\[[^\]]*\]\(|\*\*|__[^_]+__", re.I)
+
+    def __init__(self):
+        super().__init__(convert_charrefs=True)
+        self.skip = []
+        self.block = None
+        self.parts = []
+        self.contents = False
+        self.intro = ""
+
+    def handle_starttag(self, tag, attrs):
+        if self.intro:
+            return
+        if self.skip:
+            if tag == self.skip[-1]:
+                self.skip.append(tag)
+            return
+        # Both supported TOC shapes end before the cover or a new section.
+        if tag in ("figure", "img", "ol", "ul"):
+            self.contents = False
+        if tag in self.VOID:
+            if tag == "br" and self.block:
+                self.parts.append(" ")
+            return
+        attributes = dict(attrs)
+        if (tag not in self.VISIBLE or "hidden" in attributes or "data-private" in attributes
+                or (attributes.get("aria-hidden") or "").casefold() == "true"
+                or re.search(r"\b(?:caption|credits?|meta(?:data)?|sources?|toc|markdown|byline)\b",
+                             attributes.get("class") or "", re.I)
+                or re.search(r"(?:display\s*:\s*none|visibility\s*:\s*hidden)", attributes.get("style") or "", re.I)):
+            self.skip.append(tag)
+        elif tag in ("p", "h2"):
+            self.block = tag
+            self.parts = []
+
+    def handle_data(self, data):
+        if self.block and not self.skip:
+            self.parts.append(data)
+
+    def handle_endtag(self, tag):
+        if self.skip:
+            if self.skip[-1] == tag:
+                self.skip.pop()
+            return
+        if self.intro or tag != self.block:
+            return
+        value = " ".join("".join(self.parts).split())
+        self.block = None
+        if tag == "h2":
+            self.contents = value.casefold() == "оглавление"
+        elif not self.contents and not self.NON_PROSE.search(value):
+            self.intro = value
+
+
+def web_preview(post):
+    """Plain text for HTML only. The listing and meta attribute escape it once."""
+    parser = _WebIntro()
+    parser.feed(post.get("body_html") or "")
+    parser.close()
+    text = parser.intro
+    if len(text) <= 150:
+        return text
+    head = text[:149]
+    if not text[149].isspace() and " " in head:
+        head = head.rsplit(" ", 1)[0]
+    return head.rstrip(" ,.;:…") + "…"
 
 
 def description_of(post):
@@ -357,14 +435,17 @@ def build(now=None):
     write(OUT/"index.html",shell("Главная",landing,"Три тематических направления",url+"/",url))
     for key,ch in CHANNELS.items():
         subset=[p for p in posts if p["channel"]==key]
-        listing=''.join(f'<a class="post" href="{esc(p["path"])}"><div class="date">{p["date"].strftime("%d.%m.%Y")}</div><h2>{esc(p["title"])}</h2><p>{esc(strip_tags(p["body_html"])[:150])}…</p></a>' for p in subset)
+        previews = [(p, web_preview(p)) for p in subset]
+        listing = "".join(
+            f'<a class="post" href="{esc(p["path"])}"><div class="date">{p["date"].strftime("%d.%m.%Y")}</div>'
+            f'<h2>{esc(p["title"])}</h2><p>{esc(preview)}</p></a>' for p, preview in previews)
         content=f'<main class="container"><h1>{esc(ch[0])}</h1><p class="lead">{esc(ch[1])}</p><a class="rss" href="/feeds/{key}.xml">RSS-лента</a>'
         content+=(f'<div class="posts">{listing}</div>' if listing else '<div class="empty">Готовим первые публикации. Они появятся после редакционного утверждения.</div>')+'</main>'
         write(OUT/key/"index.html",shell(ch[0],content,ch[1],url+"/"+key+"/",url))
-        for p in subset:
+        for p, preview in previews:
             credited_body = with_attribution(p["body_html"], p.get("image_sources"))
             body=f'<main class="container"><article class="article"><p class="date">{p["date"].strftime("%d.%m.%Y")}</p>{page_heading(p)}<div class="article-body">{credited_body}</div></article></main>'
-            write(OUT/key/p["slug"]/"index.html",shell(p["title"],body,strip_tags(p["body_html"])[:150],url+p["path"],url))
+            write(OUT/key/p["slug"]/"index.html",shell(p["title"],body,preview,url+p["path"],url))
         feed=rss(key,ch,subset,url,widths)
         ET.fromstring(feed)
         write(OUT/"feeds"/(key+".xml"),feed)
