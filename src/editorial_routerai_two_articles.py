@@ -2667,6 +2667,31 @@ def cinema_evidence_with_replacement(spend, checkpoints, plan, options, registry
     return replacement, evidence
 
 
+def _saved_text_reply(checkpoints, stage):
+    """Allow replay of an old intermediate check, never a new length retry.
+
+    The metered router still verifies the exact request and its settlement.
+    A generation receipt or a before-counter alone is not a response.
+    """
+    for suffix in ("", ROUTERAI_LENGTH_RETRY_SUFFIX):
+        raw = checkpoints.read(f"requests/{stage}{suffix}.json")
+        if not raw:
+            return False
+        try:
+            row = json.loads(raw)
+            if row.get("provider") == "claudy":
+                return (not suffix and row.get("httpStatus") == 200
+                        and row["answer"].get("stop_reason") == "end_turn")
+            if row.get("provider") not in (None, "routerai"):
+                return False
+            finish = row["answer"]["choices"][0]["finish_reason"]
+        except (AttributeError, IndexError, KeyError, TypeError, ValueError):
+            return False
+        if finish != "length":
+            return finish == "stop"
+    return False
+
+
 def evaluate_channel(channel, spend, save, report, index, path, catalogue, prior, resume, *, checkpoints=None):
     from .editorial_marker_cleanup import (RECOVERY_ARTICLE, clean_markers, pin_contract, recovery_text)
 
@@ -2697,6 +2722,29 @@ def evaluate_channel(channel, spend, save, report, index, path, catalogue, prior
     history_titles, history_text = prior
     report["stage"] = channel + "/plan"
     report["articles"][channel] = status = {"text_qa": "pending", "image_qa": "pending"}
+    target_url = None
+    if checkpoints and not resume:
+        from .editorial_subscription import approved_url, split_cta
+        try:
+            target_url = approved_url(channel)
+        except (ValueError, TypeError, AttributeError, OSError):
+            status["text_qa"] = "failed"
+            raise UnsafeToTest("article_subscription_link_invalid") from None
+        if not target_url:
+            status["text_qa"] = "failed"
+            raise UnsafeToTest("article_subscription_link_missing")
+
+    def require_subscription(candidate, replay=None):
+        if target_url is None:
+            return  # Standalone evaluations and historical manual resumes.
+        paragraphs = candidate["sections"][-1]["paragraphs"]
+        if paragraphs and split_cta(paragraphs[-1], channel, target_url):
+            return
+        if replay and _saved_text_reply(checkpoints, replay):
+            return  # A later paid correction may already have fixed this draft.
+        status["text_qa"] = "failed"
+        raise UnsafeToTest("article_subscription_link_missing")
+
     mode = ("Оригинальная вымышленная городская мистика без псевдодокументальных ссылок."
             if channel in LEGENDS_CHANNELS else
             "Научпоп. Выбери тему из предложенного каталога первичных источников.")
@@ -2943,6 +2991,7 @@ def evaluate_channel(channel, spend, save, report, index, path, catalogue, prior
         raise UnsafeToTest("edited_text_structural_check_failed")
 
     if checkpoints:
+        require_subscription(article, "editorial_and_image_plan")
         checkpoints.pass_stage("edit")
     report["stage"] = channel + "/editorial_and_image_plan"
     if records:
@@ -3066,6 +3115,7 @@ def evaluate_channel(channel, spend, save, report, index, path, catalogue, prior
                 raise UnsafeToTest("paid_checkpoint_input_changed")
             if not paid and not (issues or replay_facts):
                 break
+            require_subscription(article, operation)
             edit_attempts = attempt
             if saved_policy is None and not paid:
                 checkpoints.save(policy_key, json_bytes({"version": version}))
@@ -3091,6 +3141,7 @@ def evaluate_channel(channel, spend, save, report, index, path, catalogue, prior
                     revised, article, checks, issues = carry_correction(
                         revised, article, checks, issues, reviewed, candidate, candidate_checks)
                 continue
+            require_subscription(candidate, operation + "-qa")
             fresh = audit_text(candidate, operation + "-qa")
             fresh_issues = fresh.get("issues")
             if not isinstance(fresh_issues, list) or any(not isinstance(x, str) for x in fresh_issues):
@@ -3141,6 +3192,8 @@ def evaluate_channel(channel, spend, save, report, index, path, catalogue, prior
         checks["editorial_notes_after_revisions"] = issues
         issues = []
     status["text_qa"] = "passed" if not issues and not fact_issues else "failed"
+    if status["text_qa"] == "passed":
+        require_subscription(article)
     save(f"{channel}/text-qa.json", json_bytes(checks))
     audit_name = f"{channel}/qwen-visual-plan.json"
     audit_bytes = json_bytes(audit)

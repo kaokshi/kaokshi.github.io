@@ -404,6 +404,118 @@ class CinemaCheckpointTest(unittest.TestCase):
                     self.assertEqual(session.core.store.data, before)
 
 
+class SubscriptionPreflightTests(unittest.TestCase):
+    def setUp(self):
+        self.store = Store()
+        self.cloud = CloudCore(self.store)
+        self.article = "cta/legends/1"
+        self.cloud.access(lambda c: c.submit({
+            "id": "cta", "mode": "autonomous", "plan": {
+                "items": [{"channel": "legends", "count": 1}], "day": None, "instructions": ""}}), change=True)
+
+    def test_only_saved_replies_allow_replay_not_pending_receipts_or_an_unpaid_length_retry(self):
+        from unittest.mock import Mock
+        from src.editorial_routerai_two_articles import _saved_text_reply, json_bytes
+
+        session = Mock()
+        data = {"requests/audit.generation.json": b"pending", "requests/audit.claudy-before.json": b"pending"}
+        session.read.side_effect = data.get
+        self.assertFalse(_saved_text_reply(session, "audit"))
+        data["requests/audit.json"] = json_bytes({"answer": {"choices": [{"finish_reason": "length"}]}})
+        self.assertFalse(_saved_text_reply(session, "audit"))
+        data["requests/audit-length-retry.json"] = json_bytes({"answer": {"choices": [{"finish_reason": "stop"}]}})
+        self.assertTrue(_saved_text_reply(session, "audit"))
+        data["requests/audit.json"] = json_bytes({"provider": "claudy", "httpStatus": 200,
+                                                 "answer": {"stop_reason": "end_turn"}})
+        self.assertTrue(_saved_text_reply(session, "audit"))
+        for raw in (b"[]", b"bad", b"{}", b'{"provider":"claudy","httpStatus":200}'):
+            data["requests/audit.json"] = raw
+            self.assertFalse(_saved_text_reply(session, "audit"))
+
+    def _exercise_cta_stop(self, mode):
+        """Real ledger and request replay, with an in-memory provider and no image work."""
+        from src import editorial_routerai_two_articles as pipeline
+        from src.editorial_length import length_policy
+        from src.editorial_subscription import CHANNELS, approved_url, split_cta
+
+        class ReachedVisualPlan(Exception):
+            pass
+
+        name = CHANNELS["legends"]
+        raw = ("Начало истории. " + "а" * 3300 + "\n\n"
+               + "\n\n".join(f"**Сцена {i+1}**\n\nСодержание {i}." for i in range(6))
+               + f"\n\nПодпишитесь на «{name}».")
+        edited = raw.replace(name, name + "2") if mode in ("bad_edit", "paid_history", "paid_invalid") else raw
+        plan = json.dumps({"title": "История у реки", "assignment": "Рассказать историю у реки."})
+        outputs = [] if mode == "no_url" else [plan, raw, edited]
+        if mode in ("bad_patch", "paid_history"):
+            before, after = (name, name + "2") if mode == "bad_patch" else (name + "2", name)
+            outputs += [json.dumps({"issues": ["Проверить конец."], "claims": []}),
+                        json.dumps({"patches": [{"before": before, "after": after}]})]
+        success = mode in ("valid", "paid_history")
+        if success or mode == "paid_invalid":
+            outputs.append(json.dumps({"issues": [], "claims": []}))
+        posts = []
+
+        def transport(path, _, body=None, **kwargs):
+            if path == "/models":
+                rates = {"prompt": "0.000001", "completion": "0.000001"}
+                return {"data": [{"id": model, "pricing": rates, "pricing_units": dict.fromkeys(rates, "token")}
+                                 for model in set(MODELS.values())]}
+            self.assertLess(len(posts), len(outputs), "unexpected extra provider call")
+            reply = outputs[len(posts)]
+            posts.append(path)
+            return {"usage": {"cost": "0.0001"}, "choices": [{"finish_reason": "stop", "message": {"content": reply}}]}
+
+        url = None if mode == "no_url" else approved_url("legends")
+        for attempt in range(2):
+            session = Session(self.cloud, self.article)
+            report = {"articles": {}}
+            # Recreate an old, settled audit of a malformed intermediate
+            # draft whose subsequent paid correction was already sound.
+            old = mode in ("paid_history", "paid_invalid") and attempt == 0
+            matcher = (lambda text, *_: text.partition(name)) if old else split_cta
+            with length_policy("v3"), patch.object(pipeline, "grammar", return_value={}), \
+                    patch.object(pipeline, "plan_images", side_effect=ReachedVisualPlan), \
+                    patch("src.editorial_subscription.approved_url", return_value=url), \
+                    patch("src.editorial_subscription.split_cta", side_effect=matcher):
+                router = MeteredRouter(session, "synthetic", transport=transport, balance=lambda _: 100,
+                                       use_seedream=False)
+                with self.assertRaises(ReachedVisualPlan if success or old else pipeline.UnsafeToTest) as outcome:
+                    pipeline.evaluate_channel("legends", router, session.evidence, report, None, Path("."),
+                                              [], ([], []), None, checkpoints=session)
+            if not success and not old:
+                self.assertEqual(str(outcome.exception), "article_subscription_link_missing")
+                self.assertEqual(report["articles"]["legends"]["text_qa"], "failed")
+                self.assertEqual(session.read("inputs/editorial-selection.json") is not None, mode == "paid_invalid")
+            self.assertEqual(len(posts), len(outputs))
+            self.assertEqual([r["replayed"] for r in router.report["calls"]], [bool(attempt)] * len(outputs))
+            pinned = {k: v for k, v in self.store.data.items()
+                      if "/requests/" in k or k.endswith("inputs/editorial-selection.json")}
+            if attempt == 0:
+                snapshot = pinned
+            else:
+                self.assertEqual(pinned, snapshot)
+
+    def test_cta_without_registered_url_stops_before_plan(self):
+        self._exercise_cta_stop("no_url")
+
+    def test_damaged_channel_name_stops_before_visual_audit_and_does_not_buy_a_retry(self):
+        self._exercise_cta_stop("bad_edit")
+
+    def test_correction_that_breaks_channel_name_stops_before_new_audit(self):
+        self._exercise_cta_stop("bad_patch")
+
+    def test_existing_paid_audit_can_replay_through_to_an_already_corrected_cta(self):
+        self._exercise_cta_stop("paid_history")
+
+    def test_old_approved_but_misnamed_channel_stops_before_images_without_rewriting_selection(self):
+        self._exercise_cta_stop("paid_invalid")
+
+    def test_valid_cta_still_reaches_visual_planning_with_same_paid_pin(self):
+        self._exercise_cta_stop("valid")
+
+
 class ExecutorTest(unittest.TestCase):
     def setUp(self):
         self.store = Store()
