@@ -140,6 +140,78 @@ class FactToleranceTest(unittest.TestCase):
             self.assertFalse(fact_evidence(claim, audit(claim, quote), [record])[0])
             self.assertTrue(fact_evidence(claim, audit(claim, quote), [{**record, "text": claim}])[0])
 
+    def test_decimal_signs_must_agree_in_claim_citation_and_source(self):
+        for claimed, source, supported in (
+                ("−5,8", "5.8", False), ("5,8", "-5.8", False), ("минус 5,8", "5.8", False),
+                ("-5,8", "− 5.8", True), ("минус 5,8", "minus 5.8", True), ("+5,8", "5.8", True)):
+            with self.subTest(claimed=claimed, source=source):
+                claim = "Температура воды " + claimed + " °C"
+                quote = "Температура воды " + source + " °C"
+                record = {"url": "https://www.usgs.gov/fixture", "status": "accessible", "text": quote + "."}
+                verified, issues = fact_evidence(claim, audit(claim, quote), [record])
+                self.assertEqual(bool(verified), supported)
+                self.assertEqual(not issues, supported)
+                if not supported:
+                    self.assertIn("unsupported_claim: " + claim, issues)
+                    self.assertIn("unsupported_numeric_claim: " + claim, issues)
+                    self.assertTrue(fact_evidence_for_version("v4", claim, audit(claim, quote), [record])[0])
+                    self.assertFalse(quote_found(claim, quote))
+                    self.assertFalse(claim_anchored(claim, quote))
+
+    def test_opposite_sign_elsewhere_cannot_rescue_the_cited_excerpt(self):
+        claim = "Температура воды −5,8 °C"
+        quote = "Температура воды 5,8 °C"
+        record = {"url": "https://www.usgs.gov/fixture", "status": "accessible",
+                  "text": quote + ". Температура воздуха −5,8 °C."}
+        for excerpt in (claim, quote, [claim]):
+            self.assertIn("unsupported_claim: " + claim, fact_evidence(claim, audit(claim, excerpt), [record])[1])
+        self.assertFalse(quote_found(claim, record["text"]))
+        self.assertTrue(quote_found(quote, record["text"]))
+        self.assertEqual(fact_evidence(quote, audit(quote, quote), [record])[1], [])
+        heading = "Синтетическое контрольное наблюдение"
+        record["text"] = heading + ". " + quote + "."
+        _, issues = fact_evidence(heading + ". " + claim + ".", audit(heading, heading), [record])
+        self.assertEqual(issues, ["unsupported_numeric_claim: " + claim + "."])
+
+    def test_ordinary_hyphens_ranges_and_dates_are_not_negative_numbers(self):
+        from src.editorial_review import numbers
+
+        self.assertEqual(numbers("PG-13, COVID-19; 2024-2025; 2031–2032; 2019-10-12; - 7."),
+                         {"13", "19", "2024", "2025", "2031", "2032", "2019", "10", "12", "7"})
+        self.assertEqual(numbers("−0,5 °C; –2; -3.4; минус 8; MINUS 4; − 12; +10"),
+                         {"-0.5", "-2", "-3.4", "-8", "-4", "-12", "10"})
+
+    def test_private_recheck_does_not_count_changed_sign_or_partial_number_as_a_match(self):
+        from pathlib import Path
+        import tempfile
+        from unittest.mock import patch
+        from src.editorial_memory import digest, json_bytes
+        from src.editorial_private_review import recheck_sources
+
+        quote = "Температура воды −5,8"
+        url = "https://www.usgs.gov/fixture"
+        source = {"url": url, "text": quote, "status": "accessible"}
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            item = root / "articles" / "fixture"
+            for name in ("inputs", "delivery", "quality"):
+                (item / name).mkdir(parents=True)
+            (item / "inputs" / "sources.json").write_bytes(json_bytes([source]))
+            (item / "fixture.md").write_text(quote, encoding="utf-8")
+            (item / "delivery" / "manifest.json").write_bytes(json_bytes(
+                {"article": "fixture", "text_sha256": digest(quote)}))
+            qa = json_bytes({"text_sha256": digest(quote), "facts": {
+                "status": "completed", "evidence": [{"quote": quote, "source": url}]}})
+            (item / "quality" / (digest(qa) + ".json")).write_bytes(qa)
+            for fresh, expected in (("Температура воды 5.8", "quote_requires_review"),
+                                    ("Температура воды −5.81", "quote_requires_review"),
+                                    ("Температура воды -5.8", "quote_normalized_match")):
+                with self.subTest(fresh=fresh), patch("src.editorial_review.sources",
+                                                      return_value=[{**source, "text": fresh}]) as read:
+                    counts = recheck_sources(root)
+                    self.assertEqual(counts[expected], 1)
+                    read.assert_called_once()
+
     def test_exact_short_source_statement_is_generic(self):
         statement = "Water is solid."
         record = {"url": "https://www.usgs.gov/synthetic", "status": "accessible",

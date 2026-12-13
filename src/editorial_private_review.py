@@ -11,7 +11,7 @@ from statistics import median
 
 from .editorial_ledger_audit import checked_bytes
 from .editorial_memory import digest
-from .editorial_no_repeat import words, normalize
+from .editorial_no_repeat import words
 from .editorial_zen_core import Core, amount
 
 
@@ -188,7 +188,7 @@ def recheck_sources(root, *, details=False):
             for quote in quotes.get(url, ()):
                 parts = quote.split(" … ")
                 text = fresh.get("text", "")
-                if text and all(normalize(part) and normalize(part) in normalize(text) for part in parts):
+                if text and all(quote_found(part, text, exact_only=True) for part in parts):
                     counts["quote_normalized_match"] += 1
                 else:
                     status = ("quote_partial_match" if text and all(quote_found(part, text) for part in parts)
