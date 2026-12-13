@@ -756,12 +756,15 @@ class Session:
         if self.mode == "semi_autonomous" and stage in ("images", "package"):
             self.core.access(lambda c: c.check_approval(self.article, stage))
 
-    def pass_stage(self, stage, checks=None):
+    def pass_stage(self, stage, checks=None, *, image_rows=None):
         # Replaying the pipeline must not reapprove an already completed step.
         def finish(c):
             rows = c.check_stage(self.article, stage)
+            # Derive image checks from the same ledger revision we commit.
+            # A competing registration forces another check on the CAS retry.
+            verified = self._image_checks(c, image_rows) if stage == "images" else checks
             if json.loads(rows.get(stage, "{}")).get("status") != "passed":
-                c.stage_result(self.article, stage, {"status": "passed", "checks": checks or {}})
+                c.stage_result(self.article, stage, {"status": "passed", "checks": verified or {}})
         self.core.access(finish, change=True)
         if stage == self.target:
             raise Pause("requested_stage_completed")
@@ -1013,6 +1016,20 @@ class Session:
                                       and row.get("ai_generated") is True):
             raise CoreBlocked("legends_seedream_illustration_required")
 
+    def _verify_image_row(self, slot, row, evidence):
+        try:
+            # Compare all five fields, including their types. A partial ledger
+            # entry must never define its own, weaker set of checks.
+            recorded = json.dumps(json.loads(evidence), sort_keys=True, allow_nan=False)
+            expected = image_evidence(row)
+        except (ValueError, KeyError, TypeError):
+            raise CoreBlocked("accepted_image_immutable") from None
+        if recorded != expected:
+            raise CoreBlocked("accepted_image_immutable")
+        self.require_seedream_artifact(row)
+        if row.get("file") != f"image-{slot:02d}.jpg":
+            raise CoreBlocked("accepted_image_filename_invalid")
+
     def image(self, slot, path):
         name = f"accepted/{slot}.json"
         prior = self.read(name)
@@ -1037,17 +1054,9 @@ class Session:
             raise CoreBlocked("accepted_image_manifest_missing")
         try:
             row = json.loads(prior)
-            # Compare all five fields, including their types. A partial ledger
-            # entry must never define its own, weaker set of checks.
-            recorded = json.dumps(json.loads(self.registered_images[slot]), sort_keys=True, allow_nan=False)
-            expected = image_evidence(row)
-        except (ValueError, KeyError, TypeError):
+        except (ValueError, TypeError):
             raise CoreBlocked("accepted_image_immutable") from None
-        if recorded != expected:
-            raise CoreBlocked("accepted_image_immutable")
-        self.require_seedream_artifact(row)
-        if row.get("file") != f"image-{slot:02d}.jpg":
-            raise CoreBlocked("accepted_image_filename_invalid")
+        self._verify_image_row(slot, row, self.registered_images[slot])
         raw = self.read(f"{self.channel}/images/{row['file']}")
         if raw is None or digest(raw) != row["sha256"]:
             raise CoreBlocked("accepted_image_integrity_failed")
@@ -1069,10 +1078,18 @@ class Session:
         self.registered_images[slot] = self.core.access(register, change=True)
         self.save(f"accepted/{slot}.json", json_bytes(row))
 
-    def complete_images(self, rows):
-        if len(rows) not in (7, 8):
+    def _image_checks(self, core, rows):
+        if not isinstance(rows, (list, tuple)) or len(rows) not in (7, 8):
             raise CoreBlocked("image_slots_incomplete")
-        self.pass_stage("images", {f"slot_{n}": "passed" for n in range(len(rows))})
+        registered = dict(core.db.execute("SELECT slot,evidence FROM images WHERE article=?", (self.article,)))
+        if set(registered) != set(range(len(rows))):
+            raise CoreBlocked("image_slots_incomplete")
+        for slot, row in enumerate(rows):
+            self._verify_image_row(slot, row, registered[slot])
+        return {f"slot_{n}": "passed" for n in range(len(rows))}
+
+    def complete_images(self, rows):
+        self.pass_stage("images", image_rows=rows)
 
     @timed("article_quality")
     def quality(self, raw, audit, records, history, rows):

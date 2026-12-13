@@ -1086,6 +1086,72 @@ class ExecutorTest(unittest.TestCase):
         session.save(name + ".source", b"fixture")
         self.assertEqual(session.read_attempt_asset(name + ".source", name + ".json"), (b"fixture", metadata))
 
+    def _image_set(self, count):
+        from src.editorial_memory import digest
+
+        session = Session(self.cloud, self.article)
+        for stage in ("plan", "draft", "edit", "visual_plan"):
+            session.pass_stage(stage)
+        rows = [{"file": f"image-{i:02d}.jpg", "sha256": digest(f"image {i}"),
+                 "original_sha256": digest(f"raw {i}"), "perceptual_hash": digest(f"hash {i}")[:16],
+                 "match_model": "fixture", "image_embedding": []} for i in range(8)]
+        for slot in range(count):
+            self.cloud.access(lambda c: c.register_image(self.article, slot, rows[slot]), change=True)
+        return session, rows
+
+    def test_only_the_ordered_registered_set_may_finish_the_image_stage(self):
+        session, rows = self._image_set(7)
+        before = dict(self.store.data)
+        for wrong in (rows[:6], rows, [rows[1], rows[0], *rows[2:7]], [rows[0]] * 7,
+                      [{**rows[0], "file": "image-07.jpg"}, *rows[1:7]],
+                      [{**rows[0], "original_sha256": "f" * 64}, *rows[1:7]]):
+            with self.assertRaises(CoreBlocked):
+                session.complete_images(wrong)
+        with self.assertRaisesRegex(CoreBlocked, "image_slots_incomplete"):
+            session.pass_stage("images", {"slot_0": "passed"})
+        self.assertEqual(self.store.data, before)
+        session.complete_images(rows[:7])
+        final = dict(self.store.data)
+        session.complete_images(rows[:7])
+        self.cloud.access(lambda c: c.register_image(self.article, 0, rows[0]), change=True)
+        with self.assertRaisesRegex(CoreBlocked, "stage_already_passed"):
+            self.cloud.access(lambda c: c.register_image(self.article, 7, rows[7]), change=True)
+        self.assertEqual(self.store.data, final)
+        self.assertEqual(self.calls, [])
+
+    def test_missing_and_invalid_slot_numbers_cannot_complete_an_image_set(self):
+        session, rows = self._image_set(6)
+        before = dict(self.store.data)
+        for slot in (-1, 8, True, 6.0):
+            with self.assertRaisesRegex(CoreBlocked, "invalid_image_slot"):
+                self.cloud.access(lambda c: c.register_image(self.article, slot, rows[6]), change=True)
+        with self.assertRaisesRegex(CoreBlocked, "image_slots_incomplete"):
+            session.complete_images(rows[:7])
+        self.assertEqual(self.store.data, before)
+
+    def test_registration_racing_completion_rechecks_the_whole_set_on_cas_retry(self):
+        session, rows = self._image_set(7)
+        other = CloudCore(self.store)
+        write = self.store.write
+        winner = []
+
+        def register_last(path, data, revision):
+            if path == STATE and not winner:
+                winner.append(True)
+                other.access(lambda c: c.register_image(self.article, 7, rows[7]), change=True)
+            write(path, data, revision)
+
+        with patch.object(self.store, "write", side_effect=register_last), \
+                self.assertRaisesRegex(CoreBlocked, "image_slots_incomplete"):
+            session.complete_images(rows[:7])
+        self.assertEqual(winner, [True])
+        self.assertEqual(Session(other, self.article).next_stage, "images")
+        session.complete_images(rows)
+        result = json.loads(other.access(lambda c: c.check_stage(self.article, "images"))["images"])
+        self.assertEqual(result["checks"], {f"slot_{i}": "passed" for i in range(8)})
+        self.assertEqual(Session(other, self.article).next_stage, "qa")
+        self.assertEqual(self.calls, [])
+
     def _concurrent_image(self):
         from src.editorial_memory import digest
 

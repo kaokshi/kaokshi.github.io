@@ -360,16 +360,20 @@ class Core:
     def register_image(self, article, slot, row):
         from .editorial_images import duplicate_reason
 
+        if type(slot) is not int or not 0 <= slot <= 7:
+            raise CoreBlocked("invalid_image_slot")
         encoded = image_evidence(row)
         with self.db:
             self.db.execute("BEGIN IMMEDIATE")
-            self.check_stage(article, "images")
+            stages = self.check_stage(article, "images")
             previous = self.db.execute("SELECT evidence FROM images WHERE article=? AND slot=?",
                                        (article, slot)).fetchone()
             if previous:
                 if previous[0] != encoded:
                     raise CoreBlocked("accepted_image_immutable")
                 return
+            if json.loads(stages.get("images", "{}")).get("status") == "passed":
+                raise CoreBlocked("stage_already_passed")
             others = [json.loads(r[0]) for r in self.db.execute("SELECT evidence FROM images")]
             hashes = [(r[key], r["perceptual_hash"]) for r in others for key in ("sha256", "original_sha256")]
             vectors = [r["image_embedding"] for r in others if r["match_model"] == row["match_model"]]
