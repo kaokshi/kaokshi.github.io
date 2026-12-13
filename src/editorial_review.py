@@ -2,6 +2,7 @@
 from collections import Counter
 from html.parser import HTMLParser
 import re
+import unicodedata
 from urllib.parse import urlsplit
 from threading import Lock
 
@@ -249,8 +250,8 @@ def claim_anchored(claim, sources_text, *, signed=True):
     return values <= numeric(sources_text) and all(" " + n + " " in corpus for n in names)
 
 
-LEGACY_FACT_CHECKERS = ("v1", "verbatim-excerpts", "verbatim-single", "v2", "v3", "v4")
-CURRENT_FACT_CHECKER = "v5"
+LEGACY_FACT_CHECKERS = ("v1", "verbatim-excerpts", "verbatim-single", "v2", "v3", "v4", "v5")
+CURRENT_FACT_CHECKER = "v6"
 
 # Classification fields on the distributor's own title page. Editorial reviews,
 # search snippets and the presence of the same number elsewhere cannot confirm them.
@@ -288,6 +289,55 @@ def rating_field_supported(statement, quotes, evidence):
     cited = {match["value"].casefold() for part in quotes for match in RATING_FIELD.finditer(part)}
     return cited == {expected} and any(match["value"].casefold() == expected
                                         for match in RATING_FIELD.finditer(evidence["text"]))
+
+
+# Only explicit credit fields from the two catalogue layouts. Leave ordinary
+# prose, translated descriptions and the separate character list to review.
+DIRECTOR_LABEL = r"режисс[её]ры?|directors?"
+CAST_LABEL = r"акт[её]ры?(?: \(не имена персонажей\))?|актрис[аы]|cast|actors?|actress(?:es)?"
+CREDIT = re.compile(rf"(?:(?P<director>{DIRECTOR_LABEL})|{CAST_LABEL})\s*[:—–-]\s*(?P<names>[^\r\n:]+)", re.I)
+CREDIT_BREAK = re.compile(rf"[\r\n]+|(?<=\.)\s+(?=(?:{DIRECTOR_LABEL}|{CAST_LABEL})\s*[:—–-])", re.I)
+
+
+def _credit_names(value):
+    # Compare complete people, never independent forename/surname tokens.
+    def key(name):
+        folded = unicodedata.normalize("NFKC", name).casefold().replace("ё", "е")
+        return " ".join(re.findall(r"[^\W_]+", folded))
+
+    return {key(name) for name in re.split(r"[,;]|\s+(?:и|and|&)\s+", value, flags=re.I)}
+
+
+def _credit_fields(text):
+    fields = {}
+    # Do not split initials (J. J. Sample) on the way to a flattened Cast: field.
+    for line in CREDIT_BREAK.split(text):
+        if line and (match := CREDIT.fullmatch(line.strip())):
+            role = "director" if match["director"] else "cast"
+            fields.setdefault(role, set()).update(_credit_names(match["names"]))
+    return fields
+
+
+def credit_supported(statement, quotes, evidence):
+    """Match an explicit credit to both the cited excerpt and the same catalogue field."""
+    available = _credit_fields(evidence["text"])
+    if not available:
+        return True
+    role = "director" if statement["director"] else "cast"
+    requested = _credit_names(statement["names"])
+    if "" in requested or not requested <= available.get(role, set()):
+        return False
+    cited = set()
+    for part in quotes:
+        fields = _credit_fields(part)
+        if not fields:
+            # The editor may cite just the names, without the field heading.
+            cited.update(_credit_names(part))
+        elif all(names <= available.get(key, set()) for key, names in fields.items()):
+            cited.update(fields.get(role, set()))
+        else:
+            return False
+    return requested <= cited
 
 
 def short_fact_supported(claim, quote, evidence):
@@ -334,15 +384,16 @@ def citable_evidence(row):
 
 
 def fact_evidence_for_version(version, text, audit, records):
-    if version not in (*LEGACY_FACT_CHECKERS, "v5"):
+    if version not in (*LEGACY_FACT_CHECKERS, CURRENT_FACT_CHECKER):
         raise ValueError("fact_checker_version_unknown")
     # Keep legacy verdicts and finding strings stable for paid prompt replay.
-    allow_short = version in ("v2", "v3", "v4", "v5")
-    cited_only = version in ("v3", "v4", "v5")
-    strict_fields = version in ("v4", "v5")
-    signed = version == "v5"
-    numeric = numbers if signed else _historical_numbers
     verbatim = version in {"verbatim-single", "verbatim-excerpts"}
+    level = 0 if verbatim else int(version[1:])
+    allow_short = level >= 2
+    cited_only = level >= 3
+    strict_fields = level >= 4
+    signed = level >= 5
+    numeric = numbers if signed else _historical_numbers
     verified = []
     issues = []
     corpus = "\n".join(row["text"] for row in records if isinstance(row, dict)
@@ -379,6 +430,9 @@ def fact_evidence_for_version(version, text, audit, records):
                     raise ValueError
             if strict_fields and (statement := RATING_CLAIM.fullmatch(claim.rstrip("."))):
                 if not rating_field_supported(statement, quotes, evidence):
+                    raise ValueError
+            if level >= 6 and (statement := CREDIT.fullmatch(claim.rstrip("."))):
+                if not credit_supported(statement, quotes, evidence):
                     raise ValueError
             # A second value elsewhere on the page cannot repair a citation
             # that gives the opposite sign for this measurement.

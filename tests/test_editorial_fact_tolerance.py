@@ -212,6 +212,73 @@ class FactToleranceTest(unittest.TestCase):
                     self.assertEqual(counts[expected], 1)
                     read.assert_called_once()
 
+    def test_structured_credit_needs_the_people_in_the_right_field_and_excerpt(self):
+        director = "Режиссёры: Иван Тестовый"
+        cast = "Актёры (не имена персонажей): Мария Пробная"
+        record = {**RECORD, "text": director + "\n" + cast}
+        for claim, quote in (("Режиссёр — Мария Пробная", director),
+                             ("Режиссёры: Пётр Выдуманный", director),
+                             ("Актёр — Иван Тестовый", cast),
+                             ("Режиссёр — Иван Тестовый", cast),
+                             ("Режиссёр — Мария Пробная", [director, cast]),
+                             ("Актриса — Мария Пробная", ["Режиссёры: Мария Пробная"])):
+            with self.subTest(claim=claim, quote=quote):
+                row = audit(claim, quote)
+                self.assertEqual(fact_evidence(claim, row, [record]), ([], ["unsupported_claim: " + claim]))
+                self.assertTrue(fact_evidence_for_version("v5", claim, row, [record])[0])
+        for claim, quote in (("Режиссёр — Иван Тестовый", director),
+                             ("Режиссер: Иван Тестовый", [cast, director]),
+                             ("Актриса — Мария Пробная", cast),
+                             ("Актриса — Мария Пробная", "Cast: Мария Пробная")):
+            with self.subTest(claim=claim, quote=quote):
+                self.assertEqual(fact_evidence(claim, audit(claim, quote), [record])[1], [])
+
+    def test_catalogue_credit_never_recombines_people_or_character_names(self):
+        director = "Режиссёры: Пётр Тестовый, Иван Образцовый"
+        cast = "Актёры (не имена персонажей): Иван Образцовый, Мария Пробная"
+        characters = "Актёры и роли по отдельным утверждениям Wikidata P161/P453: Мария Пробная — Ева Пример"
+        record = {**RECORD, "text": "\n".join([director, cast, characters])}
+        for claim, quote, supported in (
+                ("Режиссёр — Петр Образцовый", director, False),
+                ("Режиссёры: Пётр Тестовый и Мария Пробная", [director, cast], False),
+                ("Режиссёр — Иван Образцовый", cast, False),
+                ("Режиссёр — Иван Образцовый", "Режиссёры: Пётр Тестовый", False),
+                ("Режиссёр — Иван Образцов", director, False),
+                ("Актриса — Ева Пример", characters, False),
+                ("Режиссёр — Петр Тестовый", director, True),
+                ("Режиссёры: Пётр Тестовый и Иван Образцовый", director, True),
+                ("Режиссёр — Иван Образцовый", director, True),
+                ("Актёр — Иван Образцовый", cast, True)):
+            with self.subTest(claim=claim, quote=quote):
+                verified, issues = fact_evidence(claim, audit(claim, quote), [record])
+                self.assertEqual(bool(verified), supported)
+                self.assertEqual(not issues, supported)
+
+    def test_citing_a_bare_name_must_not_move_it_to_another_credit(self):
+        person = "Иван Александрович Образцовый"
+        record = {**RECORD, "text": "Режиссёры: " + person + "\nАктёры: Мария Пробная"}
+        claim = "Режиссёр — " + person
+        self.assertEqual(fact_evidence(claim, audit(claim, person), [record])[1], [])
+        wrong = "Актёр — " + person
+        self.assertFalse(fact_evidence(wrong, audit(wrong, person), [record])[0])
+        self.assertFalse(fact_evidence(claim, audit(claim, [person, "Актёр — " + person]), [record])[0])
+
+    def test_flattened_credit_keeps_initials_and_free_prose_outside_the_rule(self):
+        record = {**RECORD, "text": "Film: Fixture Title. Release dates (years): 2031. "
+                                    "Directors: J. J. Sample. Cast: Other Person."}
+        for claim, quote, supported in (
+                ("Director: J. J. Sample", "Directors: J. J. Sample.", True),
+                ("Режиссёр — Other Person", "Directors: J. J. Sample.", False),
+                ("Актёр — Other Person", record["text"], True),
+                ("Актёр — J. J. Sample", [record["text"]], False),
+                ("Режиссёр — other person", "Directors: J. J. Sample.", False)):
+            with self.subTest(claim=claim):
+                verified, _ = fact_evidence(claim, audit(claim, quote), [record])
+                self.assertEqual(bool(verified), supported)
+        prose = "В фильме Иван Тестовый впервые решил попробовать себя в режиссуре."
+        claim = "Режиссёр — Иван Тестовый"
+        self.assertEqual(fact_evidence(claim, audit(claim, prose), [{**record, "text": prose}])[1], [])
+
     def test_exact_short_source_statement_is_generic(self):
         statement = "Water is solid."
         record = {"url": "https://www.usgs.gov/synthetic", "status": "accessible",
