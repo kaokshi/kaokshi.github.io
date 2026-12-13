@@ -8,10 +8,11 @@ source retrieval, not proof that every fictional event happened on screen.
 from datetime import date
 import json
 import re
+from urllib.error import HTTPError
 from urllib.parse import urlencode, quote
 from urllib.request import Request, urlopen
 
-from .editorial_http import Blocked
+from .editorial_http import Blocked, provider_http_error
 
 WIKIDATA_API = "https://www.wikidata.org/w/api.php"
 WIKIPEDIA_API = "https://ru.wikipedia.org/w/api.php"
@@ -50,6 +51,12 @@ def fetch_json(endpoint, params):
                 raise ValueError("Invalid API response")
             return result
         except OSError as exc:
+            # HTTPError is an OSError too. Preserve an explicit provider stop
+            # so the archive runner will not retry it for every candidate.
+            if isinstance(exc, HTTPError):
+                failure = provider_http_error(exc.code)
+                if failure.stop:
+                    raise failure from None
             if attempt == 0:
                 # The first Wikimedia endpoint failure can be transient.
                 # Retry once with the SAME factual source, without guessing

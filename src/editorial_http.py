@@ -19,6 +19,13 @@ class ProviderError(Blocked):
         self.telemetry = telemetry or {}
 
 
+def provider_http_error(code):
+    """Classify an HTTP response consistently across source readers."""
+    stops = {401: "authorization", 402: "payment_required", 403: "forbidden",
+             429: "quota_or_rate_limit"}
+    return ProviderError(f"http_{code}_{stops.get(code, 'request_failed')}", stop=code in stops)
+
+
 def check_url(url, domains):
     parts = urlsplit(url)
     host = parts.hostname or ""
@@ -51,9 +58,6 @@ def request(url, domains, *, data=None, headers=None, timeout=25, limit=12_000_0
                 raise ProviderError("oversize_response")
             return body
     except HTTPError as exc:
-        codes = {401: "authorization", 402: "payment_required", 403: "forbidden",
-                 429: "quota_or_rate_limit"}
-        raise ProviderError(f"http_{exc.code}_{codes.get(exc.code, 'request_failed')}",
-                            stop=exc.code in codes) from None
+        raise provider_http_error(exc.code) from None
     except (URLError, TimeoutError, OSError):
         raise ProviderError("connection_failed") from None

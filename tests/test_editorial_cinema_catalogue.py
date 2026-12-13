@@ -5,6 +5,7 @@ from random import Random
 from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
+from urllib.error import HTTPError
 
 from src.editorial_cinema import fetch_still
 from src.editorial_cinema_catalogue import refresh_catalogue
@@ -189,6 +190,58 @@ class ArchiveSourceRecoveryTests(unittest.TestCase):
         saved = json.loads(store.read("sources/cinema.json")[0])
         self.assertEqual(set(saved), {"Q10", "Q13"})
         self.assertEqual(saved["Q10"], older["Q10"])
+
+    def test_identity_http_refusal_reaches_both_archive_loops_before_a_retry(self):
+        # Exercise the actual Wikidata adapter, not an already classified exception.
+        for code in (401, 402, 403, 429):
+            def refuse(req, **kwargs):
+                raise HTTPError(req.full_url, code, "refused", {}, None)
+
+            store = Store()
+            previous = b'{"Q201": {"year": 2024, "title": "Original"}}'
+            store.data["sources/cinema.json"] = previous
+            lookup = Mock(side_effect=self.lookup)
+            alternate = Mock(side_effect=AssertionError("shared identity provider refused"))
+            sources = (("commons_film", (catalogue.UPLOAD,), lambda: [self.candidate(n) for n in range(1, 81)], lookup),
+                       ("internet_archive_film", ("archive.org",), alternate, self.lookup))
+            with (self.subTest(code=code),
+                  patch("src.movie_autonomous_research.urlopen", side_effect=refuse) as opened,
+                  patch("time.sleep", side_effect=AssertionError("unexpected retry")),
+                  patch.object(catalogue, "request", side_effect=AssertionError("video download"))):
+                result = refresh_catalogue(store, sources=sources)
+                self.assertEqual(result, {"added": 0, "available": 1})
+                self.assertEqual(store.data, {"sources/cinema.json": previous})
+                opened.assert_called_once()
+                lookup.assert_called_once()
+                alternate.assert_not_called()
+
+    def test_identity_adapter_keeps_a_refusal_on_the_second_attempt_and_safe_error_codes(self):
+        from src.movie_autonomous_research import WIKIDATA_API, WIKIPEDIA_API, fetch_json
+        for endpoint in (WIKIDATA_API, WIKIPEDIA_API):
+            for code, label in ((401, "authorization"), (402, "payment_required"),
+                                (403, "forbidden"), (429, "quota_or_rate_limit")):
+                refused = HTTPError(endpoint, code, "private response", {}, None)
+                with (self.subTest(code=code, endpoint=endpoint),
+                      patch("src.movie_autonomous_research.urlopen", side_effect=[OSError("temporary"), refused]) as read,
+                      patch("time.sleep") as delay):
+                    with self.assertRaises(ProviderError) as raised:
+                        fetch_json(endpoint, {"action": "query"})
+                    self.assertTrue(raised.exception.stop)
+                    self.assertEqual(str(raised.exception), f"http_{code}_{label}")
+                    self.assertEqual(read.call_count, 2)
+                    self.assertEqual(read.call_args_list[0].args[0].full_url, read.call_args_list[1].args[0].full_url)
+                    delay.assert_called_once_with(1)
+
+    def test_temporary_server_failure_still_allows_one_retry_for_the_same_film(self):
+        from io import BytesIO
+        from src.movie_autonomous_research import WIKIDATA_API, fetch_json
+        failure = HTTPError(WIKIDATA_API, 503, "temporary", {}, None)
+        with (patch("src.movie_autonomous_research.urlopen", side_effect=[failure, BytesIO(b'{"ok": true}')]) as read,
+              patch("time.sleep") as delay):
+            self.assertEqual(fetch_json(WIKIDATA_API, {"action": "query"}), {"ok": True})
+        self.assertEqual(read.call_count, 2)
+        self.assertEqual(read.call_args_list[0].args[0].full_url, read.call_args_list[1].args[0].full_url)
+        delay.assert_called_once_with(1)
 
     def test_provider_stop_is_not_replayed_for_the_remaining_79_results(self):
         refused = Mock(side_effect=ProviderError("http_429_quota_or_rate_limit", stop=True))
