@@ -13,7 +13,7 @@ from .editorial_memory import digest, read_json
 from .editorial_no_repeat import cinema_search_key, normalize
 from .editorial_http import Blocked, ProviderError, check_url, request
 from .editorial_review import sources
-from .movie_autonomous_research import (FILM_CLASSES, WIKIDATA_API, claim_ids, fetch_json, label,
+from .movie_autonomous_research import (FILM_CLASSES, WIKIDATA_API, claim_ids, claim_values, fetch_json, label,
                                         linked_labels, matching_entity, movie_sources, release_dates, release_years)
 
 FORMATS = {"retelling", "review", "critique", "plot_analysis"}
@@ -101,27 +101,40 @@ def recent_releases(today=None, *, fetch=None):
     ]}
 
 
+def _archive_reference(url):
+    try:
+        page = urlsplit(url) if isinstance(url, str) else None
+        if (not page or page.scheme != "https" or page.username is not None or page.password is not None
+                or page.port not in (None, 443) or page.query or page.fragment):
+            raise Blocked("film_archive_identity_conflict")
+        if page.hostname == "commons.wikimedia.org" and page.path.startswith("/wiki/File:"):
+            filename = unquote(page.path.removeprefix("/wiki/File:"), errors="strict")
+            if re.fullmatch(r"[^/\\\x00-\x1f]+\.(?:webm|ogv|mp4)", filename, re.I):
+                return "P10", filename
+        if page.hostname == "archive.org" and page.path.startswith("/details/"):
+            identifier = page.path.removeprefix("/details/")
+            if identifier not in (".", "..") and re.fullmatch(r"[a-zA-Z0-9_.-]{1,120}", identifier):
+                return "P724", identifier
+    except ValueError:
+        pass
+    raise Blocked("film_archive_identity_conflict")
+
+
 def archive_film_identity(qid, film, get_json=fetch_json):
     """Resolve the exact catalogue QID without requiring a Russian Wikipedia page."""
     if not re.fullmatch(r"Q[1-9][0-9]*", qid or ""):
         raise Blocked("cinema_catalogue_qid_invalid")
+    property_id, identifier = _archive_reference(film.get("source_page"))
     response = get_json(WIKIDATA_API, {"action": "wbgetentities", "ids": qid, "props": "claims|labels",
                                       "languages": "ru|en", "format": "json"})
     entities = response.get("entities") if isinstance(response, dict) else None
     movie = entities.get(qid) if isinstance(entities, dict) else None
     if not matching_entity(qid, movie):
         raise Blocked("film_archive_identity_conflict")
-    page = urlsplit(film["source_page"])
-    if page.hostname == "commons.wikimedia.org" and page.path.startswith("/wiki/File:"):
-        property_id, identifier = "P10", unquote(page.path).removeprefix("/wiki/File:").replace("_", " ")
-    elif page.hostname == "archive.org" and page.path.startswith("/details/"):
-        property_id, identifier = "P724", unquote(page.path).removeprefix("/details/")
-    else:
-        raise Blocked("film_archive_identity_conflict")
-    matches = [row.get("mainsnak", {}).get("datavalue", {}).get("value")
-               for row in movie.get("claims", {}).get(property_id, []) if row.get("rank") != "deprecated"]
+    matches = [name for name in claim_values(movie, property_id) if isinstance(name, str)]
     if property_id == "P10":
-        matches = [str(name).replace("_", " ") for name in matches]
+        identifier = identifier.replace("_", " ")
+        matches = [name.replace("_", " ") for name in matches]
     if identifier not in matches or not FILM_CLASSES.intersection(claim_ids(movie, "P31")):
         raise Blocked("film_archive_identity_conflict")
     labels = movie.get("labels", {})
@@ -146,26 +159,92 @@ def archive_film_identity(qid, film, get_json=fetch_json):
                                                "text": text, "kind": "structured_catalogue"}]}
 
 
-def archive_source_record(url):
-    page = urlsplit(url)
-    if page.hostname == "commons.wikimedia.org" and page.path.startswith("/wiki/File:"):
-        params = urlencode({"action": "query", "titles": unquote(page.path).removeprefix("/wiki/"),
-                            "prop": "imageinfo", "iiprop": "extmetadata", "formatversion": 2, "format": "json"})
-        raw = request("https://commons.wikimedia.org/w/api.php?" + params, COMMONS_DOMAINS, limit=1_000_000)
-        entry = json.loads(raw)["query"]["pages"][0]
-        metadata = entry["imageinfo"][0]["extmetadata"]
-        title = entry["title"]
-        fields = [metadata.get(key, {}).get("value", "") for key in ("ImageDescription", "DateTimeOriginal", "Artist")]
-    elif page.hostname == "archive.org" and page.path.startswith("/details/"):
-        identifier = page.path.removeprefix("/details/")
-        if not re.fullmatch(r"[a-zA-Z0-9_.-]{1,120}", identifier):
-            raise Blocked("film_archive_identity_conflict")
-        raw = request("https://archive.org/metadata/" + identifier, ARCHIVE_DOMAINS, limit=2_000_000)
-        metadata = json.loads(raw)["metadata"]
-        title = metadata["title"]
-        fields = [metadata.get(key, "") for key in ("description", "date", "creator")]
-    else:
+def commons_video_rights(metadata):
+    fields = ("LicenseShortName", "LicenseUrl", "Restrictions", "AttributionRequired")
+    if not isinstance(metadata, dict) or any(
+            key in metadata and (not isinstance(metadata[key], dict)
+                                 or not isinstance(metadata[key].get("value"), str)) for key in fields):
+        return None
+
+    def field(key):
+        value = metadata.get(key, {}).get("value", "")
+        return value if value.strip() else ""
+
+    if field("Restrictions") or field("AttributionRequired").strip().casefold() not in ("", "false", "0", "no"):
+        return None
+    label = field("LicenseShortName")
+    license_url = field("LicenseUrl").replace("http://", "https://")
+    if label in {"Public domain", "Public Domain"}:
+        public_domain = "https://commons.wikimedia.org/wiki/Commons:Licensing#Public_domain"
+        if license_url and license_url.rstrip("/") not in (
+                public_domain, "https://creativecommons.org/publicdomain/mark/1.0"):
+            return None
+        license_url = public_domain
+    elif (label.upper(), license_url) != ("CC0-1.0", "https://creativecommons.org/publicdomain/zero/1.0/"):
+        return None
+    return {"license": label, "license_url": license_url}
+
+
+def internet_archive_rights(meta):
+    if not isinstance(meta, dict) or not isinstance(meta.get("licenseurl"), str):
+        return None
+    license_url = meta["licenseurl"].replace("http://", "https://").rstrip("/") + "/"
+    labels = {"https://creativecommons.org/publicdomain/mark/1.0/": "Public Domain Mark",
+              "https://creativecommons.org/publicdomain/zero/1.0/": "CC0 1.0"}
+    if license_url not in labels:
+        return None
+    return {"license": labels[license_url], "license_url": license_url}
+
+
+def _archive_response(url, domains, limit):
+    raw = request(url, domains, limit=limit)
+    try:
+        data = json.loads(raw)
+    except (ValueError, TypeError):
+        raise Blocked("film_archive_identity_conflict") from None
+    if not isinstance(data, dict) or "error" in data:
         raise Blocked("film_archive_identity_conflict")
+    return raw, data
+
+
+def archive_source_record(url, *, expected_rights=()):
+    property_id, identifier = _archive_reference(url)
+    if property_id == "P10":
+        params = urlencode({"action": "query", "titles": "File:" + identifier,
+                            "prop": "imageinfo", "iiprop": "extmetadata", "formatversion": 2, "format": "json"})
+        raw, data = _archive_response("https://commons.wikimedia.org/w/api.php?" + params, COMMONS_DOMAINS, 1_000_000)
+        query = data.get("query")
+        pages = query.get("pages") if isinstance(query, dict) else None
+        if not isinstance(pages, list) or len(pages) != 1 or not isinstance(pages[0], dict):
+            raise Blocked("film_archive_identity_conflict")
+        entry = pages[0]
+        title, info = entry.get("title"), entry.get("imageinfo")
+        if (entry.get("ns") != 6 or "missing" in entry or "invalid" in entry or not isinstance(title, str)
+                or title.replace("_", " ") != "File:" + identifier.replace("_", " ")
+                or not isinstance(info, list) or len(info) != 1 or not isinstance(info[0], dict)):
+            raise Blocked("film_archive_identity_conflict")
+        metadata = info[0].get("extmetadata")
+        rights = commons_video_rights(metadata)
+        if not rights:
+            raise Blocked("film_archive_rights_conflict")
+        fields = [metadata[key].get("value", "") for key in ("ImageDescription", "DateTimeOriginal", "Artist")
+                  if isinstance(metadata.get(key), dict)]
+    else:
+        raw, data = _archive_response("https://archive.org/metadata/" + identifier, ARCHIVE_DOMAINS, 2_000_000)
+        metadata = data.get("metadata")
+        if (not isinstance(metadata, dict) or metadata.get("identifier") != identifier
+                or metadata.get("mediatype") != "movies"):
+            raise Blocked("film_archive_identity_conflict")
+        rights = internet_archive_rights(metadata)
+        if not rights:
+            raise Blocked("film_archive_rights_conflict")
+        title = metadata.get("title")
+        if not isinstance(title, str) or not title.strip():
+            raise Blocked("film_archive_description_missing")
+        fields = [metadata.get(key, "") for key in ("description", "date", "creator")]
+    if any(not isinstance(row, dict) or row.get("license_url") != rights["license_url"]
+           or str(row.get("license")).casefold() != rights["license"].casefold() for row in expected_rights):
+        raise Blocked("film_archive_rights_conflict")
     parser = PlainText()
     for field in fields:
         parser.feed(" " + str(field))
@@ -315,13 +394,15 @@ def evidence(plan, rights_registry, resolver=movie_sources, fetch=sources, *, re
     trusted = [row for row in approved.get("plot_sources", []) if row.get("reviewed") is True
                and row.get("version_year") == year and row.get("kind") == "complete_plot"]
     deep_urls = [row["url"] for row in trusted]
-    press_urls = [row["source_page"] for row in registered_stills({**identity, "year": year}, rights_registry)
-                  if urlsplit(row["source_page"]).hostname == DISNEY_PRESS]
+    stills = registered_stills({**identity, "year": year}, rights_registry)
+    press_urls = [row["source_page"] for row in stills if urlsplit(row["source_page"]).hostname == DISNEY_PRESS]
     fetched = fetch(list(dict.fromkeys([*deep_urls, *public_urls, *press_urls])), (*STUDIO_DOMAINS, DISNEY_PRESS))
     names = [title_key(identity["title"]), title_key(identity["original_title"])]
     sources_ok = [row for row in fetched if row["status"] == "accessible" and _mentions(row["text"], names, 4)]
     if archive_source := approved.get("source_page"):
-        sources_ok.append(archive_source_record(archive_source))
+        expected = [row for row in stills if row["source_page"] == archive_source
+                    and row["source_type"] in {"commons_film", "internet_archive_film"}]
+        sources_ok.append(archive_source_record(archive_source, expected_rights=expected))
     deep = _independent_pair_first([row for row in sources_ok if row["url"] in deep_urls
                                     and len(row["text"]) > 1200 and _publisher(row)])
     # Never infer complete event coverage from the length of a trailer or synopsis.

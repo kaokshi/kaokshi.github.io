@@ -10,8 +10,9 @@ from urllib.parse import quote, unquote, urlencode, urlsplit
 
 from .editorial_commons_images import asset_url_ok
 from .editorial_http import Blocked, ProviderError, request
-from .editorial_cinema import (MIN_RELEASE_YEAR, archive_film_identity, archive_source_record, distinct_still_indices,
-                               eligible_year, verify_original_year, wikidata_entity_id)
+from .editorial_cinema import (MIN_RELEASE_YEAR, archive_film_identity, archive_source_record, commons_video_rights,
+                               distinct_still_indices, eligible_year, internet_archive_rights, verify_original_year,
+                               wikidata_entity_id)
 from .editorial_images import decode_candidate
 from .editorial_memory import digest
 
@@ -124,27 +125,10 @@ def commons_video(filename):
             or type(item.get("size")) is not int or not 0 < item["size"] <= MAX_VIDEO_BYTES):
         return None
 
-    metadata = item.get("extmetadata")
-    fields = ("LicenseShortName", "LicenseUrl", "Restrictions", "AttributionRequired")
-    if not isinstance(metadata, dict) or any(
-            key in metadata and (not isinstance(metadata[key], dict)
-                                 or not isinstance(metadata[key].get("value"), str)) for key in fields):
+    rights = commons_video_rights(item.get("extmetadata"))
+    if not rights:
         return None
-    if (_field(metadata, "Restrictions") or
-            _field(metadata, "AttributionRequired").strip().casefold() not in ("", "false", "0", "no")):
-        return None
-    label = _field(metadata, "LicenseShortName")
-    license_url = _field(metadata, "LicenseUrl").replace("http://", "https://")
-    if label in {"Public domain", "Public Domain"}:
-        public_domain = f"https://{COMMONS}/wiki/Commons:Licensing#Public_domain"
-        if license_url and license_url.rstrip("/") not in (
-                public_domain, "https://creativecommons.org/publicdomain/mark/1.0"):
-            return None
-        license_url = public_domain
-    elif (label.upper(), license_url) != ("CC0-1.0", "https://creativecommons.org/publicdomain/zero/1.0/"):
-        return None
-    return {"asset_url": item["url"], "source_page": item["descriptionurl"],
-            "license": label, "license_url": license_url}
+    return {"asset_url": item["url"], "source_page": item["descriptionurl"], **rights}
 
 
 def internet_archive_video(identifier):
@@ -155,10 +139,8 @@ def internet_archive_video(identifier):
     meta = item.get("metadata", {})
     if meta.get("identifier") != identifier or meta.get("mediatype") != "movies":
         return None
-    license_url = str(meta.get("licenseurl", "")).replace("http://", "https://").rstrip("/") + "/"
-    labels = {"https://creativecommons.org/publicdomain/mark/1.0/": "Public Domain Mark",
-              "https://creativecommons.org/publicdomain/zero/1.0/": "CC0 1.0"}
-    if license_url not in labels:
+    rights = internet_archive_rights(meta)
+    if not rights:
         return None
     candidates = []
     for file in item.get("files", []):
@@ -174,8 +156,7 @@ def internet_archive_video(identifier):
         return None
     _, name = max(candidates)
     return {"asset_url": f"https://archive.org/download/{identifier}/{quote(name, safe='')}",
-            "source_page": f"https://archive.org/details/{identifier}", "license": labels[license_url],
-            "license_url": license_url}
+            "source_page": f"https://archive.org/details/{identifier}", **rights}
 
 
 def _archive_selection(frames, decoded):
@@ -242,7 +223,7 @@ def authorized_archives(qid, source, identity):
     checked = {**identity, "source_page": source["source_page"]}
     film = archive_film_identity(qid, checked)["film"]
     verify_original_year(identity["year"], film)
-    archive_source_record(source["source_page"])
+    archive_source_record(source["source_page"], expected_rights=(source,))
 
 
 # Only isolate errors while reading optional, external provider data. Local
