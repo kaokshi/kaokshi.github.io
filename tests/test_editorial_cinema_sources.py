@@ -304,12 +304,13 @@ class CommonsResponseTests(unittest.TestCase):
             with self.subTest(verified=verified):
                 extra = [page(ONE, 5)] if verified else []
                 raw = self.results(*unknown, restricted, pending, *extra)
-                with patch("src.editorial_images.request", return_value=raw), \
+                with patch("src.editorial_images.request", return_value=raw) as search, \
                         patch.object(pipeline, "request", side_effect=api) as assets, \
                         patch.object(pipeline, "compare_pixels", return_value=([0.8, 0.1], None)):
                     cache = {}
                     pool = pipeline.available_photo_pool(scene, cache, private_review=True)
                     public = pipeline.available_photo_pool(scene, cache, private_review=False)
+                search.assert_called_once()
                 self.assertEqual(public, pool if verified else [])
                 self.assertEqual(len(pool), 1)
                 image, row = pool[0]
@@ -318,6 +319,69 @@ class CommonsResponseTests(unittest.TestCase):
                                  else "rights_review_pending")
                 self.assertEqual(private_photo_provenance({**row, "sha256": digest(image)}), not verified)
                 assets.assert_called_once()
+
+    def test_seven_private_scenes_share_only_one_search_per_distinct_query(self):
+        from src import editorial_routerai_two_articles as pipeline
+
+        scenes = [{"kind": "photo", "query": f"Soviet apartment building{i} entrance evening",
+                   "subject": f"building {i}"} for i in range(7)]
+        expected = {q for scene in scenes for q in pipeline.photo_queries(scene["query"])}
+        with patch("src.editorial_images.request", return_value=self.results()) as search, \
+                patch.object(pipeline, "request", side_effect=AssertionError("unexpected download")):
+            cache = {}
+            with self.assertRaisesRegex(UnsafeToTest, "image_plan_photo_unavailable") as exc:
+                pipeline.require_findable_photos(scenes, cache, private_review=True)
+            self.assertEqual(exc.exception.slots, list(range(7)))
+            urls = [call.args[0] for call in search.call_args_list]
+            self.assertEqual(len(urls), len(expected))
+            self.assertEqual(len(urls), len(set(urls)))
+            self.assertEqual(pipeline.available_photo_pool(scenes[0], cache, False), [])
+            self.assertEqual(search.call_count, len(expected))
+
+    def test_changed_metadata_is_rechecked_in_a_new_run_never_reclassified_in_place(self):
+        from src import editorial_routerai_two_articles as pipeline
+
+        scene = {"kind": "photo", "query": "glacier", "subject": "glacier"}
+        restricted = page(ONE, 0)
+        restricted["imageinfo"][0]["extmetadata"]["Restrictions"] = {"value": "No use"}
+        responses = [self.results(restricted), self.results(page(ONE, 0))]
+        with patch("src.editorial_images.request", side_effect=responses) as search, \
+                patch.object(pipeline, "request", side_effect=api) as assets, \
+                patch.object(pipeline, "compare_pixels", return_value=([0.8, 0.1], None)):
+            cache = {}
+            self.assertEqual(pipeline.available_photo_pool(scene, cache, False), [])
+            self.assertEqual(pipeline.available_photo_pool(scene, cache, True), [])
+            assets.assert_not_called()
+            search.assert_called_once()
+            self.assertEqual(pipeline.available_photo_pool(scene, {}, True)[0][0], jpg(0))
+            self.assertEqual(search.call_count, 2)
+            assets.assert_called_once()
+
+    def test_shared_metadata_does_not_transfer_a_relevance_verdict_to_another_subject(self):
+        from src import editorial_routerai_two_articles as pipeline
+
+        scene = {"kind": "photo", "query": "glacier", "subject": "ice"}
+        cache = {}
+        scores = [([0.8, 0.1], None), ([0.1, 0.7], None)]
+        with patch("src.editorial_images.request", return_value=self.results(page(ONE, 1))) as search, \
+                patch.object(pipeline, "request", side_effect=api), \
+                patch.object(pipeline, "compare_pixels", side_effect=scores) as matcher:
+            self.assertEqual(pipeline.available_photo_pool(scene, cache, True)[0][0], jpg(1))
+            self.assertEqual(pipeline.available_photo_pool({**scene, "subject": "sand"}, cache, True), [])
+            search.assert_called_once()
+            self.assertEqual([call.args[2][0] for call in matcher.call_args_list], ["ice", "sand"])
+
+    def test_a_failed_lookup_never_becomes_a_cached_empty_result(self):
+        from src import editorial_routerai_two_articles as pipeline
+
+        scene = {"kind": "photo", "query": "glacier", "subject": "glacier"}
+        cache = {}
+        with patch("src.editorial_images.request", side_effect=[b"bad JSON", self.results()]) as search:
+            with self.assertRaisesRegex(Blocked, "photo_search_unavailable"):
+                pipeline.available_photo_pool(scene, cache, True)
+            self.assertEqual(search.call_count, 1)
+            self.assertEqual(pipeline.available_photo_pool(scene, cache, True), [])
+            self.assertEqual(search.call_count, 2)
 
     def test_a_failing_download_can_yield_to_another_candidate_but_not_to_paid_repair(self):
         from src import editorial_routerai_two_articles as pipeline

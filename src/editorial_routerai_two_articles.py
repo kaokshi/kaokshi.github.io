@@ -623,7 +623,10 @@ def ranked_photo_pool(scene, cache, *, pending=False):
                 break
             query_key = ("pending", query) if pending else query
             if query_key not in cache:
-                options = commons_photos(query, private_review=True) if pending else commons_photos(query)
+                # This cache belongs to one article evaluation, never a worker
+                # or a saved checkpoint. Only the two metadata filters share it.
+                options = commons_photos(query, private_review=pending,
+                                         discovery_cache=cache.setdefault(("commons-search",), {}))
                 state = "rights_review_pending" if pending else "license_metadata_verified"
                 cache[query_key] = [row for row in options if row["rights_status"] == state]
             for row in cache[query_key]:
