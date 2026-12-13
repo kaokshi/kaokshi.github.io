@@ -187,6 +187,85 @@ class FilmTitleAndYearTests(unittest.TestCase):
             self.assertEqual(calls, ["wbsearchentities", "wbgetentities"])
 
 
+class FilmEntityBindingTests(unittest.TestCase):
+    def setUp(self):
+        def row(value):
+            return {"mainsnak": {"datavalue": {"value": value}}}
+
+        self.archive = {"source_page": "https://commons.wikimedia.org/wiki/File:Film.webm",
+                        "original_title": "Fixture", "year": 2024}
+        self.movie = {"id": "Q1", "labels": {"en": {"value": "Fixture"}},
+                      "sitelinks": {"ruwiki": {"title": "Fixture"}},
+                      "claims": {"P31": [row({"id": "Q11424"})], "P10": [row("Film.webm")],
+                                 "P577": [row({"precision": 11, "time": "+2024-06-05T00:00:00Z"})],
+                                 "P57": [row({"id": "Q2"})],
+                                 "P161": [{**row({"id": "Q3"}),
+                                           "qualifiers": {"P453": [{"datavalue": {"value": {"id": "Q4"}}}]}}]}}
+        self.people = {qid: {"id": qid, "labels": {"en": {"value": qid}}} for qid in ("Q2", "Q3", "Q4")}
+        self.calls = []
+
+    def lookup(self, endpoint, params):
+        self.calls.append(params["action"])
+        if params["action"] == "wbsearchentities":
+            return {"search": [{"id": "Q1"}]}
+        if params["action"] == "wbgetentities":
+            return {"entities": {"Q1": self.movie} if params["ids"] == "Q1" else self.people}
+        self.fail("unexpected request")
+
+    def test_conflicting_or_missing_film_never_reaches_other_sources(self):
+        import json
+        from src.editorial_cinema import archive_film_identity
+        from src.editorial_cinema_sources import wikidata_candidates
+        from src.movie_autonomous_research import identity_lines, movie_sources
+
+        original = self.movie
+        for fields in ({"id": "Q9"}, {"id": None}, {"missing": ""}, {"invalid": ""}):
+            self.movie = {**original, **fields}
+            self.calls.clear()
+            with self.subTest(fields=fields), self.assertRaises(Blocked):
+                movie_sources("discover", {"topic": "«Fixture» (2024)"}, get_json=self.lookup)
+            self.assertEqual(self.calls, ["wbsearchentities", "wbgetentities"])
+            with self.assertRaisesRegex(Blocked, "film_archive_identity_conflict"):
+                archive_film_identity("Q1", self.archive, get_json=self.lookup)
+            with self.assertRaisesRegex(Blocked, "movie_catalog_id_conflict"):
+                identity_lines("Q1", self.movie, "", [2024], self.lookup)
+            self.assertEqual(len(self.calls), 3)
+            payload = json.dumps({"entities": {"Q1": self.movie}}).encode()
+            self.assertEqual(wikidata_candidates(["Q1"], lambda *args, **kwargs: payload), {})
+
+    def test_conflicting_actor_director_or_role_is_not_credited(self):
+        from src.editorial_cinema import archive_film_identity
+        from src.movie_autonomous_research import identity_lines
+
+        for qid in self.people:
+            with self.subTest(qid=qid):
+                row = self.people[qid]
+                row["id"] = "Q9"
+                _, directors, actors, roles, lines = identity_lines("Q1", self.movie, "", [2024], self.lookup)
+                self.assertNotIn(qid, " ".join(lines))
+                if qid in ("Q2", "Q3"):
+                    with self.assertRaisesRegex(Blocked, "film_metadata_incomplete"):
+                        archive_film_identity("Q1", self.archive, get_json=self.lookup)
+                if qid in ("Q3", "Q4"):
+                    self.assertEqual(roles, [])
+                self.assertEqual(directors, [] if qid == "Q2" else ["Q2"])
+                self.assertEqual(actors, [] if qid == "Q3" else ["Q3"])
+                row["id"] = qid
+
+    def test_legacy_label_map_is_usable_but_new_still_candidates_require_an_id(self):
+        import json
+        from src.editorial_cinema import archive_film_identity
+        from src.editorial_cinema_sources import wikidata_candidates
+
+        del self.movie["id"]
+        for row in self.people.values():
+            del row["id"]
+        film = archive_film_identity("Q1", self.archive, get_json=self.lookup)["film"]
+        self.assertEqual((film["directors"], film["cast"]), (["Q2"], ["Q3"]))
+        payload = json.dumps({"entities": {"Q1": self.movie}}).encode()
+        self.assertEqual(wikidata_candidates(["Q1"], lambda *args, **kwargs: payload), {})
+
+
 class CinemaEvidenceContextTests(unittest.TestCase):
     """The author receives a catalogue record and at most two editorial excerpts."""
     @staticmethod

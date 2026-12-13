@@ -14,7 +14,7 @@ from .editorial_no_repeat import cinema_search_key, normalize
 from .editorial_http import Blocked, ProviderError, check_url, request
 from .editorial_review import sources
 from .movie_autonomous_research import (FILM_CLASSES, WIKIDATA_API, claim_ids, fetch_json, label,
-                                        movie_sources, release_dates, release_years)
+                                        linked_labels, matching_entity, movie_sources, release_dates, release_years)
 
 FORMATS = {"retelling", "review", "critique", "plot_analysis"}
 DETAILED = {"retelling", "plot_analysis"}
@@ -105,8 +105,12 @@ def archive_film_identity(qid, film, get_json=fetch_json):
     """Resolve the exact catalogue QID without requiring a Russian Wikipedia page."""
     if not re.fullmatch(r"Q[1-9][0-9]*", qid or ""):
         raise Blocked("cinema_catalogue_qid_invalid")
-    movie = get_json(WIKIDATA_API, {"action": "wbgetentities", "ids": qid, "props": "claims|labels",
-                                   "languages": "ru|en", "format": "json"})["entities"][qid]
+    response = get_json(WIKIDATA_API, {"action": "wbgetentities", "ids": qid, "props": "claims|labels",
+                                      "languages": "ru|en", "format": "json"})
+    entities = response.get("entities") if isinstance(response, dict) else None
+    movie = entities.get(qid) if isinstance(entities, dict) else None
+    if not matching_entity(qid, movie):
+        raise Blocked("film_archive_identity_conflict")
     page = urlsplit(film["source_page"])
     if page.hostname == "commons.wikimedia.org" and page.path.startswith("/wiki/File:"):
         property_id, identifier = "P10", unquote(page.path).removeprefix("/wiki/File:").replace("_", " ")
@@ -128,12 +132,14 @@ def archive_film_identity(qid, film, get_json=fetch_json):
         raise Blocked("film_metadata_incomplete")
     people = get_json(WIKIDATA_API, {"action": "wbgetentities", "ids": "|".join(dict.fromkeys(directors + actors)),
                                      "props": "labels", "languages": "ru|en", "format": "json"})["entities"]
-    names = {key: label(people[key]) for key in people}
+    names = linked_labels(people, directors + actors)
     years = release_years(movie)
     resolved = {"qid": qid, "title": label(movie), "original_title": film["original_title"],
                 "years": years, "release_dates": release_dates(movie),
                 "directors": [names[q] for q in directors if names.get(q)],
                 "cast": [names[q] for q in actors if names.get(q)]}
+    if not resolved["directors"] or not resolved["cast"]:
+        raise Blocked("film_metadata_incomplete")
     text = (f"Film: {resolved['original_title']}. Release dates (years): {', '.join(map(str, years))}. "
             f"Directors: {', '.join(resolved['directors'])}. Cast: {', '.join(resolved['cast'])}.")
     return {"film": resolved, "documents": [{"url": "https://www.wikidata.org/wiki/" + qid,

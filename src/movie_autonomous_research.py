@@ -157,13 +157,29 @@ def release_years(entity):
     return years
 
 
+def matching_entity(qid, entity, *, require_id=False):
+    """Some older label responses omit id. Explicit conflicts never identify a film or person."""
+    if not isinstance(entity, dict) or "missing" in entity or "invalid" in entity:
+        return False
+    return entity.get("id", None if require_id else qid) == qid
+
+
 def label(entity):
     labels = entity.get("labels", {})
+    if not isinstance(labels, dict):
+        return None
     for language in ("ru", "en"):
-        value = labels.get(language, {}).get("value")
+        row = labels.get(language)
+        value = row.get("value") if isinstance(row, dict) else None
         if isinstance(value, str) and value.strip():
             return value.strip()
     return None
+
+
+def linked_labels(entities, ids):
+    if not isinstance(entities, dict):
+        return {}
+    return {qid: label(entities[qid]) for qid in ids if matching_entity(qid, entities.get(qid))}
 
 
 def _matching_title(entity, title):
@@ -198,7 +214,7 @@ def movie_sources(task, payload, *, get_json=fetch_json):
     matches = []
     for qid in candidates:
         entity = entities.get(qid)
-        if not isinstance(entity, dict) or not (FILM_CLASSES & set(claim_ids(entity, "P31"))):
+        if not matching_entity(qid, entity) or not (FILM_CLASSES & set(claim_ids(entity, "P31"))):
             continue
         if not _matching_title(entity, title):
             continue
@@ -246,6 +262,8 @@ def movie_sources(task, payload, *, get_json=fetch_json):
 
 
 def identity_lines(qid, movie, title, years, get_json):
+    if not matching_entity(qid, movie):
+        raise Blocked("movie_catalog_id_conflict")
     # P453 is a character-role qualifier of an individual cast (P161) claim,
     # not an actor name. Keep the mapping attached to its actual actor statement.
     director_ids = claim_ids(movie, "P57")[:3]
@@ -270,7 +288,7 @@ def identity_lines(qid, movie, title, years, get_json):
             "action": "wbgetentities", "ids": "|".join(dict.fromkeys(linked)),
             "props": "labels", "languages": "ru|en", "format": "json",
         }).get("entities", {})
-        people = {ident: label(names.get(ident, {})) for ident in linked if isinstance(names.get(ident), dict)}
+        people = linked_labels(names, linked)
     directors = [people[q] for q in director_ids if people.get(q)]
     cast = [people[q] for q in actor_ids if people.get(q)]
     cast_roles = [{"actor": people[actor], "character": people[role]}
