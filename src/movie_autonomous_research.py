@@ -127,15 +127,39 @@ def _imdb_id(entity):
                  if isinstance(value, str) and re.fullmatch(r"tt[0-9]{7,9}", value)), None)
 
 
+def _release_times(entity):
+    """Do not lose a possible earlier release by salvaging a later date from a damaged record."""
+    times = []
+    for row in _statements(entity, "P577"):
+        if not isinstance(row, dict):
+            return []
+        if row.get("rank") == "deprecated":
+            continue
+        snak = row.get("mainsnak")
+        if (isinstance(snak, dict) and snak.get("snaktype") in ("novalue", "somevalue")
+                and "datavalue" not in snak):
+            continue
+        value = _active_value(row)
+        if not isinstance(value, dict):
+            return []
+        precision = value.get("precision")
+        if type(precision) is not int or not 0 <= precision <= 14:
+            return []
+        if precision < 9:
+            continue
+        raw = value.get("time")
+        if not isinstance(raw, str) or not re.fullmatch(
+                r"\+[0-9]{4}-[0-9]{2}-[0-9]{2}T(?:[01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9]Z", raw):
+            return []
+        times.append((raw, precision))
+    return times
+
+
 def release_dates(entity):
     """Wikidata P577 at day precision. Future dates never prove a release."""
     dates = []
-    for claim in entity.get("claims", {}).get("P577", []):
-        value = claim.get("mainsnak", {}).get("datavalue", {}).get("value", {})
-        if not isinstance(value, dict) or value.get("precision", 0) < 11 or claim.get("rank") == "deprecated":
-            continue
-        raw = value.get("time", "")
-        if re.fullmatch(r"\+\d{4}-\d{2}-\d{2}T.*", raw):
+    for raw, precision in _release_times(entity):
+        if precision >= 11:
             try:
                 dates.append(date.fromisoformat(raw[1:11]).isoformat())
             except ValueError:
@@ -144,17 +168,7 @@ def release_dates(entity):
 
 
 def release_years(entity):
-    years = []
-    for claim in entity.get("claims", {}).get("P577", []):
-        value = claim.get("mainsnak", {}).get("datavalue", {}).get("value", {})
-        if (claim.get("rank") == "deprecated" or not isinstance(value, dict)
-                or value.get("precision", 0) < 9):
-            continue
-        time = value.get("time", "")
-        match = re.match(r"^[+](\d{4})-", time)
-        if match:
-            years.append(int(match.group(1)))
-    return years
+    return [int(raw[1:5]) for raw, _ in _release_times(entity)]
 
 
 def matching_entity(qid, entity, *, require_id=False):

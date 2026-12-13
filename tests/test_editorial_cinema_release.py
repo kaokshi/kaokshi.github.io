@@ -132,6 +132,55 @@ class ActiveFilmIdentifierTests(unittest.TestCase):
         result = self.resolve([title, self.claim({"text": "Alternative"})], [imdb, self.claim("tt7654321")])
         self.assertEqual(result, ("Original", "tt0000567"))
 
+    def test_only_a_stated_active_date_can_establish_a_current_year_release(self):
+        import json
+        from src.editorial_cinema_sources import wikidata_candidates
+        from src.movie_autonomous_research import movie_sources
+
+        year = date.today().year
+        stamp = {"time": f"+{year}-01-01T00:00:00Z", "precision": 11}
+        claim = self.claim
+        film = {"id": "Q1", "labels": {"en": {"value": "Fixture"}},
+                "sitelinks": {"ruwiki": {"title": "Fixture"}},
+                "claims": {"P31": [claim({"id": "Q11424"})]}}
+        payload = {"entities": {"Q1": film}}
+
+        def lookup(endpoint, params):
+            if params["action"] == "wbsearchentities":
+                return {"search": [{"id": "Q1"}]}
+            self.assertEqual(params["action"], "wbgetentities")
+            return payload
+
+        def candidates():
+            return wikidata_candidates(["Q1"], lambda *args, **kwargs: json.dumps(payload).encode())
+
+        for row in (claim(stamp, kind="novalue"), claim(stamp, kind="somevalue"), claim(stamp, rank="unknown"),
+                    claim({**stamp, "precision": 11.1}), claim({**stamp, "precision": 99}),
+                    claim({**stamp, "time": f"+{year}-01-01Tbroken"}), None, {"mainsnak": []}):
+            film["claims"]["P577"] = [row]
+            with self.subTest(row=row):
+                self.assertEqual(candidates(), {})
+                self.assertEqual(release_dates(film), [])
+                self.assertEqual(release_years(film), [])
+                with self.assertRaisesRegex(Blocked, "ambiguous"):
+                    movie_sources("discover", {"topic": f"«Fixture» ({year})"}, get_json=lookup)
+        film["claims"]["P577"] = [claim(stamp, rank="preferred")]
+        self.assertEqual(candidates()["Q1"]["year"], year)
+
+    def test_invalid_possible_earlier_date_does_not_promote_a_later_reissue(self):
+        claim = self.claim
+        old = {"time": "+1998-00-00T00:00:00Z", "precision": 9}
+        later = claim({"time": "+2024-06-05T00:00:00Z", "precision": 11})
+        for row in (claim(old, rank="unknown"), claim({**old, "precision": "9"}),
+                    claim({**old, "time": "+1998-00-00Tbad"})):
+            with self.subTest(row=row):
+                film = {"claims": {"P577": [row, later]}}
+                self.assertEqual(release_years(film), [])
+                self.assertEqual(release_dates(film), [])
+        film = {"claims": {"P577": [claim(old), later, {"mainsnak": {"snaktype": "somevalue"}}]}}
+        self.assertEqual(release_years(film), [1998, 2024])
+        self.assertEqual(release_dates(film), ["2024-06-05"])
+
 
 class FilmTitleAndYearTests(unittest.TestCase):
     def test_only_a_year_outside_the_title_constrains_the_release(self):
