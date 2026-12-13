@@ -1248,7 +1248,7 @@ class ExecutorTest(unittest.TestCase):
 
         def interrupted(*args, on_generation_id, **kwargs):
             self.calls.append("sent")
-            on_generation_id("synthetic-generation")
+            on_generation_id("rai-synthetic-generation")
             raise TimeoutError("receipt persisted before the answer")
 
         router.transport = interrupted
@@ -1256,7 +1256,7 @@ class ExecutorTest(unittest.TestCase):
             self.plan(router)
         receipt = router.session.prefix + "requests/plan.generation.json"
         raw = self.store.data[receipt]
-        self.assertEqual(json.loads(raw)["generationId"], "synthetic-generation")
+        self.assertEqual(json.loads(raw)["generationId"], "rai-synthetic-generation")
         for marker in (raw, b"", b"not-json"):
             with self.subTest(marker_bytes=len(marker)):
                 self.store.data = {**before, receipt: marker}
@@ -1290,7 +1290,7 @@ class ExecutorTest(unittest.TestCase):
         router = self.router()
 
         def received(*args, on_generation_id, **kwargs):
-            on_generation_id("synthetic-generation")
+            on_generation_id("rai-synthetic-generation")
             return self.transport(*args, **kwargs)
 
         router.transport = received
@@ -1329,6 +1329,90 @@ class ExecutorTest(unittest.TestCase):
             with patch.object(store, "api", return_value={**private, "private": False}), \
                     self.assertRaisesRegex(CoreBlocked, "cloud_repository_not_private"):
                 has_request_marker(session, "plan")
+
+    def test_routerai_recovery_binds_reply_and_receipt_before_accounting(self):
+        from decimal import Decimal
+        from unittest.mock import Mock
+        from src.editorial_zen_core import Core
+
+        router = self.router()
+
+        def transport(*args, on_generation_id, **kwargs):
+            self.calls.append("sent")
+            on_generation_id("rai-synthetic-123")
+            return {"usage": {"cost": Decimal("1.2500")}, "result": "synthetic"}
+
+        router.transport = transport
+        with patch.object(Core, "settle", side_effect=RuntimeError("crash")), self.assertRaises(RuntimeError):
+            self.plan(router)
+        base = router.session.prefix + "requests/plan"
+        receipt, reply = base + ".generation.json", base + ".json"
+        saved = dict(self.store.data)
+        envelope = json.loads(saved[reply])
+        generation = json.loads(saved[receipt])
+        cases = {
+            receipt: [None, b"", b"null"] + [
+                json.dumps({**generation, key: value}).encode()
+                for key, value in (("schema", "other"), ("operation", "other/legends/1/plan"),
+                                   ("model", "other"), ("fingerprint", "0" * 64),
+                                   ("generationId", ""), ("generationId", "rai-other"))],
+            reply: [b"not-json"] + [
+                json.dumps({**envelope, key: value}).encode()
+                for key, value in (("schema", "unknown"), ("replySha256", "0" * 64), ("provider", "claudy"),
+                                   ("answer", {"usage": {"cost": "0.01"}, "result": "synthetic"}),
+                                   ("answer", {**envelope["answer"], "result": "another article"}))],
+        }
+        for path, values in cases.items():
+            for index, value in enumerate(values):
+                with self.subTest(path=path[len(base):], case=index):
+                    self.store.data = dict(saved)
+                    if value is None:
+                        del self.store.data[path]
+                    else:
+                        self.store.data[path] = value
+                    restored = dict(self.store.data)
+                    retry = self.router()
+                    retry.session.account = Mock()
+                    with self.assertRaisesRegex(CoreBlocked, "routerai_checkpoint_evidence_invalid"):
+                        self.plan(retry)
+                    self.assertEqual(self.store.data, restored)
+                    retry.session.account.assert_not_called()
+        self.store.data = dict(saved)
+        self.assertEqual(self.plan(self.router()), envelope["answer"])
+        self.assertEqual(self.calls, ["sent"])
+
+    def test_historical_replies_with_optional_generation_and_duration_replay_unchanged(self):
+        from src.editorial_zen_core import Core
+
+        router = self.router()
+
+        def transport(*args, on_generation_id, **kwargs):
+            on_generation_id("rai-example")
+            return self.transport(*args, **kwargs)
+
+        router.transport = transport
+        with patch.object(Core, "settle", side_effect=RuntimeError("crash")), self.assertRaises(RuntimeError):
+            self.plan(router)
+        saved = dict(self.store.data)
+        base = router.session.prefix + "requests/plan"
+        reply, receipt = base + ".json", base + ".generation.json"
+        current = json.loads(saved[reply])
+        for duration in (False, True):
+            for header in (False, True):
+                with self.subTest(duration=duration, header=header):
+                    historical = {"fingerprint": current["fingerprint"], "answer": current["answer"]}
+                    if duration:
+                        historical["transport_seconds"] = 1.25
+                    raw = json.dumps(historical).encode()
+                    self.store.data = {**saved, reply: raw}
+                    if not header:
+                        del self.store.data[receipt]
+                    self.assertEqual(self.plan(self.router()), current["answer"])
+                    self.assertEqual(self.store.data[reply], raw)
+        self.store.data = {**saved, reply: raw, receipt: b"{}"}
+        with self.assertRaisesRegex(CoreBlocked, "routerai_checkpoint_evidence_invalid"):
+            self.plan(self.router())
+        self.assertEqual(len(self.calls), 1)
 
     def test_unknown_response_never_calls_provider_again(self):
         self.fail = True

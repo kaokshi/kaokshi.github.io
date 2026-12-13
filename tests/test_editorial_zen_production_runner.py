@@ -285,11 +285,51 @@ class TestCycle(unittest.TestCase):
         with self.assertRaisesRegex(CoreBlocked, "financial_reconciliation_required"):
             runner.recover_recorded_response(self.cloud, account)
         self.assertEqual(closed, [])
-        self.store.immutable("articles/" + digest(self.article) + "/requests/plan.json",
-                             json.dumps({"answer": {"usage": {"cost": "1.000000000000001"}}}).encode())
+        # Historical executors always wrote a fingerprint but could lack a header.
+        legacy = b'{"fingerprint":"' + b"a" * 64 + b'","answer":{"usage":{"cost":1.00000000000000001}}}'
+        self.store.immutable("articles/" + digest(self.article) + "/requests/plan.json", legacy)
         runner.recover_recorded_response(self.cloud, account)
         self.assertEqual(closed, [(self.job, operation, "settled")])
-        self.assertEqual(self.cloud.access(lambda c: c.snapshot())["budget"]["meteredRub"], "1.000000000000001")
+        self.assertEqual(self.cloud.access(lambda c: c.snapshot())["budget"]["meteredRub"], "1.00000000000000001")
+
+    def test_account_recovery_checks_the_same_receipt_before_settlement_or_close(self):
+        from src.editorial_routerai_receipts import reply_proof
+
+        operation = self.article + "/plan"
+        self.cloud.access(lambda c: c.reserve_call(operation, self.article, "plan", "new_article", 2), change=True)
+        prefix = "articles/" + digest(self.article) + "/requests/plan"
+        marker = {"schema": "zen-core/provider-generation-v1", "operation": operation,
+                  "model": "fixture", "fingerprint": "a" * 64, "generationId": "rai-fixture"}
+        answer = {"usage": {"cost": "1.25"}}
+        reply = {"fingerprint": marker["fingerprint"], "answer": answer,
+                 **reply_proof(operation, marker["model"], marker["fingerprint"], answer, marker["generationId"])}
+        hold = {"id": self.job, "operation": operation}
+        closed = []
+
+        def account(action, *args, **kwargs):
+            if action == "status":
+                return {"production": hold, "productionLanes": {"legends": hold}}
+            closed.append((args, kwargs))
+
+        original = dict(self.store.data)
+        for lane in (None, "legends"):
+            for record, generation in (
+                ({"answer": answer}, None), (reply, None),
+                (reply, {**marker, "operation": "other/legends/1/plan"}),
+                (reply, {**marker, "generationId": "rai-another"}),
+                ({**reply, "answer": {"usage": {"cost": "0.01"}}}, marker),
+            ):
+                self.store.data = {**original, prefix + ".json": json.dumps(record).encode()}
+                if generation is not None:
+                    self.store.data[prefix + ".generation.json"] = json.dumps(generation).encode()
+                restored = dict(self.store.data)
+                with self.assertRaisesRegex(CoreBlocked, "financial_reconciliation_required"):
+                    runner.recover_recorded_response(self.cloud, account, lane)
+                self.assertEqual(self.store.data, restored)
+                self.assertEqual(closed, [])
+        self.store.data[prefix + ".json"] = json.dumps(reply).encode()
+        runner.recover_recorded_response(self.cloud, account, "legends")
+        self.assertEqual(closed, [((self.job, operation, "settled"), {"lane": "legends"})])
 
     def test_pilot_scope_requires_existing_article_and_does_not_dispatch_unselected_material(self):
         other = "agent:test/legends/2"

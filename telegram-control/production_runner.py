@@ -26,6 +26,7 @@ from src.editorial_zen_recovery import (AUTO_RETRY, release_blocked_stage, cinem
 from src.editorial_plan_contract import (LEGENDS_PLAN_REASON, LEGENDS_VISUAL_REASON,
                                          release_paid_legends_plan, release_paid_legends_visual)
 from src.editorial_routerai import UnsafeToTest
+from src.editorial_routerai_receipts import verified_reply
 from src.editorial_seedream_billing import reconcile_saved_image, REASON as SEEDREAM_OVERRUN
 from src.editorial_http import Blocked
 
@@ -62,17 +63,25 @@ def recover_recorded_response(core, account, lane=None):
     article, stage = op.rsplit("/", 1)
     if article.split("/")[0] != hold.get("id"):
         raise CoreBlocked("account_hold_invalid")
-    raw, _ = core.store.read("articles/" + digest(article) + "/requests/" + stage + ".json")
+    prefix = "articles/" + digest(article) + "/requests/" + stage
+    raw, _ = core.store.read(prefix + ".json")
     if raw is None:
         # A provider charge might have occurred. Only an owner reconciliation can clear it.
         raise CoreBlocked("financial_reconciliation_required")
     if lane is not None and article.split("/")[1:2] != [lane]:
         raise CoreBlocked("account_hold_invalid")
+    receipt, _ = core.store.read(prefix + ".generation.json")
     try:
-        from decimal import Decimal
-        response = json.loads(raw, parse_float=Decimal)
-        actual = amount(response["answer"]["usage"]["cost"])
-    except (ValueError, KeyError, TypeError, CoreBlocked):
+        response = json.loads(raw)
+        if not verified_reply(response, receipt, op, None, response["fingerprint"]):
+            raise ValueError()
+        cost = response["answer"]["usage"]["cost"]
+        if isinstance(cost, float):
+            # Preserve exact historical numeric prices, not binary floats.
+            from decimal import Decimal
+            cost = json.loads(raw, parse_float=Decimal)["answer"]["usage"]["cost"]
+        actual = amount(cost)
+    except (ValueError, KeyError, TypeError, RecursionError):
         raise CoreBlocked("financial_reconciliation_required") from None
     core.access(lambda c: c.settle(op, actual), change=True)
     if lane is None:

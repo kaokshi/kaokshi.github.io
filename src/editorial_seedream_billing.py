@@ -7,6 +7,7 @@ import hashlib
 import json
 import re
 from decimal import Decimal
+from .editorial_routerai_receipts import verified_reply
 from .editorial_zen_core import CoreBlocked, amount
 
 MODEL = "bytedance-seed/seedream-5-0-flash"
@@ -56,16 +57,12 @@ def reconcile_saved_image(store, core, scope, hold):
     try:
         raw = store.read(prefix + "requests/" + step + ".json")[0]
         record = json.loads(raw)
-        generation = json.loads(store.read(prefix + "requests/" + step + ".generation.json")[0])
+        receipt = store.read(prefix + "requests/" + step + ".generation.json")[0]
         answer = record["answer"]
         actual = amount(answer["usage"]["cost"])
         fingerprint = record["fingerprint"]
         image = answer["data"]
-        if (not re.fullmatch(r"[a-f0-9]{64}", fingerprint)
-                or generation["schema"] != "zen-core/provider-generation-v1"
-                or generation["operation"] != operation or generation["model"] != MODEL
-                or generation["fingerprint"] != fingerprint
-                or not re.fullmatch(r"rai-[A-Za-z0-9_-]{1,180}", generation["generationId"])
+        if (receipt is None or not verified_reply(record, receipt, operation, MODEL, fingerprint)
                 or len(image) != 1
                 or actual <= amount(row["main"]) + amount(row["reserve"])):
             raise ValueError()

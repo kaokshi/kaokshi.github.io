@@ -440,6 +440,23 @@ class ChatResumeTest(unittest.TestCase):
             with self.assertRaisesRegex(CoreBlocked, "seedream_recovery_evidence_invalid"):
                 preflight(broken, row, "", bridge=held, guard_factory=guard)
 
+        # A modern reply must also match its generation and its exact original
+        # payload before this separate accounting path can reopen the image stage.
+        from src.editorial_routerai_receipts import reply_proof
+        reply = next(name for name in artifacts if name.endswith("/requests/image-03-attempt-2.json"))
+        receipt = reply[:-5] + ".generation.json"
+        generation = json.loads(artifacts[receipt])
+        record = json.loads(artifacts[reply])
+        record.update(reply_proof(generation["operation"], generation["model"], record["fingerprint"],
+                                  record["answer"], generation["generationId"]))
+        store.data[reply] = encode(record)
+        self.assertEqual(preflight(store, row, "", bridge=held, guard_factory=guard), payload)
+        store.data[receipt] = encode({**generation, "generationId": "rai-unrelated"})
+        restored = dict(store.data)
+        with self.assertRaisesRegex(CoreBlocked, "seedream_recovery_evidence_invalid"):
+            preflight(store, row, "", bridge=held, guard_factory=guard)
+        self.assertEqual(store.data, restored)
+
     def test_dry_run_and_replay(self):
         store = Store(request())
         calls = []
