@@ -25,8 +25,17 @@ def preflight(article_id, word, report_bytes, rows, image_bytes, *, release=Fals
     The result is a non-authorizing preview and an integrity record, not proof
     of the truth of QA findings or permission to reuse any image.
     """
-    if not isinstance(article_id, str) or not re.fullmatch(
-            r"agent:[a-f0-9-]{36}/(?:science|legends|cinema)/[1-9]", article_id):
+    if not isinstance(article_id, str):
+        raise PreflightBlocked("article_id_invalid")
+    if release and article_id.startswith("scheduled:"):
+        # Never widen the manual preview/inspection lookup. Only exact
+        # autonomous scheduler keys may reach the release-only validation.
+        from .editorial_release_preflight import scheduled_time
+        try:
+            scheduled_time(article_id)
+        except ValueError as exc:
+            raise PreflightBlocked("article_id_invalid") from exc
+    elif not re.fullmatch(r"agent:[a-f0-9-]{36}/(?:science|legends|cinema)/[1-9]", article_id):
         raise PreflightBlocked("article_id_invalid")
     channel = article_id.split("/")[1]
     if not isinstance(word, bytes) or not isinstance(report_bytes, bytes):

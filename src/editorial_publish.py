@@ -219,33 +219,12 @@ def slug_of(article_id):
     return f"{channel}-{int(number):02d}-{digest(article_id)[:12]}"
 
 
-def public_article(store, article_id, *, owner_approved=False, publish_at=None):
-    """The public article record of one private article.
+def verified_content(store, article_id, prefix, channel, manifest, publish_at):
+    """Check and project delivery evidence without granting publication.
 
-    `store` must provide `read(name)` and return the bytes of a private
-    artifact. Nothing is written here: the caller decides whether the record
-    may enter the public repository.
+    Manual and post-launch paths share this read-only conversion. Their
+    authorization gates and decisions stay separate.
     """
-    if owner_approved is not True:
-        raise PublishBlocked("owner_approval_missing")
-    slug = slug_of(article_id)
-    if publish_at is None:
-        publish_at = datetime.now(timezone.utc).isoformat()
-    try:
-        if datetime.fromisoformat(publish_at).tzinfo is None:
-            raise ValueError
-    except (TypeError, ValueError) as exc:
-        raise PublishBlocked("publish_at_invalid") from exc
-    prefix = "articles/" + digest(article_id) + "/"
-    manifest_raw, _ = store.read(prefix + "delivery/manifest.json")
-    if not manifest_raw:
-        raise PublishBlocked("private_package_missing")
-    manifest = object_from(manifest_raw, "private_manifest_invalid")
-    if manifest.get("article") != article_id:
-        raise PublishBlocked("package_identity_mismatch")
-    if manifest.get("publication_authorized") is not False:
-        raise PublishBlocked("package_publication_state_invalid")
-    channel = article_id.split("/")[1]
     feed, verified_images, rows, reason, checks, evidence = verified_package(store, prefix, channel, manifest)
     body, images, paths = feed["body_html"], feed["image_files"], feed["image_paths"]
     if working_headings(body):
@@ -286,34 +265,54 @@ def public_article(store, article_id, *, owner_approved=False, publish_at=None):
                        for r in sources)):
             raise PublishBlocked("film_still_identity_mismatch")
     return {
-        "channel": channel,
-        "slug": slug,
-        "title": title,
-        "body_html": body,
-        "image_files": images,
-        "image_sources": sources,
-        "image_rights_audit": provenance_audit(sources),
-        "characters_without_spaces": length,
-        # Dzen takes the material of the last two or three days, so the
-        # publication time is the moment the owner released the article, not
-        # a date far in the future that would keep it out of every feed.
-        "publish_at": publish_at,
-        "status": "approved",
-        "editorial_reviewed": True,
-        "rights_reviewed": True,
-        "rights_basis": ("Private image provenance retained; recorded rights statuses "
-                         "are not independent legal clearance."),
-        "ai_reviewed": True,
+        "channel": channel, "title": title, "body_html": body, "image_files": images,
+        "image_sources": sources, "image_rights_audit": provenance_audit(sources),
+        "characters_without_spaces": length, "length_exception_reason": reason,
         "ai_checks": checks,
-        "length_exception_reason": reason,
-        "publication_authorized": True,
-        "release_hold": False,
-        "release_mode": "owner_approved_private_publication",
         "publish_source": {"article": article_id, "version": VERSION,
                            "package_sha256": manifest.get("sha256"),
                            "text_sha256": manifest["text_sha256"],
                            "body_sha256": digest(body), **evidence},
         "editorial_format": "private_pipeline_to_public_site",
+    }, verified_images
+
+
+def public_article(store, article_id, *, owner_approved=False, publish_at=None):
+    """The public article record of one private article.
+
+    `store` must provide `read(name)` and return the bytes of a private
+    artifact. Nothing is written here: the caller decides whether the record
+    may enter the public repository.
+    """
+    if owner_approved is not True:
+        raise PublishBlocked("owner_approval_missing")
+    slug = slug_of(article_id)
+    if publish_at is None:
+        publish_at = datetime.now(timezone.utc).isoformat()
+    try:
+        if datetime.fromisoformat(publish_at).tzinfo is None:
+            raise ValueError
+    except (TypeError, ValueError) as exc:
+        raise PublishBlocked("publish_at_invalid") from exc
+    prefix = "articles/" + digest(article_id) + "/"
+    manifest_raw, _ = store.read(prefix + "delivery/manifest.json")
+    if not manifest_raw:
+        raise PublishBlocked("private_package_missing")
+    manifest = object_from(manifest_raw, "private_manifest_invalid")
+    if manifest.get("article") != article_id:
+        raise PublishBlocked("package_identity_mismatch")
+    if manifest.get("publication_authorized") is not False:
+        raise PublishBlocked("package_publication_state_invalid")
+    channel = article_id.split("/")[1]
+    content, _ = verified_content(store, article_id, prefix, channel, manifest, publish_at)
+    return {
+        **content, "slug": slug,
+        "publish_at": publish_at, "status": "approved",
+        "editorial_reviewed": True, "rights_reviewed": True,
+        "rights_basis": ("Private image provenance retained; recorded rights statuses "
+                         "are not independent legal clearance."),
+        "ai_reviewed": True, "publication_authorized": True, "release_hold": False,
+        "release_mode": "owner_approved_private_publication",
     }
 
 

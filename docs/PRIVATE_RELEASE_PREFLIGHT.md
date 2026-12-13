@@ -118,3 +118,57 @@ Real private-store compatibility, the protected-main push and deployment,
 and actual Dzen import remain to be verified after owner authorization. No
 actual release has been attempted. The new job and workflow remain in a
 draft branch, and current publication flags are unchanged.
+
+## Integration contract after #291 (still pre-launch)
+
+The held-transfer preview is not an approval path. A new automatic proposal
+requires the effective **autonomous** ledger mode, both the package completion
+and the due instant on/after the owner launch boundary, and a valid v2 delivery.
+For a scheduled article the Moscow slot, channel and item number must agree
+with the actual planner key and the pinned due time. A direct ID cannot promote
+a held, manual or semi-autonomous order. Dates are compared without flooring
+the owner launch time to a millisecond.
+
+The planner and manual publisher share a read-only verifier, not the owner's
+approval operation. Exactly two different content-addressed reviews are read
+from the delivery manifest. They bind the source Markdown digest, visible
+prose, title, ordered reviewed images, DOCX and cached feed to one delivery.
+There is no directory scan or fallback to another review for automatic release.
+Legacy packages remain eligible only for their existing manual/held routes.
+
+The ledger must have the complete rights check and each approved image must
+match both its private sidecar and the ledger fingerprints. Only the public
+source/credit fields are retained, never an asset download URL, private grant,
+provider model or report body. Unchecked, pending and unsupported rights
+evidence stays held. A private cinema still or a generated illustration is
+not cleared by this change. Metadata is not independent legal clearance.
+
+The final build rechecks proof dates, both pins, detector references, image
+order, bytes and required credits. Both RSS copies must have the exact expected
+body and cover, and the HTML page must contain the reviewed credited body.
+A changed ledger or launch configuration during audit/build invalidates the
+scratch checkout. All checks are offline fixtures; no remote publication,
+Dzen import or live compatibility is inferred.
+
+Run from the combined checkout:
+
+```sh
+python -m unittest tests.test_editorial_private_release tests.test_editorial_release_runner \
+  tests.test_editorial_release_preflight tests.test_editorial_private_transfer \
+  tests.test_editorial_release_schedule tests.test_editorial_publish tests.test_editorial_rss_preflight
+```
+
+### Local commit comparison
+
+The runner also returns SHA-256 per verified file. The detached-checkout helper
+checks the original base, a clean tracked index, expected paths, regular
+added blobs and their exact byte hashes, then checks the commit's only parent
+and tree. It performs no network operation. The existing dormant adapter
+rechecks the remote immediately before the non-force push and verifies the
+exact remote SHA before requesting deployment, including recovery. These are
+independent guards, not an atomic transaction spanning the private store,
+GitHub and Dzen. A changed base or ambiguous delivery must be rechecked.
+
+Offline: python -m unittest tests.test_editorial_release_commit
+uses only a fresh local bare repository and file transport for the
+non-fast-forward case. No production branch is involved.

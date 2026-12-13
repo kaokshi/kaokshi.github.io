@@ -79,26 +79,16 @@ jobs:
           checkout="$RUNNER_TEMP/zen-release-worktree"
           test "$(git -C "$checkout" rev-parse HEAD)" = "$base"
           test "$(git ls-remote origin refs/heads/main | cut -f1)" = "$base"
-          python - <<'PY'
-          import json, os, subprocess
-          from pathlib import Path
-          temp = Path(os.environ["RUNNER_TEMP"])
-          root = temp / "zen-release-worktree"
-          result = json.loads((temp / "zen-release-result.json").read_bytes())
-          files = result["files"]
-          if not files or any(not name.startswith(("content/articles/", "content/assets/")) for name in files):
-              raise SystemExit("invalid release file set")
-          subprocess.run(["git", "add", "--", *files], cwd=root, check=True)
-          staged = subprocess.check_output(["git", "diff", "--cached", "--name-only", "-z"], cwd=root).decode().split("\0")
-          if sorted(x for x in staged if x) != sorted(files):
-              raise SystemExit("unexpected staged files")
-          PY
-          git -C "$checkout" -c user.name=editorial-publication-bot -c user.email=editorial-publication-bot@users.noreply.github.com commit -m "Release verified private article after owner launch"
-          test "$(git -C "$checkout" rev-parse HEAD^)" = "$base"
-          git -C "$checkout" push origin HEAD:refs/heads/main
-          echo "pushed=true" >> "$GITHUB_OUTPUT"
+          candidate="$(python -m src.editorial_release_commit --checkout "$checkout" --base "$base" --result "$RUNNER_TEMP/zen-release-result.json")"
+          test "$(git ls-remote origin refs/heads/main | cut -f1)" = "$base"
+          git -C "$checkout" push origin "$candidate:refs/heads/main"
+          echo "candidate=$candidate" >> "$GITHUB_OUTPUT"
       - name: Request existing guarded site deployment
-        if: steps.commit.outputs.pushed == 'true' || steps.proposal.outputs.recover == 'true'
+        if: steps.commit.outputs.candidate != '' || steps.proposal.outputs.recover == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh workflow run publish.yml --ref main
+          CANDIDATE: ${{ steps.commit.outputs.candidate }}
+        run: |
+          expected="${CANDIDATE:-$(git rev-parse HEAD)}"
+          test "$(git ls-remote origin refs/heads/main | cut -f1)" = "$expected"
+          gh workflow run publish.yml --ref main
