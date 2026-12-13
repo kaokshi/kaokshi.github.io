@@ -93,6 +93,53 @@ class FactToleranceTest(unittest.TestCase):
                 self.assertEqual(verified, [])
                 self.assertIn("unsupported_claim: " + claim, issues)
 
+    def test_rating_authority_and_exact_code_are_required_for_every_quote_shape(self):
+        field = "Rated: PG-13"
+        page = "Synthetic record. Rated: PG-13 Runtime: 2h 25min"
+        source = {"url": "https://www.20thcenturystudios.com/movies/synthetic",
+                  "status": "accessible", "text": page}
+        good = "с рейтингом PG-13"
+        for quote in (field, [field], page, [page], [field, "Runtime: 2h 25min"]):
+            with self.subTest(quote=quote):
+                verified, issues = fact_evidence(good, audit(good, quote), [source])
+                self.assertEqual(issues, [])
+                self.assertEqual(verified, [{"claim": good, "source": source["url"],
+                                             "quote": " … ".join(quote) if isinstance(quote, list) else quote}])
+                for claim, record in (("с рейтингом R", source), ("с рейтингом PG", source),
+                                      (good, {**source, "url": "https://example.invalid/review"}),
+                                      (good, {**source, "url": "https://usgs.gov/fixture"}),
+                                      (good, {**source, "text": page.replace("Rated:", "Not Rated:")}),
+                                      (good, {**source, "text": page.replace("PG-13", "PG-130")})):
+                    verified, issues = fact_evidence(claim, audit(claim, quote), [record, source])
+                    self.assertEqual(verified, [])
+                    self.assertIn("unsupported_claim: " + claim, issues)
+
+    def test_rating_code_must_be_in_the_citation_not_just_elsewhere_on_the_page(self):
+        claim = "с рейтингом PG-13"
+        source = {"url": "https://www.paramount.com/fixture", "status": "accessible",
+                  "text": "Release details: 13 days. Rated: PG-13 Runtime: 2h 25min"}
+        for quote in ("Release details: 13 days.", ["Release details: 13 days."],
+                      ["Rated: PG-13", "Rating: NC-17"], "Not Rated: PG-13 Runtime: 2h 25min"):
+            with self.subTest(quote=quote):
+                self.assertFalse(fact_evidence(claim, audit(claim, quote), [source])[0])
+
+    def test_v3_paid_replay_keeps_its_historical_field_verdict_and_report(self):
+        claim, quote = "с рейтингом R", "Rated: PG-13"
+        record = {"url": "https://www.paramount.com/fixture", "status": "accessible",
+                  "text": "Synthetic record. Rated: PG-13 Runtime: 2h 25min"}
+        verdict = audit(claim, [quote])
+        self.assertEqual(fact_evidence_for_version("v3", claim, verdict, [record]),
+                         ([{"claim": claim, "source": record["url"], "quote": quote}], []))
+        self.assertEqual(fact_evidence(claim, verdict, [record]), ([], ["unsupported_claim: " + claim]))
+
+    def test_single_short_excerpt_array_cannot_bypass_statement_boundaries(self):
+        claim = "Water is solid."
+        record = {"url": "https://www.usgs.gov/synthetic", "status": "accessible",
+                  "text": "Synthetic example. The claim that " + claim + " is false."}
+        for quote in (claim, [claim]):
+            self.assertFalse(fact_evidence(claim, audit(claim, quote), [record])[0])
+            self.assertTrue(fact_evidence(claim, audit(claim, quote), [{**record, "text": claim}])[0])
+
     def test_exact_short_source_statement_is_generic(self):
         statement = "Water is solid."
         record = {"url": "https://www.usgs.gov/synthetic", "status": "accessible",

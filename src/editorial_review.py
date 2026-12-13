@@ -197,8 +197,8 @@ def claim_anchored(claim, sources_text):
     return values <= numbers(sources_text) and all(" " + n + " " in corpus for n in names)
 
 
-LEGACY_FACT_CHECKERS = ("v1", "verbatim-excerpts", "verbatim-single", "v2")
-CURRENT_FACT_CHECKER = "v3"
+LEGACY_FACT_CHECKERS = ("v1", "verbatim-excerpts", "verbatim-single", "v2", "v3")
+CURRENT_FACT_CHECKER = "v4"
 
 # Classification fields on the distributor's own title page. Editorial reviews,
 # search snippets and the presence of the same number elsewhere cannot confirm them.
@@ -218,6 +218,24 @@ RATING_CLAIM = re.compile(
     rf"(?:(?:с )?рейтинг(?:ом)?\s*[:—–]?\s+|(?:Rated|Rating): )(?P<value>{RATING_VALUE})",
     re.I,
 )
+
+
+# Match a whole field in either a standalone excerpt or a flattened page.
+# In particular, "Not Rated: ..." is not an affirmative classification.
+RATING_FIELD = re.compile(
+    rf"(?:^|[.!?]\s+|\n\s*){RATING_QUOTE.pattern}"
+    r"(?=$|\s+[A-Z][\w ]{0,30}:|[.!?](?:\s|$)|\n)", re.I)
+
+
+def rating_field_supported(statement, quotes, evidence):
+    """A long quote or a list must not bypass the distributor field check."""
+    host = urlsplit(evidence["url"]).hostname or ""
+    if not any(host == d or host.endswith("." + d) for d in RATING_AUTHORITIES):
+        return False
+    expected = statement["value"].casefold()
+    cited = {match["value"].casefold() for part in quotes for match in RATING_FIELD.finditer(part)}
+    return cited == {expected} and any(match["value"].casefold() == expected
+                                        for match in RATING_FIELD.finditer(evidence["text"]))
 
 
 def short_fact_supported(claim, quote, evidence):
@@ -264,11 +282,12 @@ def citable_evidence(row):
 
 
 def fact_evidence_for_version(version, text, audit, records):
-    if version not in (*LEGACY_FACT_CHECKERS, "v3"):
+    if version not in (*LEGACY_FACT_CHECKERS, "v4"):
         raise ValueError("fact_checker_version_unknown")
     # Keep legacy verdicts and finding strings stable for paid prompt replay.
-    allow_short = version in ("v2", "v3")
-    cited_only = version == "v3"
+    allow_short = version in ("v2", "v3", "v4")
+    cited_only = version in ("v3", "v4")
+    strict_fields = version == "v4"
     verbatim = version in {"verbatim-single", "verbatim-excerpts"}
     verified = []
     issues = []
@@ -293,7 +312,8 @@ def fact_evidence_for_version(version, text, audit, records):
                 quotes = [item.strip() for item in raw_quote]
                 if not 1 <= len(quotes) <= 3:
                     raise ValueError
-                short = len(quotes) == 1 and len(quotes[0]) < 12 and allow_short
+                # A single excerpt has the same semantics in either JSON shape.
+                short = len(quotes) == 1 and len(quotes[0]) < (18 if strict_fields else 12) and allow_short
                 if not short and any(len(item) < 12 for item in quotes):
                     raise ValueError
                 quote = " … ".join(quotes)
@@ -302,6 +322,9 @@ def fact_evidence_for_version(version, text, audit, records):
                 quote = quotes[0]
                 short = len(quote) < 18
                 if short and not allow_short and version != "verbatim-single":
+                    raise ValueError
+            if strict_fields and (statement := RATING_CLAIM.fullmatch(claim.rstrip("."))):
+                if not rating_field_supported(statement, quotes, evidence):
                     raise ValueError
             # A translated claim can use fields from its own source. Never
             # credit an unavailable or unrelated S1 merely because S2 has
