@@ -36,14 +36,14 @@ from .editorial_routerai_two_articles import (ARCHIVED_DIAGRAM_ROUND, ARCHIVED_P
                                               SCIENCE_SOURCE_REVIEW, SCIENCE_SOURCE_REVIEW_FINAL,
                                               SCIENCE_SOURCE_SECOND_OPINION, SEEDREAM_ASSIGNMENT,
                                               SYSTEM, ROUTERAI_LENGTH_RETRY_SUFFIX, Spend, chat_payload, cinema_key, evaluate_channel, json_bytes,
-                                              cinema_source_version, money, safe_reason, saved_cinema_evidence, usage_details)
+                                              cinema_source_version, money, safe_reason, saved_cinema_evidence, science_plan_options, usage_details)
 from .editorial_performance import measure, timed, profile_execution
 from .editorial_zen_cloud import CloudCore, GitHubStore
 from .editorial_zen_core import CONFIG, SEEDREAM_EDITOR_PLAN, SEEDREAM_EDITOR_ROUND, STAGES, CoreBlocked, image_evidence
 from .editorial_zen_recovery import release_blocked_stage
 from .editorial_zen_control import configured_guard, configured_account
 from .editorial_seedream_billing import image_bound
-from .editorial_channels import CINEMA_CHANNELS, LEGENDS_CHANNELS
+from .editorial_channels import CINEMA_CHANNELS, LEGENDS_CHANNELS, SCIENCE_CHANNELS
 
 SEED_ROUTE = "/models/" + MODELS["image"] + "/endpoints"
 
@@ -773,6 +773,49 @@ class Session:
         self.core.access(lambda c: c.register_prose(self.article, text), change=True)
         self.pass_stage("visual_plan")
 
+    def _science_catalogue(self):
+        # Keep the checked-in fallback for stores without a private catalogue.
+        private = self.core.store.read("sources/science.json")[0]
+        if private is not None:
+            try:
+                rows = json.loads(private)
+            except ValueError:
+                rows = None
+            if isinstance(rows, list) and rows:
+                return rows
+        return json.loads((ROOT / "config/editorial_science_sources.json").read_text())
+
+    @staticmethod
+    def _science_topic(row):
+        return (isinstance(row, dict)
+                and all(isinstance(row.get(k), str) and row[k].strip() for k in ("title", "angle"))
+                and isinstance(row.get("sources"), list) and bool(row["sources"])
+                and all(isinstance(url, str) and url.strip() for url in row["sources"]))
+
+    def science_options(self, history, *, fresh):
+        schema = "zen-core/science-history-v1"
+        if not fresh:
+            if {"schema", "scienceOptions", "scienceOptionsSha256"}.isdisjoint(history):
+                # Old plans never pinned a catalogue. Keep their existing prompt,
+                # response and source verification; never backfill a modern list.
+                return self._science_catalogue()
+            options = history.get("scienceOptions")
+            if (history.get("schema") != schema or not isinstance(options, list) or not options
+                    or not all(self._science_topic(row) for row in options)
+                    or history.get("scienceOptionsSha256") != digest(json_bytes(options))):
+                raise CoreBlocked("science_catalogue_snapshot_invalid")
+            return options
+
+        # The plan prompt includes the ordered titles and angles, but not their
+        # URLs. Freeze all three together before the first dispatch, and only
+        # after an eligible selection exists. Unrelated private fields stay out.
+        rows = [{"title": row["title"], "angle": row["angle"], "sources": row["sources"]}
+                for row in self._science_catalogue() if self._science_topic(row)]
+        options = science_plan_options(self.channel, rows, history["titles"], queued=True)
+        history.update(schema=schema, scienceOptions=options, scienceOptionsSha256=digest(json_bytes(options)))
+        self.save("inputs/history.json", json_bytes(history))
+        return options
+
     def source_records(self, urls, domains):
         key, report = "inputs/sources.json", f"{self.channel}/sources.json"
         expected = list(dict.fromkeys(urls[:5]))
@@ -1271,15 +1314,20 @@ def execute(core, article, token, *, target=None, transport=call, balance=credit
             catalog = json.loads((ROOT / "config/movie_reference_index.json").read_bytes())
             titles["cinema"].extend(cinema_key({"original_title": row["film_title"],
                                                 "year": row["original_year"]}) for row in catalog.values())
+        science = session.channel in SCIENCE_CHANNELS
         raw = session.read("inputs/history.json")
         if raw is None:
-            if has_request_marker(session, "plan"):
+            # Science history also binds source URLs once writing starts.
+            stages = () if science else ("plan",)
+            if (science and session.next_stage != "plan") or has_request_marker(session, *stages):
                 raise CoreBlocked("paid_history_snapshot_missing")
             others = core.access(lambda c: c.title_history(article, session.channel))
-            raw = json_bytes({"titles": titles[session.channel] + others,
-                              "prose": [(name, sorted(terms)) for name, terms in prose]})
-            session.save("inputs/history.json", raw)
-        history = json.loads(raw)
+            history = {"titles": titles[session.channel] + others,
+                       "prose": [(name, sorted(terms)) for name, terms in prose]}
+            if not science:
+                session.save("inputs/history.json", json_bytes(history))
+        else:
+            history = json.loads(raw)
         if session.channel == "cinema":
             name = "inputs/cinema-plan-titles.json"
             frozen = session.read(name)
@@ -1292,23 +1340,10 @@ def execute(core, article, token, *, target=None, transport=call, balance=credit
             if frozen is not None:
                 history["titles"] = json.loads(frozen)
         index = ImageIndex(SimpleNamespace(root=path, lock=Lock(), save=lambda: None), photos)
-        # The science catalogue lives in the private store, so a refreshed list
-        # of verified topics never has to be published with the source code.
-        # The checked-in file stays the fallback for a store without one.
-        catalogue = None
-        private = core.store.read("sources/science.json")[0]
-        if private is not None:
-            try:
-                rows = json.loads(private)
-            except ValueError:
-                rows = None
-            if isinstance(rows, list) and rows:
-                catalogue = rows
-        if catalogue is None:
-            catalogue = json.loads((ROOT / "config/editorial_science_sources.json").read_text())
         try:
             # Orders keep the length policy pinned at submission (legacy orders: v1).
             with length_policy(session.plan.get("lengthPolicy", DEFAULT_POLICY)):
+                catalogue = session.science_options(history, fresh=raw is None) if science else []
                 pipeline(session.channel, router, session.evidence, report, index, path, catalogue,
                          (history["titles"], [(name, set(terms)) for name, terms in history["prose"]]),
                          None, checkpoints=session)
