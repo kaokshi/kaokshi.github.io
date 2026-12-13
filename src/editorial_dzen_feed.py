@@ -84,7 +84,38 @@ def anchor_id(text, taken=()):
     return candidate
 
 
-class _Sanitizer(HTMLParser):
+def non_reader_element(tag, attrs):
+    """Markup whose contents must not be exposed by dropping the wrapper."""
+    if tag in {"script", "style", "template"}:
+        return True
+    for name, value in attrs:
+        if name in {"hidden", "data-private"}:
+            return True
+        if name == "style" and re.search(
+                r"(?:^|;)\s*(?:display\s*:\s*none|visibility\s*:\s*hidden)\s*(?:!\s*important\s*)?(?:;|$)",
+                value or "", re.I):
+            return True
+    return False
+
+
+class _ReaderOnly(HTMLParser):
+    def handle_starttag(self, tag, attrs):
+        if non_reader_element(tag, attrs):
+            # Never silently change reviewed prose or the order of its images.
+            raise FeedContractError("non_reader_markup")
+
+
+def has_non_reader_markup(body):
+    parser = _ReaderOnly()
+    try:
+        parser.feed(body)
+        parser.close()
+    except FeedContractError:
+        return True
+    return False
+
+
+class _Sanitizer(_ReaderOnly):
     """Rebuilds an article body with the elements Dzen accepts."""
 
     def __init__(self):
@@ -134,6 +165,7 @@ class _Sanitizer(HTMLParser):
 
     # -- HTMLParser interface ----------------------------------------
     def handle_starttag(self, tag, attrs):
+        super().handle_starttag(tag, attrs)
         if tag == "h1":
             self.headings.append("open")
         if tag in VOID_TAGS:
@@ -426,6 +458,9 @@ def check_item(fragment):
         if tag.lower() not in ALLOWED_TAGS:
             problems.append(f"tag_{tag.lower()}_not_allowed")
             break
+    else:
+        if has_non_reader_markup(body):
+            problems.append("non_reader_markup")
     if "media:content" in fragment:
         problems.append("media_content_rejected")
     return problems

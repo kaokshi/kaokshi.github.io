@@ -105,11 +105,10 @@ class _ReaderIntro(HTMLParser):
         attributes = dict(attrs)
         if tag == "h2" and re.search(r"\btoc\b", attributes.get("class") or "", re.I):
             self.contents = True
-        if (tag not in self.VISIBLE or "hidden" in attributes or "data-private" in attributes
-                or (attributes.get("aria-hidden") or "").casefold() == "true"
+        if (tag not in self.VISIBLE or dzen_feed.non_reader_element(tag, attrs)
+                or (attributes.get("aria-hidden") or "").strip().casefold() == "true"
                 or re.search(r"\b(?:caption|credits?|meta(?:data)?|sources?|toc|markdown|byline)\b",
-                             attributes.get("class") or "", re.I)
-                or re.search(r"(?:display\s*:\s*none|visibility\s*:\s*hidden)", attributes.get("style") or "", re.I)):
+                             attributes.get("class") or "", re.I)):
             self.skip.append(tag)
         elif tag in ("p", "h2"):
             self.block = tag
@@ -404,7 +403,10 @@ def rss(channel_key, channel, posts, site_url, widths=None):
     for post in posts[:dzen_feed.MAX_ITEMS_PER_SUBMISSION]:
         # The width check runs on the site-relative paths, the same keys the
         # measured widths use; the body itself is made absolute afterwards.
-        _, images = dzen_feed.sanitize_body(post["body_html"])
+        try:
+            _, images = dzen_feed.sanitize_body(post["body_html"])
+        except dzen_feed.FeedContractError:
+            continue
         images = [path for path in images if path]
         if not dzen_feed.image_widths_ok(images, widths):
             continue
