@@ -1,6 +1,7 @@
 """Film identity, source sufficiency and source provenance for stills for the cinema channel."""
 from collections import OrderedDict
 from datetime import date, timedelta
+from functools import lru_cache
 import json
 from pathlib import Path
 import re
@@ -459,18 +460,43 @@ def still_routes(rows):
     return {sha: list(sources.values()) for sha, sources in groups.items()}
 
 
-def has_usable_stills(film, registry, *, private_read, minimum=7, downloader=request):
-    """Skip films with missing, corrupt or near-duplicate source images before drafting."""
+# Match the existing per-gallery record budget. Only the optional local
+# rescue is bounded here; the ordinary scan retains its original behaviour.
+MAX_STILL_REPAIR = 24
+
+
+def distinct_still_indices(signatures, minimum):
+    """Earliest compatible subset of already decoded pHashes, or no rescue."""
+    if not 0 < minimum <= len(signatures) <= MAX_STILL_REPAIR:
+        return ()
+    values = tuple(int(signature, 16) for signature in signatures)
+
+    @lru_cache(maxsize=1024)
+    def select(remaining, need):
+        if not need:
+            return ()
+        for pos in range(len(remaining) - need + 1):
+            current = remaining[pos]
+            later = tuple(i for i in remaining[pos + 1:] if (values[current] ^ values[i]).bit_count() > 6)
+            tail = select(later, need - 1)
+            if tail is not None:
+                return (current, *tail)
+        return None
+
+    return select(tuple(range(len(values))), minimum) or ()
+
+
+def _usable_still_rows(film, registry, private_read, minimum, downloader, *, fresh):
     candidates = still_routes(registered_stills(film, registry))
     if len(candidates) < minimum:
-        return False
+        return []
 
     from imagehash import phash
 
     from .editorial_images import decode_candidate
 
-    signatures = []
-    for routes in candidates.values():
+    signatures, sample = [], {}
+    for sha, routes in candidates.items():
         for row in routes:
             try:
                 raw, _ = fetch_still(row, film, downloader, private_read=private_read)
@@ -481,12 +507,34 @@ def has_usable_stills(film, registry, *, private_read, minimum=7, downloader=req
         else:
             continue
         signature = phash(image)
+        if fresh and len(sample) < MAX_STILL_REPAIR:
+            sample.setdefault(str(signature), sha)
         if any(signature - previous <= 6 for previous in signatures):
             continue
         signatures.append(signature)
         if len(signatures) >= minimum:
-            return True
-    return False
+            return registry[film["qid"]]["stills"]
+    if not fresh:
+        return []
+    # Similarity is not transitive: A can block B and C even if B and C
+    # are distinct. Pin the actual solution (including registration mirrors)
+    # so a later scene ranking cannot put the rejected blocker back.
+    shas = tuple(sample.values())
+    return [row for i in distinct_still_indices(sample, minimum) for row in candidates[shas[i]]]
+
+
+def has_usable_stills(film, registry, *, private_read, minimum=7, downloader=request):
+    """Read-only check. Never reinterpret or rewrite an existing plan."""
+    return bool(_usable_still_rows(film, registry, private_read, minimum, downloader, fresh=False))
+
+
+def prepare_fresh_stills(film, registry, *, private_read, minimum=7, downloader=request):
+    """Repair only a new, unpaid snapshot; leave healthy and failed sets intact."""
+    rows = _usable_still_rows(film, registry, private_read, minimum, downloader, fresh=True)
+    if not rows:
+        return False
+    registry[film["qid"]]["stills"] = rows
+    return True
 
 
 def still_candidates(scene, film, registry):

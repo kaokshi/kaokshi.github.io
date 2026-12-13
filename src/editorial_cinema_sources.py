@@ -11,7 +11,7 @@ from time import monotonic
 from urllib.parse import unquote, urlencode, urlsplit
 
 from . import editorial_commons_images as commons
-from .editorial_cinema import (COMMONS_DOMAINS, CinemaAssets, eligible_year, has_usable_stills, press_scene_candidate,
+from .editorial_cinema import (COMMONS_DOMAINS, CinemaAssets, eligible_year, prepare_fresh_stills, press_scene_candidate,
                                recent_releases, registered_press_ids, registered_stills, reviewed_source,
                                still_title_consistent)
 from .editorial_cinema_press import searchlight_stills
@@ -282,8 +282,8 @@ def supplement(session, registry, pending, *, fetch=None):
         assets = CinemaAssets(read, session.shared_asset.press, stopped=stopped)
 
         def usable():
-            return has_usable_stills(film, {qid: entry}, private_read=assets, minimum=MINIMUM,
-                                     downloader=bounded)
+            return prepare_fresh_stills(film, {qid: entry}, private_read=assets, minimum=MINIMUM,
+                                        downloader=bounded)
 
         try:
             entry["stills"].extend(searchlight_stills(film, fetch=bounded, capture=assets.remember,
@@ -300,6 +300,8 @@ def supplement(session, registry, pending, *, fetch=None):
             if not usable():
                 continue
         for path, raw in staged.items():
+            if not any(row.get("private_path") == path for row in entry["stills"]):
+                continue
             session.core.store.immutable(path, raw)
             session._assets[path] = raw
         registry[qid] = entry

@@ -19,7 +19,7 @@ from uuid import uuid4
 from .editorial_claudy import (CLAUDY_PATH, EDITORIAL_LANE, RATES as CLAUDY_RATES, ClaudyUnconfirmed,
                                configured_claudy, counter_eligible, counter_settlement, editorial_request,
                                inspect_response, request_bound, request_identifier)
-from .editorial_cinema import (CINEMA_GALLERY_ROUNDS, CREATOR_STUDIO_GALLERY, CinemaAssets, archive_film_identity, archive_source_record, eligible_year, has_usable_stills,
+from .editorial_cinema import (CINEMA_GALLERY_ROUNDS, CREATOR_STUDIO_GALLERY, CinemaAssets, archive_film_identity, archive_source_record, eligible_year, prepare_fresh_stills,
                                press_scene_candidate, registered_stills, validate_evidence_binding,
                                verify_original_year)
 from .editorial_images import ImageIndex
@@ -846,7 +846,7 @@ class Session:
             row["stills"] = [still for still in registered_stills(film, registry)
                              if still["source_type"] not in {"official_press", "rights_holder"}
                              or press_scene_candidate(still["asset_url"], still["scene"])]
-            if not has_usable_stills(film, registry, private_read=self.shared_asset):
+            if not prepare_fresh_stills(film, registry, private_read=self.shared_asset):
                 pending[qid] = registry.pop(qid)
         supplement(self, registry, pending)
         if registry:

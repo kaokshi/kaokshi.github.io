@@ -1,5 +1,6 @@
 """Offline public API fixtures and the real pre-plan hand-off. No external calls."""
 from functools import lru_cache
+from itertools import combinations
 import io
 import json
 from pathlib import Path
@@ -102,6 +103,107 @@ def plan(session, spend, titles=()):
     with length_policy("v3"):
         evaluate_channel("cinema", spend, session.evidence, {"articles": {}}, None, Path("."),
                          [], (list(titles), []), None, checkpoints=session)
+
+
+class FreshFrameSelectionTests(unittest.TestCase):
+    @staticmethod
+    def pictures():
+        # A is close to B and C, but B and C are outside the pHash threshold.
+        result = [jpg(0)]
+        for seed in (11, 7):
+            with Image.open(io.BytesIO(jpg(0))) as base, Image.open(io.BytesIO(jpg(seed))) as other:
+                output = io.BytesIO()
+                Image.blend(base, other, .2).save(output, "JPEG")
+                result.append(output.getvalue())
+        return result + [jpg(i) for i in range(1, 6)]
+
+    def kit(self):
+        template = private_entry(ONE)[0]["stills"][0]
+        rows, files = [], {}
+        for i, raw in enumerate(self.pictures()):
+            sha = digest(raw)
+            path = f"sources/cinema/{ONE['qid']}/{sha}.jpg"
+            files[path] = raw
+            rows.append({**template, "sha256": sha, "private_path": path,
+                         "asset_url": f"https://independent.example/record/{i}"})
+        return rows, files
+
+    def test_only_the_compatible_subset_and_its_mirrors_reach_a_fresh_plan(self):
+        from imagehash import phash
+        from src.editorial_cinema import still_candidates
+
+        rows, files = self.kit()
+        signatures = [phash(decode_candidate(raw)[0]) for raw in files.values()]
+        self.assertTrue(all(signatures[0] - sig <= 6 for sig in signatures[1:3]))
+        self.assertTrue(all(a - b > 6 for a, b in combinations(signatures[1:], 2)))
+        mirror = {**rows[1], "asset_url": "https://independent.example/record/mirror"}
+        frozen = {ONE["qid"]: {**ONE, "stills": rows + [mirror]}}
+        original = json.dumps(frozen).encode()
+        self.assertFalse(has_usable_stills(ONE, frozen, private_read=files.get))
+        store = Store()
+        store.data.update(files)
+        store.data["sources/cinema.json"] = original
+        session = executor(store, ONE["qid"])
+        spend = Mock(image_price=0)
+        spend.chat.side_effect = ReachedPlan()
+        with patch("src.editorial_cinema_sources.request", side_effect=AssertionError("unnecessary discovery")):
+            with self.assertRaises(ReachedPlan):
+                plan(session, spend)
+        spend.chat.assert_called_once()
+        saved = session.read("inputs/cinema-sources.json")
+        snapshot = json.loads(saved)
+        self.assertEqual(snapshot[ONE["qid"]]["stills"], [rows[1], mirror, *rows[2:]])
+        self.assertTrue(has_usable_stills(ONE, snapshot, private_read=files.get))
+        ranked = still_candidates({"subject": "Scene number 0"}, ONE, snapshot)
+        self.assertEqual({r["sha256"] for r in ranked}, {r["sha256"] for r in rows[1:]})
+        self.assertEqual(store.data["sources/cinema.json"], original)
+        session.save("requests/plan.generation.json", b"{}")
+        self.assertEqual(session.cinema_registry(), snapshot)
+        self.assertEqual(session.read("inputs/cinema-sources.json"), saved)
+
+    def test_fresh_commons_snapshot_saves_only_chosen_bytes_without_refetching(self):
+        photos = self.pictures()
+        store = Store()
+        store.data["sources/cinema.json"] = json.dumps({ONE["qid"]: ONE}).encode()
+        session = executor(store, ONE["qid"])
+
+        def transport(url, *args, **kwargs):
+            if urlsplit(url).hostname == "commons.wikimedia.org":
+                pages = {i: page(ONE, i) for i in range(len(photos))}
+                return json.dumps({"query": {"pages": pages}}).encode()
+            return photos[int(urlsplit(url).path.rsplit("/", 1)[1][:-4])]
+
+        with patch("src.editorial_cinema_sources.request", side_effect=transport) as fetch:
+            snapshot = session.cinema_registry()
+        self.assertEqual(fetch.call_count, 1 + len(photos))
+        self.assertEqual([r["sha256"] for r in snapshot[ONE["qid"]]["stills"]], list(map(digest, photos[1:])))
+        self.assertNotIn(f"sources/cinema/{ONE['qid']}/{digest(photos[0])}.jpg", store.data)
+        self.assertTrue(has_usable_stills(ONE, snapshot, private_read=store.data.get))
+
+    def test_healthy_rejected_and_paid_inputs_are_not_rewritten(self):
+        from src.editorial_cinema import distinct_still_indices, prepare_fresh_stills
+
+        rows, files = self.kit()
+        original = {ONE["qid"]: {**ONE, "stills": rows}}
+        snapshot = json.dumps(original).encode()
+        healthy = {ONE["qid"]: {**ONE, "stills": rows[1:] + rows[:1]}}
+        before = json.dumps(healthy)
+        reader = Mock(side_effect=files.get)
+        self.assertTrue(prepare_fresh_stills(ONE, healthy, private_read=reader))
+        self.assertEqual(reader.call_count, 7)
+        self.assertEqual(json.dumps(healthy), before)
+        files[rows[2]["private_path"]] = b"changed"
+        self.assertFalse(prepare_fresh_stills(ONE, original, private_read=files.get))
+        self.assertEqual(json.dumps(original).encode(), snapshot)
+        self.assertEqual(distinct_still_indices(["0", "3f"], 2), ())
+        self.assertEqual(distinct_still_indices(["0", "7f"], 2), (0, 1))
+        self.assertEqual(distinct_still_indices(["0", "7f"] * 13, 2), ())
+        session = executor(Store())
+        session.save("inputs/cinema-sources.json", snapshot)
+        session.save("requests/plan.claudy-before.json", b"{}")
+        with patch("src.editorial_zen_executor.prepare_fresh_stills", side_effect=AssertionError("paid replay")):
+            self.assertEqual(session.cinema_registry(), original)
+        self.assertEqual(session.read("inputs/cinema-sources.json"), snapshot)
 
 
 class AlternativeStillSourceTests(unittest.TestCase):
