@@ -150,6 +150,42 @@ def bridge(secret, route):
 
 
 class ChatResumeTest(unittest.TestCase):
+    def test_a_push_cannot_open_private_storage_or_consume_the_queue(self):
+        import os
+        from unittest.mock import patch
+        from src import editorial_zen_chat_resume as resume
+
+        for event, enabled, runs in (("push", True, False), ("pull_request", True, False),
+                                     ("schedule", False, False), ("schedule", True, True),
+                                     ("workflow_dispatch", False, True), ("workflow_dispatch", True, True)):
+            env = {"GITHUB_EVENT_NAME": event, "ZEN_CHAT_RESUME_ENABLED": str(enabled).lower()}
+            with self.subTest(event=event, enabled=enabled), patch.dict(os.environ, env, clear=True), \
+                    patch.object(resume, "GitHubStore") as store, patch("builtins.print"), \
+                    patch.object(resume, "process", return_value="idle") as run:
+                self.assertEqual(resume.main(), 0)
+                self.assertEqual(store.call_count, int(runs))
+                self.assertEqual(run.call_count, int(runs))
+                if runs:
+                    self.assertIs(run.call_args.kwargs["enabled"], enabled)
+
+    def test_only_the_scheduled_or_manual_step_gets_resume_credentials(self):
+        from pathlib import Path
+
+        workflow = (Path(__file__).resolve().parents[1] /
+                    ".github/workflows/zen-core-chat-resume.yml").read_text(encoding="utf-8")
+        self.assertIn("  push:", workflow)
+        self.assertIn("  workflow_dispatch:", workflow)
+        self.assertIn("    - cron: '9,24,39,54 * * * *'", workflow)
+        self.assertIn("python -m unittest tests.test_editorial_zen_chat_resume -q", workflow)
+        command = "python -m src.editorial_zen_chat_resume"
+        steps = [step for step in workflow.split("\n      - ") if command in step or "secrets." in step
+                 or "ZEN_CHAT_DISPATCH_TOKEN" in step]
+        self.assertEqual(len(steps), 1)
+        self.assertIn(command, steps[0])
+        self.assertIn("        if: github.event_name == 'workflow_dispatch' || "
+                      "(github.event_name == 'schedule' && vars.ZEN_CHAT_RESUME_ENABLED == 'true')",
+                      steps[0].splitlines())
+
     def test_strict_scope(self):
         for changes in ({"confirm": False}, {"articles": []}, {"articles": ["science/1", "legends/1"]},
                         {"articles": ["science/1", "science/1"]}, {"articles": ["science/10"]},

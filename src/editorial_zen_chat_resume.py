@@ -273,11 +273,18 @@ def process(store, secret, token, *, enabled=False, clock=lambda: int(time() * 1
 
 
 def main():
+    event = os.environ.get("GITHUB_EVENT_NAME")
+    enabled = os.environ.get("ZEN_CHAT_RESUME_ENABLED") == "true"
+    # A code push may run the offline suite but must not consume a queued
+    # instruction or access its private store, even if resume is enabled.
+    if event not in (None, "workflow_dispatch") and not (event == "schedule" and enabled):
+        print("ZEN chat resume: skipped_event")
+        return 0
     try:
         status = process(GitHubStore(os.environ.get("EDITORIAL_PRIVATE_TOKEN")),
                          os.environ.get("ZEN_CORE_INTAKE_SECRET"),
                          os.environ.get("ZEN_CHAT_DISPATCH_TOKEN"),
-                         enabled=os.environ.get("ZEN_CHAT_RESUME_ENABLED") == "true")
+                         enabled=enabled)
     except Exception:
         print("ZEN chat resume: unavailable")
         return 1
