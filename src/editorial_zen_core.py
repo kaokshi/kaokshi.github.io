@@ -51,6 +51,12 @@ REASONING_LEVELS = ("off", "low", "medium", "high")
 PROVIDERS = ("routerai", "claudy")
 
 
+def image_evidence(row):
+    """The full, immutable registration shared by admission and recovery."""
+    fields = ("sha256", "original_sha256", "perceptual_hash", "match_model", "image_embedding")
+    return json.dumps({key: row[key] for key in fields}, sort_keys=True)
+
+
 def validate_providers(providers, models):
     """Optional per-role provider map. Present only when at least one role uses Claudy,
     so every settings envelope without it keeps its original hash and meaning."""
@@ -354,9 +360,7 @@ class Core:
     def register_image(self, article, slot, row):
         from .editorial_images import duplicate_reason
 
-        fields = ("sha256", "original_sha256", "perceptual_hash", "match_model", "image_embedding")
-        fingerprint = {key: row[key] for key in fields}
-        encoded = json.dumps(fingerprint, sort_keys=True)
+        encoded = image_evidence(row)
         with self.db:
             self.db.execute("BEGIN IMMEDIATE")
             self.check_stage(article, "images")

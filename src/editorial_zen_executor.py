@@ -39,7 +39,7 @@ from .editorial_routerai_two_articles import (ARCHIVED_DIAGRAM_ROUND, ARCHIVED_P
                                               cinema_source_version, money, safe_reason, saved_cinema_evidence, usage_details)
 from .editorial_performance import measure, timed, profile_execution
 from .editorial_zen_cloud import CloudCore, GitHubStore
-from .editorial_zen_core import CONFIG, SEEDREAM_EDITOR_PLAN, SEEDREAM_EDITOR_ROUND, STAGES, CoreBlocked
+from .editorial_zen_core import CONFIG, SEEDREAM_EDITOR_PLAN, SEEDREAM_EDITOR_ROUND, STAGES, CoreBlocked, image_evidence
 from .editorial_zen_recovery import release_blocked_stage
 from .editorial_zen_control import configured_guard, configured_account
 from .editorial_seedream_billing import image_bound
@@ -1021,26 +1021,36 @@ class Session:
             # The bytes and sidecar precede registration. A sidecar without a
             # snapshot entry may correspond to a concurrent or resumed registration.
             prior = self.read(f"{self.channel}/images/image-{slot:02d}.json")
-            if slot not in self.registered_images:
-                if prior is None:
-                    return None
-                fresh = self.core.access(lambda ledger: ledger.db.execute(
-                    "SELECT evidence FROM images WHERE article=? AND slot=?", (self.article, slot)).fetchone())
-                if fresh is None:
-                    return None
-                self.registered_images[slot] = fresh[0]
+        if slot not in self.registered_images:
             if prior is None:
-                raise CoreBlocked("accepted_image_manifest_missing")
-        row = json.loads(prior)
+                return None
+            # A parallel worker may have finished registration *and* written
+            # the accepted marker since this session took its initial snapshot.
+            fresh = self.core.access(lambda ledger: ledger.db.execute(
+                "SELECT evidence FROM images WHERE article=? AND slot=?", (self.article, slot)).fetchone())
+            if fresh is None:
+                if recovering:
+                    return None
+                raise CoreBlocked("accepted_image_immutable")
+            self.registered_images[slot] = fresh[0]
+        if prior is None:
+            raise CoreBlocked("accepted_image_manifest_missing")
+        try:
+            row = json.loads(prior)
+            # Compare all five fields, including their types. A partial ledger
+            # entry must never define its own, weaker set of checks.
+            recorded = json.dumps(json.loads(self.registered_images[slot]), sort_keys=True, allow_nan=False)
+            expected = image_evidence(row)
+        except (ValueError, KeyError, TypeError):
+            raise CoreBlocked("accepted_image_immutable") from None
+        if recorded != expected:
+            raise CoreBlocked("accepted_image_immutable")
         self.require_seedream_artifact(row)
-        if row["file"] != f"image-{slot:02d}.jpg":
+        if row.get("file") != f"image-{slot:02d}.jpg":
             raise CoreBlocked("accepted_image_filename_invalid")
         raw = self.read(f"{self.channel}/images/{row['file']}")
         if raw is None or digest(raw) != row["sha256"]:
             raise CoreBlocked("accepted_image_integrity_failed")
-        fingerprint = json.loads(self.registered_images.get(slot, "{}"))
-        if not fingerprint or any(row.get(key) != value for key, value in fingerprint.items()):
-            raise CoreBlocked("accepted_image_immutable")
         if recovering:
             self.save(name, prior)
         path.mkdir(parents=True, exist_ok=True)
