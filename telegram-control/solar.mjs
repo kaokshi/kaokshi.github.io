@@ -102,6 +102,27 @@ html body :is(.review-action,.section-jumps a){border-radius:12px}
 .solar-week button[aria-pressed=true],.solar-plot button[aria-pressed=true]{background:var(--soft)}
 .solar-timeline{border-left:2px solid var(--solar);padding:5px 12px;margin:10px 3px}
 .solar-role{display:inline-grid;margin-right:8px;font-size:19px;vertical-align:middle}
+#analytics summary{cursor:pointer;color:var(--tone);padding:12px 0;font-weight:600}
+#analytics .day-summary{background:linear-gradient(125deg,var(--sky),var(--surface) 75%);border-color:var(--solar)}
+#analytics .day-note{display:block;color:var(--muted);font-size:13px;margin:9px 0;line-height:1.45}
+.day-controls,.day-tabs{display:grid;grid-template-columns:44px minmax(0,1fr) 44px;gap:6px;max-width:440px}
+.day-tabs{grid-template-columns:1fr 1fr;margin:14px 0 20px}
+#analytics :is(.day-controls,.day-tabs) :is(button,select),#analytics .solar-text{background:var(--surface);color:var(--txt);border:1px solid var(--line);border-radius:13px;padding:6px;min-height:44px;font:inherit;font-weight:600;min-width:0;text-align:center;cursor:pointer}
+#analytics .day-controls button{font-size:22px}
+#analytics .day-controls button:disabled{opacity:.42}
+#analytics .day-tabs button{font-size:13px}
+#analytics .day-tabs [aria-pressed=true]{background:var(--soft);border-color:var(--solar)}
+#analytics .solar-text{color:var(--tone);font-size:13px;margin:2px}
+.day-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px;margin:14px 0}
+.day-grid>div{display:flex;flex-direction:column;border-top:1px solid var(--line);padding-top:10px;overflow-wrap:anywhere;font-variant-numeric:tabular-nums}
+.day-grid span{font-size:13px;line-height:1.35;color:var(--muted);margin-bottom:auto}
+.day-grid strong{font-size:clamp(20px,4vw,27px);margin-top:5px;letter-spacing:-.03em}
+.day-grid small{font-weight:600;color:var(--muted)}
+.day-grid [data-sign=up]{color:#158051}
+.day-grid [data-sign=down]{color:#b84b36}
+[data-theme=dark] .day-grid [data-sign=up]{color:#75dbac}
+[data-theme=dark] .day-grid [data-sign=down]{color:#ffa18d}
+@media(min-width:850px){.day-grid{grid-template-columns:repeat(4,minmax(0,1fr))}}
 .solar-plot{margin:16px 0}
 .solar-plot button{margin:2px}
 .solar-bars{align-items:flex-end}
@@ -233,7 +254,113 @@ function solarBudget(d){
  coreEl("small","Остаток "+money2((limit-spent)/100),box);
  if(Number.isFinite(p.reserveRemainingKop))coreEl("small","Резерв отдельно · доступно "+money2(p.reserveRemainingKop/100),box);
 }
-function solarPlot(card,entry){
+let selectedDay=null,platform=null;
+function dailyIndex(entry){
+ const index=new Map();
+ for(const row of [...(entry.history||[]),entry.latest,...(entry.daily||[])]){
+  if(!row||!row.start||row.start!==row.end||(!row.dzen&&!row.all))continue;
+  const old=index.get(row.end);
+  if(!old||String(row.observedAt)>=String(old.observedAt))index.set(row.end,row);
+ }
+ return index;
+}
+function dailyDashboard(root,d){
+ const entries=d.channels.map(entry=>({...entry,index:dailyIndex(entry)}));
+ const dates=Array.from(new Set(entries.flatMap(e=>[...e.index.keys()]))).sort().reverse().slice(0,31);
+ const format=iso=>new Date(iso+"T12:00:00Z").toLocaleDateString("ru-RU",{day:"numeric",month:"long",year:"numeric",timeZone:"Europe/Moscow"});
+ const metrics=[["impressions","Показы"],["opens","Открытия"],["reads_and_views","Дочитывания и просмотры"],["watch_minutes","Минуты просмотра"]];
+ if(platform==="all")metrics.push(["subscriptions","Подписки"],["likes","Лайки"],["comments","Комментарии"]);
+ const common=dates.find(day=>entries.every(e=>e.index.has(day)));
+ if(!dates.includes(selectedDay))selectedDay=null;
+ const chosen=selectedDay||common||dates[0];
+ if(!platform&&chosen)platform=entries.some(e=>e.index.has(chosen)&&!e.index.get(chosen).dzen)?"all":"dzen";
+ root.replaceChildren();
+ const summary=coreEl("article",null,root);summary.className="day-summary";
+ const notice=d.busy?"Идёт обновление…":d.error?(dzenErrors[d.error]||"Не удалось обновить отчёты"):d.lastSuccess?"Последний полный сбор · "+coreTime(d.lastSuccess)+" МСК":"";
+ if(notice)coreEl("p",notice,summary).className="day-note";
+ const render=()=>dailyDashboard(root,d);
+ const button=(label,parent,action)=>{
+  const b=coreEl("button",label,parent);b.type="button";b.onclick=action;return b;
+ };
+ if(!chosen){
+  coreEl("h2","Пока нет отчётов за сутки",summary);
+  coreEl("p","Обновите статистику. Если Студия ещё обрабатывает данные, здесь появится последний доступный день.",summary);
+ }else{
+  const controls=coreEl("div",null,summary);controls.className="day-controls";
+  const pos=dates.indexOf(chosen);
+  const change=day=>{selectedDay=day;render();};
+  const prev=button("‹",controls,()=>change(dates[pos+1]));prev.disabled=pos===dates.length-1;prev.setAttribute("aria-label","Предыдущая доступная дата");
+  const select=coreEl("select",null,controls);select.setAttribute("aria-label","Дата отчёта, МСК");
+  for(const date of dates){
+   const opt=coreEl("option",format(date),select);opt.value=date;opt.selected=date===chosen;
+  }
+  select.onchange=()=>change(select.value);
+  const next=button("›",controls,()=>change(dates[pos-1]));next.disabled=pos===0;next.setAttribute("aria-label","Следующая доступная дата");
+  const available=entries.filter(e=>e.index.get(chosen)?.[platform]);
+  const complete=available.length===entries.length;
+  const subtitle=coreEl("p","Сутки по МСК · каналов "+available.length+" из "+entries.length,summary);
+  subtitle.className="day-note";
+  if(chosen!==dates[0])button("Последние данные · "+format(dates[0]),summary,()=>change(dates[0])).className="solar-text";
+  if(!complete&&common)button("Общий день · "+format(common),summary,()=>change(common)).className="solar-text";
+  const tabs=coreEl("div",null,summary);tabs.className="day-tabs";
+  for(const [key,name] of [["dzen","Только Дзен"],["all","Все платформы"]]){
+   const tab=button(name,tabs,()=>{platform=key;render();});tab.setAttribute("aria-pressed",String(platform===key));
+  }
+  const yesterday=new Date(Date.parse(chosen+"T00:00:00Z")-86400000).toISOString().slice(0,10);
+  const totals=(group,day,key)=>{
+   const values=group.map(e=>e.index.get(day)?.[platform]?.[key]);
+   return values.length&&values.every(Number.isFinite)?values.reduce((a,b)=>a+b,0):null;
+  };
+  function figures(group,parent){
+   const grid=coreEl("div",null,parent);grid.className="day-grid";
+   const baseline=group.length&&group.every(e=>e.index.get(yesterday)?.[platform]);
+   for(const [key,label] of metrics){
+    const value=totals(group,chosen,key),prior=totals(group,yesterday,key);
+    const item=coreEl("div",null,grid);
+    coreEl("span",label,item);
+    coreEl("strong",value===null?"—":dzenFmt.format(value),item);
+    if(baseline&&value!==null&&prior!==null){
+     const delta=Math.round((value-prior)*100)/100;
+     const change=coreEl("small",(delta>0?"+":"")+dzenFmt.format(delta),item);
+     change.dataset.sign=delta>0?"up":delta<0?"down":"flat";
+    }
+   }
+   coreEl("small",baseline?"Изменение к "+format(yesterday):"Нет отчёта за предыдущие сутки для сравнения",parent).className="day-note";
+  }
+  coreEl("h2",complete?"Итого за сутки":"Сумма по доступным каналам",summary);
+  figures(available,summary);
+  if(platform==="dzen")coreEl("small","Подписки, лайки и комментарии — во вкладке «Все платформы».",summary).className="day-note";
+  for(const entry of entries){
+   const card=coreEl("article",null,root);
+   coreEl("h2",coreNames[entry.channel]||entry.channel,card);
+   const row=entry.index.get(chosen);
+   if(!row){coreEl("p","За выбранную дату нет суточного отчёта.",card);continue;}
+   if(!row[platform]){coreEl("p","Нет отдельной разбивки по Дзену. Откройте «Все платформы».",card);continue;}
+   figures([entry],card);
+   const history=[...entry.index.values()].filter(r=>r.end<=chosen).map(r=>({...r,days:1}));
+   if(history.length>1){
+    const details=coreEl("details",null,card);
+    coreEl("summary","Динамика до выбранной даты · "+Math.min(7,history.length)+" дн.",details);
+    solarPlot(details,{latest:{...row,days:1},history},platform);
+   }
+  }
+ }
+ const periods=entries.filter(e=>e.latest?.dzen&&e.latest.start!==e.latest.end);
+ if(periods.length){
+  const archive=coreEl("details",null,root);archive.open=!chosen;
+  coreEl("summary","Отчёты за другие периоды · отдельно от суток",archive);
+  for(const entry of periods){
+   const card=coreEl("article",null,archive),row=entry.latest;
+   coreEl("h2",coreNames[entry.channel],card);
+   coreEl("p",format(row.start)+" — "+format(row.end)+" · Дзен",card);
+   const dl=coreEl("dl",null,card);dl.className="analytics-metrics";
+   for(const [key,label] of metrics.slice(0,4)){
+    coreEl("dt",label,dl);coreEl("dd",dzenFmt.format(row.dzen[key]),dl);
+   }
+  }
+ }
+}
+function solarPlot(card,entry,source="dzen"){
  if(!document.createElementNS)return;
  const latest=entry.latest;
  const rows=new Map();
@@ -247,14 +374,14 @@ function solarPlot(card,entry){
  const plot=coreEl("div",null,card);plot.className="solar-plot";
  const options=coreEl("div",null,plot),bars=coreEl("div",null,plot),caption=coreEl("p",null,plot);
  bars.className="solar-bars";caption.setAttribute("aria-live","polite");
- const labels=[["opens","Открытия"],["reads_and_views","Дочитывания и просмотры"],["subscriptions","Подписки · все источники"]];
+ const labels=[["opens","Открытия"],["impressions","Показы"],["watch_minutes","Минуты просмотра"],["reads_and_views","Дочитывания и просмотры"],["subscriptions","Подписки · все источники"]];
  const controls=[];
  for(const [key,name] of labels){
   const button=coreEl("button",name,options);controls.push(button);
   button.onclick=()=>{
    for(const b of controls)b.setAttribute("aria-pressed",String(b===button));
    bars.replaceChildren();
-   const values=series.map(item=>(key==="subscriptions"?item.all:item.dzen)?.[key]);
+   const values=series.map(item=>(key==="subscriptions"?item.all:item[source])?.[key]);
    const max=Math.max(1,...values.filter(Number.isFinite));
    series.forEach((item,i)=>{
     const value=values[i],valid=Number.isFinite(value)&&value>=0;

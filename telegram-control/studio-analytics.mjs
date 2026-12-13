@@ -64,6 +64,7 @@ function project(state, now, enabled) {
   manualAvailable: Boolean(enabled && !busy && approved(state) && !error?.startsWith("closure_")
    && (remainingMs === null || remainingMs >= RESERVATION_MS)),
   channels: STUDIO_CHANNELS.map(channel => ({channel, latest: view(state.latest[channel]),
+   daily: (state.daily?.[channel] || []).map(view),
    history: (state.recent?.[channel] || []).map(view)})),
  };
 }
@@ -79,7 +80,7 @@ function snapshot(raw, channel, expectedId, now) {
   return [key, value];
  }));
  return {channel, channelId: expectedId, digest: raw.digest, start: raw.start, end: raw.end,
-  observedAt: timestamp(now), all: clean(raw.all, METRICS), dzen: clean(raw.dzen, METRICS.slice(0, 4))};
+  observedAt: timestamp(now), all: clean(raw.all, METRICS), dzen: raw.dzen === null && raw.start === raw.end ? null : clean(raw.dzen, METRICS.slice(0, 4))};
 }
 
 export function analyticsStub(env) {
@@ -255,6 +256,16 @@ export class AnalyticsHandler {
      }
      if (!error) {
       for (const item of clean) {
+       // A refresh may revise the same day. Keep one result per calendar
+       // date, independently of the twelve most recent export versions.
+       if (item.start === item.end) {
+        state.daily ||= {};
+        const days = new Map();
+        for (const row of [item, ...(state.daily[item.channel] || []), ...(state.recent?.[item.channel] || [])]) {
+         if (row.channelId === item.channelId && row.start === row.end && !days.has(row.end)) days.set(row.end,row);
+        }
+        state.daily[item.channel] = [...days.values()].sort((a,b)=>b.end.localeCompare(a.end)).slice(0,31);
+       }
        const key = "history:" + item.channel + ":" + item.digest;
        const previous = await tx.get(key);
        if (!previous) {
