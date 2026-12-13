@@ -117,6 +117,26 @@ class DzenItemTest(unittest.TestCase):
             with self.subTest(code=code):
                 self.assert_headline_checks(fragment.replace(old, replacement), [code])
 
+    def test_private_blocks_never_turn_into_visible_prose_when_tags_are_unwrapped(self):
+        for hidden in ('<p hidden>NOTE</p>', '<div data-private><p>NOTE</p></div>',
+                       '<span style="display: none">NOTE</span>',
+                       '<div STYLE="color:red; VISIBILITY: hidden !important;">NOTE</div>',
+                       '<script type="application/json">NOTE</script>', '<style>NOTE</style>',
+                       '<template><p>NOTE</p></template>'):
+            original = '<p>Первый абзац.</p>' + hidden + '<p>Последний абзац.</p>'
+            with self.subTest(hidden=hidden), self.assertRaisesRegex(feed.FeedContractError, "non_reader_markup"):
+                self.item(body_html=original)
+        visible = '<p style="overflow:hidden">Слово hidden в тексте и подпись.</p>'
+        self.assertIn("<p>Слово hidden в тексте и подпись.</p>", self.item(body_html=visible))
+
+    def test_both_verifiers_detect_private_attributes_in_an_existing_feed(self):
+        original = self.item()
+        for attr in ('hidden', 'data-private="true"', 'style="display:none!important"'):
+            with self.subTest(attr=attr):
+                changed = original.replace("<p>", "<p " + attr + ">", 1)
+                self.assertNotEqual(changed, original)
+                self.assert_headline_checks(changed, ["non_reader_markup"])
+
     def test_only_the_elements_dzen_renders_survive(self):
         raw = ('<p>Текст с <strong>жирным</strong> и <em>курсивом</em>.</p>'
                '<figure><img src="/assets/science/image-00.jpg" alt="">'
@@ -211,8 +231,10 @@ class SiteFeedTest(unittest.TestCase):
                  mock.patch.object(build, "config", return_value=({"publication_enabled": True}, "https://kaokshi.github.io")):
                 posts = build.read_posts(now)
                 self.assertEqual(len(posts), 1)
+                invalid = {**posts[0], "body_html": body() + "<p hidden>NOTE</p>"}
                 xml = build.rss("science", ("За гранью очевидного", "Описание", "✦", "#000"),
-                                posts, "https://kaokshi.github.io", widths)
+                                [invalid, *posts], "https://kaokshi.github.io", widths)
+                self.assertNotIn("NOTE", xml)
         root = ET.fromstring(xml)
         channel = root.find("channel")
         items = channel.findall("item")

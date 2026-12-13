@@ -13,9 +13,9 @@ import re
 import sys
 
 if __package__:
-    from .editorial_dzen_feed import headline_problem
+    from .editorial_dzen_feed import has_non_reader_markup, headline_problem
 else:
-    from editorial_dzen_feed import headline_problem
+    from editorial_dzen_feed import has_non_reader_markup, headline_problem
 
 ROOT = Path(__file__).resolve().parents[1]
 SITE = ROOT / "site"
@@ -72,6 +72,9 @@ def item_problems(item):
         if tag.lower() not in ALLOWED_TAGS:
             problems.append(f"tag_{tag.lower()}_not_allowed")
             break
+    else:
+        if has_non_reader_markup(whole):
+            problems.append("non_reader_markup")
     if item.find("enclosure") is None:
         problems.append("enclosure_missing")
     return problems

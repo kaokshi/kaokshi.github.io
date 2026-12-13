@@ -64,6 +64,8 @@ class WebsiteTest(unittest.TestCase):
         good = "<h1><strong>Л</strong>ёд</h1>" + body(3100)
         examples = {"good-item": good, "legacy-item": body(3100),
                     "wrong-item": "<h1>Снег</h1>" + body(3100),
+                    "private-item": "<p data-private>Internal note</p>" + body(3100),
+                    "hidden-item": body(3100) + "<div hidden>Internal note</div>",
                     "extra-item": "<h1>Лёд</h1>" + good,
                     "broken-item": "</h1>" + body(3100)}
         with tempfile.TemporaryDirectory() as directory:
