@@ -19,8 +19,8 @@ from .editorial_http import Blocked, ProviderError, check_url, request
 from .editorial_images import LICENSES, NONPHOTO, RESTRICTED, decode_candidate
 from .editorial_memory import digest
 from .editorial_no_repeat import cinema_search_key
-from .movie_autonomous_research import (FILM_CLASSES, WIKIDATA_API, claim_ids, label, release_dates,
-                                        release_years)
+from .movie_autonomous_research import (FILM_CLASSES, WIKIDATA_API, claim_ids, label, original_title,
+                                        release_dates, release_years)
 
 MAX_FILMS_PER_PLAN = 3
 MAX_CANDIDATES = 12
@@ -57,10 +57,7 @@ def wikidata_candidates(qids, fetch):
             if min(years) == date.today().year and not any(
                     d <= date.today().isoformat() for d in release_dates(item)):
                 continue
-            original = next((r.get("mainsnak", {}).get("datavalue", {}).get("value", {}).get("text")
-                             for r in item.get("claims", {}).get("P1476", [])
-                             if r.get("rank") != "deprecated"), None)
-            original = original or item.get("labels", {}).get("en", {}).get("value")
+            original = original_title(item)
             title = label(item)
         except (AttributeError, KeyError, TypeError, ValueError):
             continue

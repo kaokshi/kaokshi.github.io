@@ -80,6 +80,59 @@ class ActiveFilmCreditTests(unittest.TestCase):
         self.assertEqual(roles, [])
 
 
+class ActiveFilmIdentifierTests(unittest.TestCase):
+    @staticmethod
+    def claim(value, rank="normal", kind="value"):
+        return {"rank": rank, "mainsnak": {"snaktype": kind, "datavalue": {"value": value}}}
+
+    def resolve(self, titles, ids):
+        import json
+        from src.editorial_cinema_sources import wikidata_candidates
+        from src.movie_autonomous_research import movie_sources
+
+        movie = {"id": "Q1", "labels": {"ru": {"value": "Пример"}, "en": {"value": "English label"}},
+                 "sitelinks": {"ruwiki": {"title": "Пример (фильм)"}},
+                 "claims": {"P31": [self.claim({"id": "Q11424"})],
+                            "P577": [self.claim({"precision": 11, "time": "+2024-06-05T00:00:00Z"})],
+                            "P1476": titles, "P345": ids}}
+        payload = {"entities": {"Q1": movie}}
+        calls = []
+
+        def resolve(endpoint, params):
+            calls.append(params["action"])
+            if params["action"] == "wbsearchentities":
+                return {"search": [{"id": "Q1"}]}
+            if params["action"] == "wbgetentities":
+                return payload
+            return {"query": {"pages": [{"extract": ""}]}}
+
+        film = movie_sources("discover", {"topic": "«Пример» (2024)"}, get_json=resolve)["film"]
+        frames = wikidata_candidates(["Q1"], lambda *args, **kwargs: json.dumps(payload).encode())
+        self.assertEqual(calls, ["wbsearchentities", "wbgetentities", "query"])
+        self.assertEqual(film["original_title"], frames["Q1"]["original_title"])
+        return film["original_title"], film["imdb_id"]
+
+    def test_retired_or_blank_identifiers_cannot_displace_live_ones(self):
+        titles = [self.claim({"text": "Displaced"}, "deprecated"), None,
+                  self.claim({"text": " "}), self.claim({"text": "Valid title"}, "preferred")]
+        ids = [self.claim("tt1234567", "deprecated"), self.claim("nm7654321"), self.claim("tt01234567")]
+        self.assertEqual(self.resolve(titles, ids), ("Valid title", "tt01234567"))
+
+    def test_only_retired_or_nonvalue_uses_existing_label_fallback_without_imdb(self):
+        for rank, kind in (("deprecated", "value"), ("unsupported", "value"),
+                           ("normal", "novalue"), ("normal", "somevalue")):
+            with self.subTest(rank=rank, kind=kind):
+                result = self.resolve([self.claim({"text": "Wrong"}, rank, kind)],
+                                      [self.claim("tt1234567", rank, kind)])
+                self.assertEqual(result, ("English label", None))
+
+    def test_valid_unranked_claim_still_precedes_later_alternatives(self):
+        title = {"mainsnak": {"datavalue": {"value": {"text": "Original"}}}}
+        imdb = {"mainsnak": {"datavalue": {"value": "tt0000567"}}}
+        result = self.resolve([title, self.claim({"text": "Alternative"})], [imdb, self.claim("tt7654321")])
+        self.assertEqual(result, ("Original", "tt0000567"))
+
+
 class CinemaEvidenceContextTests(unittest.TestCase):
     """The author receives a catalogue record and at most two editorial excerpts."""
     @staticmethod
