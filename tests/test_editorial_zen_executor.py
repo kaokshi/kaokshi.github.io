@@ -1062,6 +1062,66 @@ class ExecutorTest(unittest.TestCase):
         session.save(name + ".source", b"fixture")
         self.assertEqual(session.read_attempt_asset(name + ".source", name + ".json"), (b"fixture", metadata))
 
+    def _concurrent_image(self):
+        from src.editorial_memory import digest
+
+        writer = Session(self.cloud, self.article)
+        for stage in ("plan", "draft", "edit", "visual_plan"):
+            writer.pass_stage(stage)
+        reader = Session(CloudCore(self.store), self.article)
+        raw = b"synthetic retained asset"
+        row = {"file": "image-00.jpg", "sha256": digest(raw), "original_sha256": digest(b"synthetic source"),
+               "perceptual_hash": "1" * 16, "match_model": "fixture", "image_embedding": [1.0, 0.0]}
+        writer.save("legends/images/image-00.jpg", raw)
+        writer.save("legends/images/image-00.json", json.dumps(row).encode())
+        writer.accept_image(0, row, raw)
+        return reader, row, raw
+
+    def test_parallel_image_registration_refreshes_once_even_after_accepted_marker_was_written(self):
+        reader, row, raw = self._concurrent_image()
+        self.assertNotIn(0, reader.registered_images)
+        before = dict(self.store.data)
+        with tempfile.TemporaryDirectory() as directory, \
+                patch.object(reader.core, "access", wraps=reader.core.access) as refresh:
+            for _ in range(2):
+                self.assertEqual(reader.image(0, Path(directory)), (row, raw))
+            refresh.assert_called_once()
+        expected = json.dumps({k: v for k, v in row.items() if k != "file"}, sort_keys=True)
+        self.assertEqual(reader.registered_images[0], expected)
+        self.assertEqual(self.store.data, before)
+        self.assertEqual(self.calls, [])
+
+    def test_partial_or_mistyped_image_registrations_cannot_restore_either_copy(self):
+        _, row, _ = self._concurrent_image()
+        complete = {k: v for k, v in row.items() if k != "file"}
+        broken = [json.dumps({k: v for k, v in complete.items() if k != missing}) for missing in complete]
+        broken.extend([json.dumps({**complete, "image_embedding": [True, False]}),
+                       json.dumps({**complete, "file": row["file"]}), "null", "[]", "{"])
+        for recovering in (False, True):
+            reader = Session(CloudCore(self.store), self.article)
+            if recovering:
+                del self.store.data[reader.prefix + "accepted/0.json"]
+            before = dict(self.store.data)
+            with tempfile.TemporaryDirectory() as directory, \
+                    patch.object(self.store, "immutable", side_effect=AssertionError("unverified restore")):
+                for index, evidence in enumerate(broken):
+                    with self.subTest(recovering=recovering, case=index):
+                        reader.registered_images[0] = evidence
+                        with self.assertRaisesRegex(CoreBlocked, "accepted_image_immutable"):
+                            reader.image(0, Path(directory))
+                        self.assertEqual(list(Path(directory).iterdir()), [])
+            self.assertEqual(self.store.data, before)
+        self.assertEqual(self.calls, [])
+
+    def test_accepted_marker_without_registration_is_not_an_unfilled_image_slot(self):
+        session = Session(self.cloud, self.article)
+        session.save("accepted/0.json", b"{}")
+        before = dict(self.store.data)
+        with tempfile.TemporaryDirectory() as directory, self.assertRaisesRegex(CoreBlocked, "accepted_image_immutable"):
+            session.image(0, Path(directory))
+        self.assertEqual(self.store.data, before)
+        self.assertEqual(self.calls, [])
+
     def test_recover_registered_image_after_manifest_write_interruption(self):
         from src.editorial_memory import digest
 
