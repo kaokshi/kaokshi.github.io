@@ -19,8 +19,8 @@ from .editorial_http import Blocked, ProviderError, check_url, request
 from .editorial_images import LICENSES, NONPHOTO, RESTRICTED, decode_candidate
 from .editorial_memory import digest
 from .editorial_no_repeat import cinema_search_key
-from .movie_autonomous_research import (FILM_CLASSES, WIKIDATA_API, claim_ids, label, original_title,
-                                        release_dates, release_years)
+from .movie_autonomous_research import (FILM_CLASSES, WIKIDATA_API, claim_ids, label, matching_entity,
+                                        original_title, release_dates, release_years)
 
 MAX_FILMS_PER_PLAN = 3
 MAX_CANDIDATES = 12
@@ -49,7 +49,7 @@ def wikidata_candidates(qids, fetch):
         # entities from the same bounded request. Never infer a missing year.
         try:
             item = data.get(qid, {})
-            if item.get("id") != qid or not FILM_CLASSES.intersection(claim_ids(item, "P31")):
+            if not matching_entity(qid, item, require_id=True) or not FILM_CLASSES.intersection(claim_ids(item, "P31")):
                 continue
             years = release_years(item)
             if not years or not eligible_year(min(years)):
