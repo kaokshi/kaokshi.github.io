@@ -249,6 +249,41 @@ class CinemaCheckpointTest(unittest.TestCase):
         store.data.update(self.store.data)
         return Session(CloudCore(store), "fixture/cinema/1")
 
+    def test_executor_keeps_historical_title_inputs_across_both_provider_dispatches(self):
+        from unittest.mock import Mock
+        from src.editorial_zen_executor import execute
+
+        history = "inputs/history.json"
+        planned = "inputs/cinema-plan-titles.json"
+        for suffix in (".json", ".generation.json", ".claudy-before.json"):
+            with self.subTest(suffix=suffix):
+                session = self.session()
+                session.save("requests/plan" + suffix, b"synthetic")
+                pipeline = Mock(side_effect=Pause("plan boundary"))
+
+                def run():
+                    with (patch("src.editorial_archive.archive", return_value=({"cinema": ["New"]}, [], [])),
+                          patch("src.editorial_zen_executor.ImageIndex"),
+                          patch("src.editorial_zen_executor.MeteredRouter")):
+                        execute(session.core, session.article, "fixture", pipeline=pipeline,
+                                guard=lambda *_: 0, account=lambda *_: {}, claudy=Mock())
+
+                with self.assertRaisesRegex(CoreBlocked, "paid_history_snapshot_missing"):
+                    run()
+                pipeline.assert_not_called()
+                self.assertIsNone(session.read(history))
+                self.assertIsNone(session.read(planned))
+
+                session.save(history, json.dumps({"titles": ["Original"], "prose": []}).encode())
+                run()
+                self.assertEqual(pipeline.call_args.args[7], (["Original"], []))
+                self.assertIsNone(session.read(planned))
+
+                session.save(planned, json.dumps(["Pinned"]).encode())
+                run()
+                self.assertEqual(pipeline.call_args.args[7], (["Pinned"], []))
+                self.assertEqual(session.read("requests/plan" + suffix), b"synthetic")
+
     def test_bad_evidence_never_claims_a_title_or_requeries_sources(self):
         from unittest.mock import Mock
         from src.editorial_http import Blocked

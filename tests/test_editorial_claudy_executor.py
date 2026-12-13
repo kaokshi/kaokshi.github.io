@@ -426,7 +426,10 @@ class LegendsSeedreamTest(unittest.TestCase):
             cloud.access(downgrade, change=True)
         if paid_plan:
             from src.editorial_zen_executor import Session
-            Session(cloud, f"seed/{channel}/1").save("requests/plan.json", b"fixture")
+            # Even the original executor froze the history before dispatch.
+            session = Session(cloud, f"seed/{channel}/1")
+            session.save("inputs/history.json", b'{"titles": [], "prose": []}')
+            session.save("requests/plan.json", b"fixture")
         seen = {}
 
         def transport(path, _, payload=None, **kwargs):
