@@ -373,8 +373,9 @@ class TwoArticleTest(unittest.TestCase):
             self.assertEqual(spend.chat.call_args.kwargs["pictures"], ("synthetic-sheet",))
 
     def test_existing_paid_contract_is_not_changed(self):
-        for evidence in ("requests/plan.json", "requests/plan.generation.json",
-                         "requests/edit.json", "requests/editorial_and_image_plan.json"):
+        for evidence in (f"requests/{stage}{suffix}" for stage in (
+                "plan", "draft", "edit", "editorial_and_image_plan")
+                for suffix in (".json", ".generation.json", ".claudy-before.json")):
             with self.subTest(evidence=evidence), length_policy("v2"):
                 checkpoint = Mock()
                 checkpoint.read.side_effect = {evidence: b"synthetic paid evidence"}.get
@@ -407,6 +408,51 @@ class TwoArticleTest(unittest.TestCase):
         self.assertEqual(two.pinned_cinema_source_contract(checkpoint), 1)
         del state["inputs/cinema-review-source-contract.json"]
         self.assertFalse(two.pinned_cinema_source_contract(checkpoint))
+
+    def test_pending_plan_never_upgrades_a_legacy_cinema_contract(self):
+        for suffix in (".json", ".generation.json", ".claudy-before.json"):
+            with self.subTest(suffix=suffix):
+                checkpoint = Mock()
+                checkpoint.read.side_effect = {"requests/plan" + suffix: b"synthetic"}.get
+                self.assertEqual(two.pinned_cinema_source_contract(checkpoint), 0)
+                checkpoint.save.assert_not_called()
+
+    def test_paid_review_options_are_required_before_a_plan_can_replay(self):
+        manifest = "inputs/cinema-review-options.json"
+        film = {"title": "Synthetic fixture", "original_title": "Fixture", "year": 2024, "qid": "Q1"}
+        for version in (1, 2):
+            for suffix in (".json", ".generation.json", ".claudy-before.json"):
+                with self.subTest(version=version, suffix=suffix), length_policy("v3"):
+                    state = {"requests/plan" + suffix: b"synthetic",
+                             "inputs/title-audit-contract.json": two.json_bytes(
+                                 {"schema": "zen-core/title-audit-contract-v1"}),
+                             "inputs/cinema-review-source-contract.json": two.json_bytes(
+                                 {"schema": f"zen-core/cinema-review-source-v{version}"})}
+                    checkpoint = Mock(article="fixture/cinema/1")
+                    checkpoint.read.side_effect = state.get
+                    checkpoint.save.side_effect = state.__setitem__
+                    checkpoint.cinema_registry.return_value = {"Q1": film}
+                    spend = Mock(image_price=Decimal(0))
+                    spend.chat.side_effect = RuntimeError("plan boundary")
+
+                    def evaluate():
+                        two.evaluate_channel("cinema", spend, Mock(), {"articles": {}}, None, None,
+                                             [], ([], []), None, checkpoints=checkpoint)
+
+                    with (patch.object(two, "registered_stills", return_value=[{"sha256": str(i)} for i in range(7)]),
+                          patch.object(two, "cinema_options_with_headroom") as ranking,
+                          patch.object(two, "review_source_urls") as lookup):
+                        with self.assertRaisesRegex(two.UnsafeToTest, "cinema_paid_review_options_missing"):
+                            evaluate()
+                        self.assertNotIn(manifest, state)
+                        spend.chat.assert_not_called()
+                        state[manifest] = two.json_bytes([{**film, "reviewSources": ["https://example.invalid/pinned"]}])
+                        with self.assertRaisesRegex(RuntimeError, "plan boundary"):
+                            evaluate()
+                        self.assertIn("https://example.invalid/pinned", spend.chat.call_args.args[3])
+                        ranking.assert_not_called()
+                        lookup.assert_not_called()
+                        checkpoint.save.assert_not_called()
 
     def test_partial_review_improvement_never_trades_away_fact_checks(self):
         self.assertTrue(two.improves_review(["a", "b"], ["f"], ["a"], ["f"]))

@@ -19,6 +19,13 @@ LEGENDS_VISUAL_REASON = "editorial_field_invalid_style"
 LEGENDS_PLAN_REASON = "editorial_field_invalid_assignment"
 
 
+def has_request_marker(checkpoints, *stages):
+    """A provider dispatch without a durable reply still freezes its inputs."""
+    stages = stages or ("plan", "draft", "edit", "editorial_and_image_plan")
+    return any(checkpoints.read(f"requests/{stage}{suffix}") is not None
+               for stage in stages for suffix in (".json", ".generation.json", ".claudy-before.json"))
+
+
 def verify_paid_legends_plan(store, core, article):
     """Only reopen an oversized, otherwise valid, settled RouterAI plan.
 

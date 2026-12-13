@@ -28,7 +28,7 @@ from .editorial_memory import digest
 from .editorial_no_repeat import normalize, topic_duplicate_reason, words
 from .editorial_http import Blocked, ProviderError, request
 from .editorial_length import active_policy
-from .editorial_plan_contract import ASSIGNMENT_MAX, STYLE_MAX, SUBJECT_MAX, BRIEF_MAX, FIX_MAX
+from .editorial_plan_contract import ASSIGNMENT_MAX, STYLE_MAX, SUBJECT_MAX, BRIEF_MAX, FIX_MAX, has_request_marker
 from . import editorial_review
 from .editorial_review import (
     RULES, STRICT_RULES, rules as policy_rules, strict_rules as policy_strict_rules, canonical, fact_evidence, grammar, parse_article, source_context, sources,
@@ -2330,8 +2330,7 @@ def pinned_editorial_patch_contract(checkpoints):
         if saved != contract:
             raise UnsafeToTest("editorial_patch_contract_invalid")
         return True
-    if any(checkpoints.read(f"requests/plan{suffix}") is not None for suffix in (
-            ".json", ".generation.json", ".claudy-before.json")):
+    if has_request_marker(checkpoints, "plan"):
         return False
     checkpoints.save(key, contract)
     return True
@@ -2389,9 +2388,7 @@ def pinned_reader_heading_contract(checkpoints):
         return True
     # Match the existing versioned editorial contracts: an old paid plan
     # or draft must replay with exactly its historical instructions.
-    if any(checkpoints.read(f"requests/{stage}{suffix}") is not None
-           for stage in ("plan", "draft", "edit", "editorial_and_image_plan")
-           for suffix in (".json", ".generation.json", ".claudy-before.json")):
+    if has_request_marker(checkpoints):
         return False
     checkpoints.save(key, contract)
     return True
@@ -2410,12 +2407,7 @@ def pinned_title_contract(checkpoints):
         return True
     # Orders with existing paid plan evidence keep their exact previous prompts,
     # including the editorial and correction requests derived from that plan.
-    if any(checkpoints.read(path) is not None for path in (
-            "requests/plan.json", "requests/plan.generation.json",
-            "requests/draft.json", "requests/draft.generation.json",
-            "requests/edit.json", "requests/edit.generation.json",
-            "requests/editorial_and_image_plan.json",
-            "requests/editorial_and_image_plan.generation.json")):
+    if has_request_marker(checkpoints):
         return False
     checkpoints.save(name, expected)
     return True
@@ -2440,8 +2432,7 @@ def pinned_cinema_source_contract(checkpoints):
         if prior not in versions:
             raise UnsafeToTest("cinema_review_source_contract_invalid")
         return versions[prior]
-    if any(checkpoints.read(path) is not None for path in (
-            "requests/plan.json", "requests/plan.generation.json", "inputs/cinema-evidence.json")):
+    if has_request_marker(checkpoints, "plan") or checkpoints.read("inputs/cinema-evidence.json") is not None:
         return 0
     checkpoints.save(name, next(raw for raw, version in versions.items() if version == 2))
     return 2
@@ -2536,9 +2527,7 @@ def saved_cinema_evidence(checkpoints):
     raw = checkpoints.read("inputs/cinema-evidence.json")
     # Evidence is saved before passing plan. Never rebuild a missing input
     # underneath an existing draft or an ambiguous provider dispatch.
-    if raw is None and (checkpoints.next_stage != "plan" or any(
-            checkpoints.read("requests/draft" + suffix) is not None
-            for suffix in (".json", ".generation.json", ".claudy-before.json"))):
+    if raw is None and (checkpoints.next_stage != "plan" or has_request_marker(checkpoints, "draft")):
         raise Blocked("cinema_evidence_checkpoint_missing_after_plan")
     return raw
 
@@ -2678,10 +2667,11 @@ def evaluate_channel(channel, spend, save, report, index, path, catalogue, prior
             manifest = "inputs/cinema-review-options.json"
             frozen = checkpoints.read(manifest)
             if frozen is None:
-                # New plans can choose another film before spending. Never
-                # change the catalogue supplied to a previously paid plan.
-                if (not resume and checkpoints.read("requests/plan.json") is None
-                        and checkpoints.read("requests/plan.generation.json") is None):
+                # Both source-contract versions pin these options before
+                # dispatch. A current catalogue cannot replace a lost snapshot.
+                if has_request_marker(checkpoints, "plan"):
+                    raise UnsafeToTest("cinema_paid_review_options_missing")
+                if not resume:
                     film_options = cinema_options_with_headroom(
                         film_options, film_registry, checkpoints.shared_asset)
                 for option in film_options:

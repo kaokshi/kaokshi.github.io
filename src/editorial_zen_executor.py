@@ -28,6 +28,7 @@ from .editorial_length import DEFAULT_POLICY, length_policy
 from .editorial_http import Blocked
 from .editorial_review import qa, sources
 from .editorial_no_repeat import topic_duplicate_reason
+from .editorial_plan_contract import has_request_marker
 from .editorial_routerai import SUNBURST, WRITE_MODELS, UnsafeToTest, call, credits
 from .editorial_routerai_two_articles import (ARCHIVED_DIAGRAM_ROUND, ARCHIVED_PHOTO_ROUND, MODELS, ROOT,
                                               SCIENCE_ORDERED_VISUAL_REVIEW, SCIENCE_SOURCE_EDITOR, SCIENCE_SOURCE_EDITOR_FINAL,
@@ -740,8 +741,7 @@ class Session:
             if saved != expected:
                 raise CoreBlocked("invalid_visual_review_format")
             return True
-        if any(self.read(f"requests/{stage}{suffix}") is not None for suffix in (
-                ".json", ".generation.json", ".claudy-before.json")):
+        if has_request_marker(self, stage):
             return False
         self.save(key, expected)
         return True
@@ -753,15 +753,13 @@ class Session:
         if refreshed is not None:
             # A refreshed snapshot, once taken, is the list this article plans from.
             key, raw = "inputs/cinema-sources-refreshed.json", refreshed
-        elif raw is not None and not any(self.read("requests/plan" + suffix) is not None
-                                         for suffix in (".json", ".generation.json", ".claudy-before.json")):
+        elif raw is not None and not has_request_marker(self, "plan"):
             # No paid plan request was made from the frozen list yet: use one refreshed
             # snapshot of the catalogue instead (owner decision 2026-11-29).
             key, raw = "inputs/cinema-sources-refreshed.json", None
         if raw is not None:
             return {qid: row for qid, row in json.loads(raw).items() if eligible_year(row.get("year"))}
-        if any(self.read("requests/plan" + suffix) is not None
-               for suffix in (".json", ".generation.json", ".claudy-before.json")):
+        if has_request_marker(self, "plan"):
             raise CoreBlocked("cinema_paid_plan_snapshot_missing")
         raw = self.core.store.read("sources/cinema.json")[0]
         if raw is None:
@@ -943,8 +941,7 @@ class Session:
             if policy not in ({"legacyPhotoPlan": True}, {"legacyPhotoPlan": False}):
                 raise CoreBlocked("invalid_legends_seedream_contract")
             return policy["legacyPhotoPlan"]
-        legacy = any(self.read(f"requests/plan{suffix}") is not None for suffix in (
-            ".json", ".generation.json", ".claudy-before.json"))
+        legacy = has_request_marker(self, "plan")
         self.save(key, json_bytes({"legacyPhotoPlan": legacy}))
         return legacy
 
@@ -1153,6 +1150,8 @@ def execute(core, article, token, *, target=None, transport=call, balance=credit
                                                 "year": row["original_year"]}) for row in catalog.values())
         raw = session.read("inputs/history.json")
         if raw is None:
+            if has_request_marker(session, "plan"):
+                raise CoreBlocked("paid_history_snapshot_missing")
             others = core.access(lambda c: c.title_history(article, session.channel))
             raw = json_bytes({"titles": titles[session.channel] + others,
                               "prose": [(name, sorted(terms)) for name, terms in prose]})
@@ -1161,7 +1160,9 @@ def execute(core, article, token, *, target=None, transport=call, balance=credit
         if session.channel == "cinema":
             name = "inputs/cinema-plan-titles.json"
             frozen = session.read(name)
-            if frozen is None and session.read("requests/plan.json") is None:
+            # Older orders used history.json alone. Do not mix in titles
+            # claimed after their original plan was sent.
+            if frozen is None and not has_request_marker(session, "plan"):
                 current = core.access(lambda c: c.title_history(article, session.channel))
                 frozen = json_bytes(list(dict.fromkeys([*history["titles"], *current])))
                 session.save(name, frozen)
