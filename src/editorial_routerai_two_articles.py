@@ -2424,18 +2424,34 @@ def title_contract_instruction(title, enabled):
             "Не добавляй недоказанных фактов. Заголовок в тело статьи не вставляй.\n")
 
 
-def pinned_cinema_source_contract(checkpoints):
-    name = "inputs/cinema-review-source-contract.json"
-    versions = {json_bytes({"schema": f"zen-core/cinema-review-source-v{v}"}): v for v in (1, 2)}
-    prior = checkpoints.read(name)
-    if prior is not None:
-        if prior not in versions:
-            raise UnsafeToTest("cinema_review_source_contract_invalid")
-        return versions[prior]
-    if has_request_marker(checkpoints, "plan") or checkpoints.read("inputs/cinema-evidence.json") is not None:
+CINEMA_CONTRACT = "inputs/cinema-review-source-contract.json"
+CINEMA_REVIEW_OPTIONS = "inputs/cinema-review-options.json"
+CINEMA_VERSIONS = {json_bytes({"schema": f"zen-core/cinema-review-source-v{v}"}): v for v in (1, 2, 3)}
+
+
+def cinema_source_version(checkpoints):
+    """Read, never allocate, an identity policy during a ledger or correction check."""
+    prior = checkpoints.read(CINEMA_CONTRACT)
+    if prior is None:
         return 0
-    checkpoints.save(name, next(raw for raw, version in versions.items() if version == 2))
-    return 2
+    if prior not in CINEMA_VERSIONS:
+        raise UnsafeToTest("cinema_review_source_contract_invalid")
+    return CINEMA_VERSIONS[prior]
+
+
+def pinned_cinema_source_contract(checkpoints):
+    if prior := cinema_source_version(checkpoints):
+        return prior
+    if checkpoints.read(CINEMA_REVIEW_OPTIONS) is not None:
+        # Even the first producer of this manifest pinned a source contract.
+        # Missing policy is never permission to rebuild an older paid prompt.
+        raise UnsafeToTest("cinema_options_contract_missing")
+    if has_request_marker(checkpoints) or checkpoints.read("inputs/cinema-evidence.json") is not None:
+        return 0
+    # v3 keeps the two-source requirement and preserves the full original
+    # title from initial candidate filtering through the atomic ledger claim.
+    checkpoints.save(CINEMA_CONTRACT, next(raw for raw, version in CINEMA_VERSIONS.items() if version == 3))
+    return 3
 
 
 def recover_science_title(spend, article, title, audit, findings, history_titles, cover, reserve):
@@ -2539,7 +2555,7 @@ def _source_replacement_plan(option):
 
 
 def cinema_evidence_with_replacement(spend, checkpoints, plan, options, registry, verify,
-                                     history_titles, reserve, *, enabled):
+                                     history_titles, reserve, *, enabled, original_titles=False):
     """One source-verified alternative before drafting; never change a paid draft."""
     raw = checkpoints.read(CINEMA_SOURCE_REPLACEMENT)
     original = digest(json_bytes(plan))
@@ -2599,7 +2615,8 @@ def cinema_evidence_with_replacement(spend, checkpoints, plan, options, registry
     replacement = resolve_cinema_plan(object_response(correction), [option])
     if replacement.get("format") != "review" or replacement.get("spoilers") is not False:
         raise UnsafeToTest("cinema_source_replacement_plan_invalid")
-    if topic_duplicate_reason("cinema", field(replacement, "title", 180), history_titles):
+    if topic_duplicate_reason("cinema", field(replacement, "title", 180), history_titles,
+                              original_titles=original_titles):
         raise UnsafeToTest("duplicate_topic")
     field(replacement, "assignment", ASSIGNMENT_MAX)
     # The independent source verifier already approved this exact film in
@@ -2619,7 +2636,12 @@ def evaluate_channel(channel, spend, save, report, index, path, catalogue, prior
     strict_title_contract = pinned_title_contract(checkpoints)
     patch_contract = bool(checkpoints and not resume and pinned_editorial_patch_contract(checkpoints))
     cinema_review_contract = channel in CINEMA_CHANNELS and strict_title_contract
-    cinema_source_contract = cinema_review_contract and pinned_cinema_source_contract(checkpoints)
+    if (channel in CINEMA_CHANNELS and checkpoints and not strict_title_contract and
+            (cinema_source_version(checkpoints) or checkpoints.read(CINEMA_REVIEW_OPTIONS) is not None)):
+        raise UnsafeToTest("cinema_title_contract_missing")
+    cinema_version = pinned_cinema_source_contract(checkpoints) if cinema_review_contract else 0
+    original_titles = cinema_version >= 3
+    cinema_source_contract = min(cinema_version, 2)
     film = None
     film_registry = {}
     other_images = 7 if channel in LEGENDS_CHANNELS and checkpoints is None else 0
@@ -2646,7 +2668,8 @@ def evaluate_channel(channel, spend, save, report, index, path, catalogue, prior
         for qid, entry in film_registry.items():
             identity = {"qid": qid, "original_title": entry["original_title"], "year": entry["year"]}
             key = cinema_key(identity)
-            if (eligible_year(identity["year"]) and not topic_duplicate_reason(channel, key, history_titles)
+            if (eligible_year(identity["year"])
+                    and not topic_duplicate_reason(channel, key, history_titles, original_titles=original_titles)
                     and len({row["sha256"] for row in registered_stills(identity, film_registry)}) >= 7):
                 film_options.append({"title": entry["title"], **identity})
         film_options.sort(key=lambda row: -row["year"])
@@ -2664,10 +2687,10 @@ def evaluate_channel(channel, spend, save, report, index, path, catalogue, prior
                      "При прочих равных выбирай фильм с готовыми ссылками reviewSources.")
             if cinema_source_contract >= 2:
                 mode += " Укажи текстовые источники двух разных издателей, которые описывают события фильма."
-            manifest = "inputs/cinema-review-options.json"
+            manifest = CINEMA_REVIEW_OPTIONS
             frozen = checkpoints.read(manifest)
             if frozen is None:
-                # Both source-contract versions pin these options before
+                # All source-contract versions pin these options before
                 # dispatch. A current catalogue cannot replace a lost snapshot.
                 if has_request_marker(checkpoints, "plan"):
                     raise UnsafeToTest("cinema_paid_review_options_missing")
@@ -2737,7 +2760,7 @@ def evaluate_channel(channel, spend, save, report, index, path, catalogue, prior
     # Keep the original prompts unchanged for exact paid checkpoint replay.
     assignment = field(plan, "assignment", ASSIGNMENT_MAX)
     title_requirement = title_contract_instruction(title, strict_title_contract)
-    if topic_duplicate_reason(channel, title, history_titles):
+    if topic_duplicate_reason(channel, title, history_titles, original_titles=original_titles):
         raise UnsafeToTest("duplicate_topic")
     records = []
     if channel in CINEMA_CHANNELS:
@@ -2748,7 +2771,7 @@ def evaluate_channel(channel, spend, save, report, index, path, catalogue, prior
         report["stage"] = channel + "/source_evidence"
         plan, verified = cinema_evidence_with_replacement(
             spend, checkpoints, plan, film_options, film_registry, source_verifier,
-            history_titles, reserve, enabled=bool(cinema_source_contract))
+            history_titles, reserve, enabled=bool(cinema_source_contract), original_titles=original_titles)
         title = field(plan, "title", 180)
         assignment = field(plan, "assignment", ASSIGNMENT_MAX)
         title_requirement = title_contract_instruction(title, strict_title_contract)

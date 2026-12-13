@@ -400,10 +400,12 @@ class TwoArticleTest(unittest.TestCase):
         checkpoint = Mock()
         checkpoint.read.side_effect = state.get
         checkpoint.save.side_effect = state.__setitem__
-        self.assertEqual(two.pinned_cinema_source_contract(checkpoint), 2)
+        self.assertEqual(two.pinned_cinema_source_contract(checkpoint), 3)
         state["requests/plan.json"] = b"synthetic response"
-        self.assertEqual(two.pinned_cinema_source_contract(checkpoint), 2)
+        self.assertEqual(two.pinned_cinema_source_contract(checkpoint), 3)
         checkpoint.save.assert_called_once()
+        state["inputs/cinema-review-source-contract.json"] = two.json_bytes({"schema": "zen-core/cinema-review-source-v2"})
+        self.assertEqual(two.pinned_cinema_source_contract(checkpoint), 2)
         state["inputs/cinema-review-source-contract.json"] = two.json_bytes({"schema": "zen-core/cinema-review-source-v1"})
         self.assertEqual(two.pinned_cinema_source_contract(checkpoint), 1)
         del state["inputs/cinema-review-source-contract.json"]
@@ -420,7 +422,7 @@ class TwoArticleTest(unittest.TestCase):
     def test_paid_review_options_are_required_before_a_plan_can_replay(self):
         manifest = "inputs/cinema-review-options.json"
         film = {"title": "Synthetic fixture", "original_title": "Fixture", "year": 2024, "qid": "Q1"}
-        for version in (1, 2):
+        for version in (1, 2, 3):
             for suffix in (".json", ".generation.json", ".claudy-before.json"):
                 with self.subTest(version=version, suffix=suffix), length_policy("v3"):
                     state = {"requests/plan" + suffix: b"synthetic",

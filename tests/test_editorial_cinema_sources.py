@@ -288,6 +288,122 @@ class CinemaSourcesTest(unittest.TestCase):
         self.assertNotIn(ONE["qid"], spend.chat.call_args.args[3])
         self.assertIn(TWO["qid"], spend.chat.call_args.args[3])
 
+    def test_original_titles_are_distinct_in_fresh_plans_and_frozen_on_replay(self):
+        from src.editorial_routerai_two_articles import CINEMA_CONTRACT, cinema_source_version, json_bytes
+
+        candidate = film(ONE["qid"], "朝の海 7", 2024)
+        history = ["夜の町 ７ (2024)"]
+        for version, marker in ((1, ".json"), (2, ".generation.json"), (3, ".claudy-before.json")):
+            with self.subTest(version=version):
+                store = Store()
+                library = {}
+                for row in (candidate, TWO):
+                    library[row["qid"]], files = private_entry(row)
+                    store.data.update(files)
+                store.data["sources/cinema-library.json"] = json.dumps(library).encode()
+                session = executor(store)
+                session.save("inputs/cinema-plan-titles.json", json.dumps(history).encode())
+                if version < 3:
+                    session.save(CINEMA_CONTRACT, json_bytes({"schema": f"zen-core/cinema-review-source-v{version}"}))
+
+                def proposed(checkpoint):
+                    spend = Mock(image_price=0)
+                    spend.chat.side_effect = ReachedPlan()
+                    with patch("src.editorial_cinema_sources.request", side_effect=AssertionError("remote")):
+                        with self.assertRaises(ReachedPlan):
+                            plan(checkpoint, spend, history)
+                    spend.chat.assert_called_once()
+                    return spend.chat.call_args
+
+                first = proposed(session)
+                self.assertEqual(cinema_source_version(session), version)
+                self.assertEqual(candidate["qid"] in first.args[3], version == 3)
+                self.assertIn(TWO["qid"], first.args[3])
+                self.assertEqual("двух разных издателей" in first.args[3], version >= 2)
+                session.save("requests/plan" + marker, b"frozen")
+                saved = session.read("inputs/cinema-review-options.json")
+                del store.data["sources/cinema-library.json"]
+                again = Session(CloudCore(store), "test/cinema/1")
+                self.assertEqual(proposed(again), first)
+                self.assertEqual(again.read("inputs/cinema-review-options.json"), saved)
+
+    def test_title_identity_contract_keeps_the_two_publisher_requirement(self):
+        from src.editorial_routerai_two_articles import CINEMA_CONTRACT, json_bytes
+
+        for version, required in ((1, 1), (2, 2), (3, 2)):
+            with self.subTest(version=version):
+                store = Store()
+                row, files = private_entry(ONE)
+                store.data.update(files)
+                store.data["sources/cinema-library.json"] = json.dumps({ONE["qid"]: row}).encode()
+                session = executor(store)
+                if version < 3:
+                    session.save(CINEMA_CONTRACT, json_bytes({"schema": f"zen-core/cinema-review-source-v{version}"}))
+                spend = Mock(image_price=0)
+                spend.chat.return_value = json.dumps({"source_topic": ONE["title"], "title": "Свет в окне",
+                                                       "assignment": "Подготовь обзор синтетического фильма."})
+                with patch("src.editorial_cinema_sources.request", side_effect=AssertionError("remote")), \
+                        patch("src.editorial_routerai_two_articles.film_evidence", side_effect=ReachedPlan) as verify:
+                    with self.assertRaises(ReachedPlan):
+                        plan(session, spend)
+                spend.chat.assert_called_once()
+                verify.assert_called_once()
+                self.assertEqual(verify.call_args.kwargs, {"require_review_sources": required})
+
+    def test_lost_policy_never_changes_a_frozen_request_into_an_older_prompt(self):
+        from src.editorial_routerai_two_articles import CINEMA_CONTRACT, CINEMA_REVIEW_OPTIONS, json_bytes
+
+        title_pin = "inputs/title-audit-contract.json"
+        for version in (1, 2, 3):
+            for lost, reason in ((CINEMA_CONTRACT, "cinema_options_contract_missing"),
+                                 (title_pin, "cinema_title_contract_missing")):
+                with self.subTest(version=version, lost=lost):
+                    store = Store()
+                    session = executor(store)
+                    if lost != CINEMA_CONTRACT:
+                        session.save(CINEMA_CONTRACT, json_bytes({"schema": f"zen-core/cinema-review-source-v{version}"}))
+                    if lost != title_pin:
+                        session.save(title_pin, json_bytes({"schema": "zen-core/title-audit-contract-v1"}))
+                    session.save(CINEMA_REVIEW_OPTIONS, json_bytes([ONE]))
+                    session.save("requests/plan.claudy-before.json", b"unresolved")
+                    before = dict(store.data)
+                    spend = Mock(image_price=0)
+                    with patch("src.editorial_cinema_sources.request", side_effect=AssertionError("remote")):
+                        with self.assertRaisesRegex(UnsafeToTest, reason):
+                            plan(session, spend)
+                    spend.chat.assert_not_called()
+                    self.assertEqual(store.data, before)
+
+    def test_original_title_agrees_in_filter_correction_and_atomic_claim(self):
+        from src.editorial_routerai_two_articles import cinema_key, pinned_cinema_source_contract
+        from src.editorial_zen_core import CoreBlocked
+
+        for previous, same, other in (("朝の海 7", "朝の海 ７", "夜の町 7"),
+                                      ("映画 Alpha", "映画 ALPHA", "資料 Alpha"),
+                                      ("कला", "कला", "कली"), ("Été", "E\u0301te\u0301", "Té")):
+            with self.subTest(previous=previous):
+                session = executor(Store())
+                self.assertEqual(pinned_cinema_source_contract(session), 3)
+
+                def prior(core):
+                    core.submit({"id": "other", "mode": "autonomous", "plan": {
+                        "items": [{"channel": "cinema", "count": 1}], "day": None, "instructions": ""}})
+                    core.register_title("other/cinema/1", "cinema", f"{previous} (2024)")
+
+                session.core.access(prior, change=True)
+                duplicate = film(ONE["qid"], same, 2024)
+                candidate = film(TWO["qid"], other, 2024)
+                options = [duplicate, candidate]
+                self.assertEqual(session.cinema_unused_options(options), [candidate])
+                self.assertIsNone(session.cinema_correction_options(candidate, options))
+                self.assertEqual(session.cinema_correction_options(duplicate, options), [candidate])
+                with self.assertRaisesRegex(CoreBlocked, "duplicate_topic"):
+                    session.register_topic(cinema_key(duplicate))
+                session.register_topic(cinema_key(candidate))
+                session.register_topic(cinema_key(candidate))
+                self.assertEqual(session.core.access(lambda c: c.title_history("other/cinema/1", "cinema")),
+                                 [cinema_key(candidate)])
+
     def test_paid_replays_never_change_candidates_or_rebuild_a_missing_snapshot(self):
         from src.editorial_zen_core import CoreBlocked
 
