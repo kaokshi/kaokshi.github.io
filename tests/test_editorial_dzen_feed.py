@@ -67,6 +67,43 @@ class DzenItemTest(unittest.TestCase):
         self.assertTrue(body.startswith("<h1>Заголовок статьи</h1>"))
         self.assertEqual(body.count("<h1>"), 1)
 
+    def assert_headline_checks(self, fragment, codes):
+        from src.rss_verify import item_problems
+
+        parsed = ET.fromstring('<item xmlns:content="http://purl.org/rss/1.0/modules/content/">' + fragment + "</item>")
+        self.assertEqual(feed.check_item(fragment), codes)
+        self.assertEqual(item_problems(parsed), codes)
+
+    def test_existing_attributed_or_inline_title_and_legacy_body_render_the_same_headline(self):
+        title = 'Лёд & "снег" < 5 °C'
+        heading = '<h1>Лёд &amp; "снег" &lt; 5 °C</h1>'
+        tail = '<p>Первый абзац.</p><figure><img src="/fixture.jpg" alt="Фото"></figure>'
+        for prefix in ("", heading, '  <H1 id="embedded">Лёд &amp; <em>&quot;снег&quot;</em> &lt; 5 °C</H1>',
+                       "<h1><b>Л</b>ёд    &amp; &quot;снег&quot; &lt; 5 °C</h1>"):
+            with self.subTest(prefix=prefix):
+                fragment = self.item(title=title, body_html=prefix + tail)
+                self.assertIn("<![CDATA[" + heading + tail + "]]>", fragment)
+                self.assert_headline_checks(fragment, [])
+
+    def test_a_conflicting_or_additional_source_heading_is_not_silently_deleted(self):
+        for raw in ("<h1>Другой заголовок</h1><p>Текст</p>", "<p>Иное начало</p><h1>Заголовок статьи</h1>",
+                    '<h1>Заголовок статьи<img src="/fixture.jpg" alt=""></h1><p>Текст</p>',
+                    '<h1 id="head">Заголовок статьи</h1><p><a href="#head">Наверх</a></p>',
+                    '<h1>Заголовок статьи</h1><h1 id="extra">Другая статья</h1><p>Текст</p>'):
+            with self.subTest(raw=raw), self.assertRaises(feed.FeedContractError):
+                self.item(body_html=raw)
+
+    def test_both_verifiers_reject_mismatch_duplicates_and_incomplete_body_titles(self):
+        fragment = self.item()
+        old = "<h1>Заголовок статьи</h1>"
+        for replacement, code in (("<h1>Другая статья</h1>", "headline_conflict"),
+                                  (old + '<H1 id="extra">Заголовок статьи</H1>', "headline_count_invalid"),
+                                  (old + "</h1>", "headline_count_invalid"),
+                                  ("<h1>Заголовок статьи", "title_not_duplicated"),
+                                  ("<p>Заголовок статьи</p>", "title_not_duplicated")):
+            with self.subTest(code=code):
+                self.assert_headline_checks(fragment.replace(old, replacement), [code])
+
     def test_only_the_elements_dzen_renders_survive(self):
         raw = ('<p>Текст с <strong>жирным</strong> и <em>курсивом</em>.</p>'
                '<figure><img src="/assets/science/image-00.jpg" alt="">'

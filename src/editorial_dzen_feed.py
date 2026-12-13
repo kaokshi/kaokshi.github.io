@@ -23,6 +23,7 @@ from __future__ import annotations
 
 from datetime import datetime
 from email.utils import format_datetime
+from html import unescape
 from html.parser import HTMLParser
 import re
 import unicodedata
@@ -232,6 +233,18 @@ def add_contents_anchors(body):
     return body, anchors
 
 
+def headline_problem(title, body):
+    """The editor and the exported article must carry one identical headline."""
+    first = re.match(r"<h1>(.*?)</h1>", body, re.S)
+    if not first:
+        return "title_not_duplicated"
+    if len(re.findall(r"<\s*/?\s*h1(?=[\s/>])", body, re.I)) != 2:
+        return "headline_count_invalid"
+    if not title or not title.strip() or first[1] != _escape_text(title):
+        return "headline_conflict"
+    return None
+
+
 def item_body(title, body_html):
     """The `content:encoded` body of one item.
 
@@ -241,7 +254,19 @@ def item_body(title, body_html):
     if not isinstance(title, str) or not title.strip():
         raise FeedContractError("title_missing")
     sanitized, _ = sanitize_body(body_html)
-    sanitized = re.sub(r"^\s*<h1>.*?</h1>", "", sanitized, flags=re.S).strip()
+    # Legacy bodies have no embedded headline. Remove a leading one only
+    # when its visible text agrees and no image, link or target would vanish.
+    sanitized = sanitized.strip()
+    heading = re.match(r'<h1(?: id="([^"]*)")?>(.*?)</h1>', sanitized, re.S)
+    if heading:
+        visible = re.sub(r"</?(?:b|i|u|s)>", "", heading[2])
+        if "<" in visible or unescape(visible).split() != title.split():
+            raise FeedContractError("headline_conflict")
+        sanitized = sanitized[heading.end():].strip()
+        if heading[1] and f'href="#{heading[1]}"' in sanitized:
+            raise FeedContractError("headline_anchor_referenced")
+    if re.search(r"<h1(?=[\s/>])", sanitized):
+        raise FeedContractError("headline_count_invalid")
     sanitized, _ = add_contents_anchors(sanitized)
     if not sanitized:
         raise FeedContractError("body_empty")
@@ -378,8 +403,10 @@ def check_item(fragment):
         problems.append("content_encoded_missing")
         return problems
     body = match.group(1)
-    if not body.startswith("<h1>") or "</h1>" not in body:
-        problems.append("title_not_duplicated")
+    title = re.search(r"<title>(.*?)</title>", fragment, re.S)
+    issue = headline_problem(unescape(title[1]) if title else "", body)
+    if issue:
+        problems.append(issue)
     for tag in re.findall(r"<\s*/?\s*([a-zA-Z0-9]+)", body):
         if tag.lower() not in ALLOWED_TAGS:
             problems.append(f"tag_{tag.lower()}_not_allowed")

@@ -12,6 +12,11 @@ import json
 import re
 import sys
 
+if __package__:
+    from .editorial_dzen_feed import headline_problem
+else:
+    from editorial_dzen_feed import headline_problem
+
 ROOT = Path(__file__).resolve().parents[1]
 SITE = ROOT / "site"
 FEEDS = {"cinema", "legends", "science", "all"}
@@ -60,8 +65,9 @@ def item_problems(item):
     if not whole:
         problems.append("content_encoded_missing")
         return problems
-    if not whole.startswith("<h1>"):
-        problems.append("title_not_duplicated")
+    issue = headline_problem(item.findtext("title"), whole)
+    if issue:
+        problems.append(issue)
     for tag in re.findall(r"<\s*/?\s*([a-zA-Z0-9]+)", whole):
         if tag.lower() not in ALLOWED_TAGS:
             problems.append(f"tag_{tag.lower()}_not_allowed")
