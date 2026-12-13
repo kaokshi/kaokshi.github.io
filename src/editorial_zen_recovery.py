@@ -149,6 +149,8 @@ OWNER_ONLY = {"paid_checkpoint_input_changed", "routerai_connection_failed", "qw
               "cloud_immutable_artifact_conflict", "editorial_field_invalid_anchor",
               "article_quality_or_layout_blocked", "editorial_json_invalid", "routerai_incomplete_chat_response",
               "image_correction_incompatible", "image_semantic_review_rejected", "cloud_http_500",
+              # Recheck source/matcher availability only after explicit release.
+              "photo_search_unavailable", "photo_matcher_unavailable",
               "image_plan_photo_unavailable", "cloud_http_403"}
 
 # Quality-gate failures never become automatic retries (recovery_status keeps them

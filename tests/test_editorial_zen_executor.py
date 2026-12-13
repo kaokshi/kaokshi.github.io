@@ -415,6 +415,60 @@ class ExecutorTest(unittest.TestCase):
         self.calls = []
         self.fail = False
 
+    def test_science_photo_outage_does_not_authorize_a_paid_plan_correction(self):
+        from src import editorial_routerai_two_articles as pipeline
+        from src.editorial_http import Blocked, ProviderError
+        from src.editorial_length import length_policy
+
+        article_id = "synthetic-photos/science/1"
+        self.cloud.access(lambda c: c.submit({
+            "id": "synthetic-photos", "mode": "autonomous", "plan": {
+                "items": [{"channel": "science", "count": 1}], "day": None, "instructions": ""}}), change=True)
+        session = Session(self.cloud, article_id, target="visual_plan")
+        session.private_photo_review = True
+        records = [{"url": f"https://www.usgs.gov/synthetic-{i}", "status": "accessible",
+                    "text": "Synthetic source."} for i in range(2)]
+        session.save("inputs/sources.json", pipeline.json_bytes(records))
+        plan = {"title": "Synthetic article", "assignment": "Synthetic assignment", "source_topic": "Fixture"}
+        catalogue = [{"title": "Fixture", "angle": "Synthetic", "sources": [r["url"] for r in records]}]
+        resume = {"plan": json.dumps(plan), "draft": "Synthetic text.", "edited": "Synthetic text.",
+                  "audit": {"issues": [], "claims": []}}
+        router = MeteredRouter(session, "synthetic", transport=self.transport, balance=lambda _: 100,
+                               use_seedream=False)
+        article = {"intro": ["Synthetic text."], "sections": [{"heading": "Fixture", "paragraphs": []}] * 6}
+        scenes = [{"kind": "diagram"}, {"kind": "photo", "query": "glacier", "subject": "glacier"}]
+
+        def run():
+            with length_policy("v3"), patch.object(pipeline, "grammar", return_value={}), \
+                    patch.object(pipeline, "check_text", return_value=(article, {"issues": []})), \
+                    patch("src.editorial_review.fact_evidence_for_version", return_value=([], [])), \
+                    patch.object(pipeline, "fact_evidence", return_value=([], [])), \
+                    patch.object(pipeline, "plan_images", return_value=("style", scenes)):
+                pipeline.evaluate_channel("science", router, session.evidence, {"articles": {}}, None, Path("."),
+                                          catalogue, ([], []), resume, checkpoints=session)
+
+        with patch.object(router, "chat", side_effect=AssertionError("paid step")) as chat:
+            for failure in (ProviderError("http_429_quota_or_rate_limit", stop=True),
+                            ProviderError("connection_failed"), b"invalid JSON"):
+                with self.subTest(failure=type(failure).__name__), \
+                        patch("src.editorial_images.request", side_effect=[failure] * 2) as search:
+                    with self.assertRaisesRegex(Blocked, "photo_search_unavailable") as exc:
+                        run()
+                    self.assertEqual(exc.exception.slots, [1])
+                    search.assert_called_once()
+                    chat.assert_not_called()
+            saved = session.read("science/qwen-visual-plan.json")
+            self.assertIsNotNone(saved)
+            # A healthy response with no candidates is a different result.
+            # Only then may the existing correction route run.
+            with patch("src.editorial_images.request", return_value=b'{"query":{"pages":{}}}'):
+                with self.assertRaisesRegex(AssertionError, "paid step"):
+                    run()
+            chat.assert_called_once()
+            self.assertEqual(chat.call_args.args[1], "image-plan-correction")
+            self.assertEqual(session.read("science/qwen-visual-plan.json"), saved)
+        self.assertEqual(self.calls, [])
+
     def test_paid_fact_correction_replays_after_worker_stop_and_checker_upgrade(self):
         from src import editorial_review as review
         from src import editorial_routerai_two_articles as pipeline
