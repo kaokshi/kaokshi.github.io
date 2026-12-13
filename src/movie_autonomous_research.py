@@ -75,25 +75,49 @@ def _statements(entity, property_id):
     return rows if isinstance(rows, list) else []
 
 
-def _entity_id(snak):
+def _snak_value(snak):
     if not isinstance(snak, dict) or snak.get("snaktype", "value") != "value":
         return None
     data = snak.get("datavalue")
-    value = data.get("value") if isinstance(data, dict) else None
+    return data.get("value") if isinstance(data, dict) else None
+
+
+def _active_value(statement):
+    # Older snapshots omit rank. Only stated, active values can establish
+    # film identity, a credit, or any of its attached characters.
+    if not isinstance(statement, dict) or statement.get("rank", "normal") not in ("normal", "preferred"):
+        return None
+    return _snak_value(statement.get("mainsnak"))
+
+
+def claim_values(entity, property_id):
+    for statement in _statements(entity, property_id):
+        value = _active_value(statement)
+        if value is not None:
+            yield value
+
+
+def _entity_id(value):
     qid = value.get("id") if isinstance(value, dict) else None
     return qid if isinstance(qid, str) and re.fullmatch(r"Q[1-9][0-9]*", qid) else None
 
 
-def _active_id(statement):
-    # Older snapshots omit rank; an explicitly deprecated statement cannot
-    # establish film identity, a credit, or any of its attached characters.
-    if not isinstance(statement, dict) or statement.get("rank", "normal") not in ("normal", "preferred"):
-        return None
-    return _entity_id(statement.get("mainsnak"))
-
-
 def claim_ids(entity, property_id):
-    return [qid for row in _statements(entity, property_id) if (qid := _active_id(row))]
+    return [qid for value in claim_values(entity, property_id) if (qid := _entity_id(value))]
+
+
+def original_title(entity):
+    """Use the same current title for fresh article research and still selection."""
+    for value in claim_values(entity, "P1476"):
+        text = value.get("text") if isinstance(value, dict) else None
+        if isinstance(text, str) and text.strip():
+            return text
+    return entity.get("labels", {}).get("en", {}).get("value")
+
+
+def _imdb_id(entity):
+    return next((value for value in claim_values(entity, "P345")
+                 if isinstance(value, str) and re.fullmatch(r"tt[0-9]{7,9}", value)), None)
 
 
 def release_dates(entity):
@@ -197,11 +221,8 @@ def movie_sources(task, payload, *, get_json=fetch_json):
         "status": "source_documents_retrieved_not_plot_verified",
         "film": {"qid": qid, "title": movie_name,
                  "title_ru": movie.get("labels", {}).get("ru", {}).get("value"),
-                 "original_title": (movie.get("claims", {}).get("P1476") or [{}])[0]
-                     .get("mainsnak", {}).get("datavalue", {}).get("value", {}).get("text")
-                     or movie.get("labels", {}).get("en", {}).get("value") or movie_name,
-                 "imdb_id": (movie.get("claims", {}).get("P345") or [{}])[0]
-                     .get("mainsnak", {}).get("datavalue", {}).get("value"),
+                 "original_title": original_title(movie) or movie_name,
+                 "imdb_id": _imdb_id(movie),
                  "years": years, "release_dates": release_dates(movie),
                  "directors": directors, "cast": cast, "cast_roles": cast_roles,
                  "wikipedia_title": wiki_title},
@@ -224,7 +245,7 @@ def identity_lines(qid, movie, title, years, get_json):
     actor_ids = claim_ids(movie, "P161")[:8]
     character_pairs = []
     for statement in _statements(movie, "P161")[:8]:
-        actor_id = _active_id(statement)
+        actor_id = _entity_id(_active_value(statement))
         if not actor_id:
             continue
         qualifiers = statement.get("qualifiers")
@@ -232,7 +253,7 @@ def identity_lines(qid, movie, title, years, get_json):
         if not isinstance(roles, list):
             continue
         for role in roles[:2]:
-            if role_id := _entity_id(role):
+            if role_id := _entity_id(_snak_value(role)):
                 character_pairs.append((actor_id, role_id))
     linked = director_ids + actor_ids
     linked += [role for _, role in character_pairs]
