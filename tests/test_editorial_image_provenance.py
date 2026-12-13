@@ -32,6 +32,46 @@ class ImageProvenanceTest(unittest.TestCase):
             with self.subTest(change=change), self.assertRaises(ProvenanceError):
                 with_attribution(body, [{**self.row(), **change}])
 
+    def test_bad_metadata_yields_a_typed_error_not_a_partially_rendered_credit(self):
+        body = '<figure><img src="/assets/science/example.jpg"></figure>'
+        for change in ({"source_page": "https://[bad-url"}, {"license_url": "https://example.invalid:bad/"},
+                       {"source_page": "https://example.invalid:65536/"}, {"source_page": "https://a b.invalid/"},
+                       {"source": 17}, {"license": ["CC-BY"]}, {"path": None},
+                       {"license": "  CC BY 4.0", "attribution": ""}):
+            with self.subTest(field=next(iter(change))), self.assertRaises(ProvenanceError):
+                with_attribution(body, [{**self.row(), **change}])
+
+    def test_a_bad_credit_does_not_remove_other_articles_from_a_site_build(self):
+        from datetime import datetime, timezone
+        from tempfile import TemporaryDirectory
+        from unittest.mock import patch
+        from src import build
+
+        now = datetime.max.replace(tzinfo=timezone.utc)
+        settings, url = build.config()
+        records = [json.loads(f.read_text(encoding="utf-8"))
+                   for f in sorted((ROOT / "content" / "articles").glob("*.json"))]
+        approved = [r for r in records if r.get("image_rights_audit") and r.get("status") == "approved"]
+        credited = next(post for post in approved if any(
+            (row.get("license") or "").upper().startswith("CC-BY") for row in post["image_sources"]))
+        control = next(post for post in approved if post["slug"] != credited["slug"])
+        with TemporaryDirectory() as folder:
+            target = Path(folder)
+            (target / "good.json").write_text(json.dumps(control), encoding="utf-8")
+            candidate = target / "candidate.json"
+            candidate.write_text(json.dumps(credited), encoding="utf-8")
+            with patch.object(build, "ARTICLES", target), \
+                    patch.object(build, "config", return_value=({**settings, "publication_enabled": True}, url)):
+                self.assertEqual(len(build.read_posts(now)), 2)
+                for change in ({"source_page": "https://[bad-url"}, {"license_url": "https://example.invalid:bad/"},
+                               {"license": ["malformed"]}, {"source": 42}, {"attribution": None}):
+                    record = json.loads(json.dumps(credited))
+                    row = next(r for r in record["image_sources"] if (r.get("license") or "").upper().startswith("CC-BY"))
+                    row.update(change)
+                    candidate.write_text(json.dumps(record), encoding="utf-8")
+                    with self.subTest(field=next(iter(change))):
+                        self.assertEqual([post["slug"] for post in build.read_posts(now)], [control["slug"]])
+
     def test_non_attribution_license_does_not_change_article(self):
         body = '<figure><img src="/assets/science/example.jpg"></figure>'
         for license_name in (None, "CC0-1.0", "Editorial use only"):
