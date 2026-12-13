@@ -1,6 +1,6 @@
 """Build a private catalogue from films linked to complete Wikimedia Commons videos."""
 import json
-from datetime import date
+from datetime import date, datetime
 from itertools import islice
 from pathlib import Path
 import re
@@ -10,7 +10,7 @@ from urllib.parse import quote, unquote, urlencode, urlsplit
 
 from .editorial_http import Blocked, ProviderError, request
 from .editorial_cinema import (MIN_RELEASE_YEAR, archive_film_identity, archive_source_record, eligible_year,
-                               verify_original_year)
+                               verify_original_year, wikidata_entity_id)
 from .editorial_images import decode_candidate
 from .editorial_memory import digest
 
@@ -49,13 +49,21 @@ def linked_films(property_id):
     for row in bindings[:MAX_LINKS]:
         if not isinstance(row, dict):
             continue
-        qid = _field(row, "film").rsplit("/", 1)[-1]
+        qid = wikidata_entity_id(row.get("film"))
         original, link = _field(row, "title"), _field(row, "video")
-        year = _field(row, "release")[:4]
-        if (re.fullmatch(r"Q[1-9][0-9]*", qid) and original and link
-                and re.fullmatch(r"[0-9]{4}", year) and eligible_year(int(year))):
+        release = _field(row, "release")
+        if re.fullmatch(r"[0-9]{4}", release):
+            year = int(release)
+        elif re.match(r"[0-9]{4}-[0-9]{2}-[0-9]{2}(?:T|$)", release):
+            try:
+                year = datetime.fromisoformat(release).year
+            except ValueError:
+                continue
+        else:
+            continue
+        if qid and original and link and eligible_year(year):
             yield qid, link, {"title": _field(row, "ru") or original,
-                              "original_title": original, "year": int(year)}
+                              "original_title": original, "year": year}
 
 
 def film_links():

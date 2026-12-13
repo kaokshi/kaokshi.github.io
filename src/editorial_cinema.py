@@ -42,6 +42,17 @@ def eligible_year(year):
     return type(year) is int and MIN_RELEASE_YEAR <= year <= date.today().year
 
 
+def wikidata_entity_id(binding):
+    """Use a Wikidata entity URI, not an arbitrary identifier with a Q-number suffix."""
+    if not isinstance(binding, dict) or binding.get("type", "uri") != "uri":
+        return None
+    value = binding.get("value")
+    if not isinstance(value, str):
+        return None
+    match = re.fullmatch(r"https?://www\.wikidata\.org/entity/(Q[1-9][0-9]*)", value)
+    return match[1] if match else None
+
+
 def verify_original_year(year, film):
     years = film.get("years")
     if not isinstance(years, list) or not years or any(type(value) is not int for value in years):

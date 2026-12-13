@@ -32,6 +32,19 @@ class ArchiveSourceRecoveryTests(unittest.TestCase):
     def frames(data):
         return [(100 + n, str(n), data + bytes([n])) for n in range(12)]
 
+    def test_only_wikidata_entities_and_real_release_years_reach_archive_lookup(self):
+        rows = [self.binding(11), {**self.binding(12), "film": {"value": "https://other.invalid/entity/Q12"}},
+                {**self.binding(13), "film": {"type": "literal", "value": "http://www.wikidata.org/entity/Q13"}},
+                {**self.binding(14), "film": {"value": "Q14"}},
+                {**self.binding(15), "release": {"value": "2024-not-a-release"}},
+                {**self.binding(16), "release": {"value": "2024-02-31T12:00:00Z"}},
+                {**self.binding(18), "release": {"value": "2025-W01-1"}},
+                {**self.binding(17), "film": {"type": "uri", "value": "https://www.wikidata.org/entity/Q17"},
+                 "release": {"value": "2024"}}]
+        data = json.dumps({"results": {"bindings": rows}}).encode()
+        with patch.object(catalogue, "request", return_value=data):
+            self.assertEqual(list(catalogue.film_links()), [self.candidate(11), self.candidate(17)])
+
     def test_partial_wikidata_rows_leave_both_healthy_films_available(self):
         first, second = self.binding(11), self.binding(12)
         second["ru"] = {"value": "Пример 12"}

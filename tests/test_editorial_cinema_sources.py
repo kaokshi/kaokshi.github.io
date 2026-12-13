@@ -574,6 +574,63 @@ class CommonsThumbnailTests(unittest.TestCase):
         self.assertEqual(len(attempts), MAX_CANDIDATES)
 
 
+class PressIdentityTests(unittest.TestCase):
+    @staticmethod
+    def resolve(rows, year=2024):
+        from src.editorial_cinema_press import wikidata_film
+
+        raw = json.dumps({"results": {"bindings": rows}}).encode()
+        return wikidata_film("Test fixture Alpha", year, fetch=Mock(return_value=raw))
+
+    def test_press_identity_accepts_one_consistent_match_not_the_last_result(self):
+        row = {"film": {"type": "uri", "value": "https://www.wikidata.org/entity/Q11"}, "y": {"value": "2024"}}
+        local = {**row, "ru": {"value": "Фильм"}}
+        self.assertEqual(self.resolve([row]), ("Q11", "Test fixture Alpha", 2024))
+        self.assertEqual(self.resolve([local, local]), ("Q11", "Фильм", 2024))
+        for conflict in ({"film": {"value": "http://www.wikidata.org/entity/Q12"}},
+                         {"ru": {"value": "Другой фильм"}}, {"y": {"value": "2022"}}):
+            other = {**local, **conflict}
+            with self.subTest(field=next(iter(conflict))):
+                self.assertIsNone(self.resolve([local, other], year=None))
+                self.assertIsNone(self.resolve([other, local], year=None))
+
+    def test_no_truncated_year_foreign_entity_or_malformed_local_title(self):
+        row = {"film": {"value": "http://www.wikidata.org/entity/Q11"}, "y": {"value": "2024"}}
+        for change in ({"film": {"value": "https://other.invalid/entity/Q11"}},
+                       {"film": {"value": "Q11"}}, {"y": {"value": "2023"}}, {"y": {"value": 2024.5}},
+                       {"ru": {"value": ["not a title"]}}, {"ru": {"value": " "}}, {"ru": None}):
+            with self.subTest(field=next(iter(change))):
+                self.assertIsNone(self.resolve([{**row, **change}]))
+        for malformed in (None, {}, [None], [row, None], [], [row, row, row, row]):
+            with self.subTest(rows=malformed):
+                self.assertIsNone(self.resolve(malformed))
+
+    def test_conflicting_release_years_never_start_image_downloads(self):
+        from src import editorial_cinema_press as press
+
+        url = "https://" + press.DISNEY_PRESS + "/gallery/test"
+        page = "<h1>Test fixture Alpha</h1>" + "".join(
+            f'<li data-id="{i}" aria-label="Slide: Scene © 2024">'
+            f'<img src="https://lumiere-a.akamaihd.net/v1/images/{i}.jpg" alt="Scene">'
+            for i in range(7))
+        rows = [{"film": {"value": "http://www.wikidata.org/entity/Q11"}, "y": {"value": y}}
+                for y in ("2022", "2024")]
+        calls = []
+
+        def fetch(address, domains, **kwargs):
+            calls.append(address)
+            if address == url:
+                return page.encode()
+            self.assertTrue(address.startswith(press.QUERY + "?"))
+            return json.dumps({"results": {"bindings": rows}}).encode()
+
+        known = {"Q10"}
+        with patch.object(press, "gallery_urls", return_value=[url]):
+            self.assertEqual(list(press.press_films(known, fetch=fetch, decode=Mock())), [])
+        self.assertEqual(known, {"Q10"})
+        self.assertEqual(len(calls), 2)
+
+
 class PressBackoffTests(unittest.TestCase):
     def refresh(self, refused, at=1, *, stop=True):
         from collections import Counter
