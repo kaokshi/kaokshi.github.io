@@ -4,13 +4,14 @@ import zipfile
 from xml.sax.saxutils import escape
 from src.zen_dzen_xlsx import HEADERS, CHANNELS, import_report
 
-def fixture(channel="science", duplicate=False, wrong_total=False, extra=None, start="2026-11-25", end="2026-11-25"):
+def fixture(channel="science", duplicate=False, wrong_total=False, extra=None, start="2026-11-25", end="2026-11-25", all_only=False):
     out=io.BytesIO()
     with zipfile.ZipFile(out,"w") as z:
-        z.writestr("xl/workbook.xml", '<workbook xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="Статистика" r:id="r1"/><sheet name="Дзен" r:id="r2"/>'+(f'<sheet name="{extra}" r:id="r3"/>' if extra else '')+'</sheets></workbook>')
+        z.writestr("xl/workbook.xml", '<workbook xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="Статистика" r:id="r1"/>'+('' if all_only else '<sheet name="Дзен" r:id="r2"/>')+''+(f'<sheet name="{extra}" r:id="r3"/>' if extra else '')+'</sheets></workbook>')
         z.writestr("xl/_rels/workbook.xml.rels", '<Relationships><Relationship Id="r1" Target="worksheets/sheet1.xml"/><Relationship Id="r2" Target="worksheets/sheet2.xml"/>'+('<Relationship Id="r3" Target="worksheets/sheet3.xml"/>' if extra else '')+'</Relationships>')
         if extra: z.writestr("xl/worksheets/sheet3.xml", '<worksheet><sheetData><row><c r="Z99" t="inlineStr"><is><t>not parsed</t></is></c></row></sheetData></worksheet>')
         for i, n in ((1,12),(2,9)):
+            if all_only and i == 2: continue
             plat="Все платформы" if i==1 else "Дзен"
             total=["Всего",plat,None,None,None,10,2,1,3,0,4,1][:n]
             row=[46349.2,plat,"Статья","Synthetic fixture","https://dzen.ru/media/id/"+"a"*24+"/"+"b"*24,10,2,1,3,0,0,1][:n]
@@ -28,6 +29,18 @@ def fixture(channel="science", duplicate=False, wrong_total=False, extra=None, s
     return out.getvalue()
 
 class ImportTest(unittest.TestCase):
+    def test_daily_aggregate_without_platform(self):
+        from src.zen_dzen_sync_import import compact_report
+        data = fixture(all_only=True)
+        with self.assertRaisesRegex(ValueError, "missing_sheet"):
+            import_report(data, "science", "a"*24)
+        with self.assertRaisesRegex(ValueError, "channel_binding_mismatch"):
+            compact_report(data, "science", "c"*24)
+        row = compact_report(data, "science", "a"*24)
+        self.assertIsNone(row["dzen"])
+        self.assertEqual(row["all"]["impressions"], 10)
+
+
     def test_all_channels_and_separate_totals(self):
         for c in CHANNELS:
             r=import_report(fixture(c),c)

@@ -60,6 +60,25 @@ try {
  await page.getByRole("heading", {name: "Кадр за Кадром"}).waitFor();
  assert.equal(await page.getByRole("button", {name: "Обновить статистику"}).isEnabled(), true);
  assert.match(await page.locator("#dzen-sync-status").textContent(), /302 \/ 480 с/);
+ const sample=(end,opens)=>({start:end,end,dzen:{opens},all:{opens:opens+1}});
+ for(const [i,entry] of fixture.channels.entries()){
+  entry.daily=[sample("2026-11-24",10)];
+  if(i===2)entry.daily[0].dzen=null;
+  else entry.daily.push(sample("2026-11-26",5));
+ }
+ await page.reload();
+ await page.getByRole("button",{name:"Статистика",exact:true}).click();
+ const dates=page.locator(".day-controls select");
+ await dates.waitFor();
+ assert.equal(await dates.inputValue(),"2026-11-24");
+ const total=page.locator(".day-summary .day-grid strong").nth(1);
+ assert.equal(await total.innerText(),"33");
+ await page.getByText("Только Дзен",{exact:true}).click();
+ assert.equal(await total.innerText(),"20");
+ await page.getByLabel("Следующая доступная дата").click();
+ assert.equal(await total.innerText(),"10");
+ assert.equal(await page.locator(".day-grid [data-sign]").count(),0);
+ assert.match(await page.locator(".day-summary").innerText(),/каналов 2 из 3/);
  const background = await page.locator("body").evaluate(el => getComputedStyle(el).backgroundColor);
  await page.locator("#themetoggle").click();
  assert.notEqual(await page.locator("body").evaluate(el => getComputedStyle(el).backgroundColor), background);

@@ -397,3 +397,25 @@ test("the Studio watermark, not the runner date, sets the reporting day",async()
  assert.equal(reportDate("Данные в таблице за период по 31 декабря",Date.parse("2027-01-02T03:00:00Z")),"2026-12-31");
  assert.throws(()=>reportDate("Данные в таблице за период по 31 февраля",stamp));
 });
+
+test("daily snapshots collapse revisions without discarding other dates or importing period totals", async()=>{
+ const f=fixture();
+ await enroll(f);
+ const save=async(date,n)=>finish(f,"science",[{...report("science",n),start:date,end:date}]);
+ await save("2026-11-18",12);
+ await save("2026-11-19",13);
+ await save("2026-11-19",14);
+ await finish(f,"science",[report("science",15)]);
+ const result=(await f.body("status")).channels.find(row=>row.channel==="science");
+ assert.deepEqual(result.daily.map(r=>[r.end,r.dzen.impressions]),[["2026-11-19",14],["2026-11-18",12]]);
+ assert.equal(result.latest.dzen.impressions,15);
+});
+
+test("aggregate-only daily reports preserve missing Dzen metrics", async()=>{
+ const f=fixture();
+ await enroll(f);
+ await finish(f,"science",[{...report("science",12),start:day,end:day,dzen:null}]);
+ const row=(await f.body("status")).channels.find(c=>c.channel==="science").daily[0];
+ assert.equal(row.dzen,null);
+ assert.ok(Number.isFinite(row.all.opens));
+});

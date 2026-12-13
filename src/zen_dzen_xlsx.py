@@ -112,7 +112,7 @@ def parse_sheet(rows, channel, name):
             "publications": [publications[k] for k in sorted(publications)],
             "total_minus_publication_sum": {k: totals[k]-sums[k] for k in keys}}
 
-def import_report(data, channel, expected_channel_id=None, *, period_days=1):
+def import_report(data, channel, expected_channel_id=None, *, period_days=1, allow_all_only=False):
     """Import one Studio workbook.
 
     `period_days` is the exact window the owner asked to see. A report whose
@@ -152,10 +152,15 @@ def import_report(data, channel, expected_channel_id=None, *, period_days=1):
                 continue
             sheets[name] = parse_sheet(cells(xml(z, "xl/"+target), strings), channel, name)
         sheets.pop("__extra__", None)
+        # Some daily exports have only aggregate traffic. Never infer the
+        # Dzen metrics or relax the channel binding on these workbooks.
+        if (allow_all_only and period_days == 1 and expected_channel_id
+                and set(sheets) == {"Статистика"}):
+            sheets["Дзен"] = None
         if set(sheets) != {"Статистика", "Дзен"}:
             raise ValueError("missing_sheet")
     main, platform = sheets["Статистика"], sheets["Дзен"]
-    if any(main[k] != platform[k] for k in ("start", "end", "channel_id")):
+    if platform is not None and any(main[k] != platform[k] for k in ("start", "end", "channel_id")):
         raise ValueError("sheet_identity_mismatch")
     if expected_channel_id is not None and main["channel_id"] != expected_channel_id:
         raise ValueError("channel_binding_mismatch")

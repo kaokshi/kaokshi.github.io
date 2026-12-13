@@ -48,6 +48,12 @@ try{
   await page.locator("#home [data-open-tab=finance]").click();
   await page.waitForFunction(()=>document.querySelector("#solar-budget").hidden);
   await page.locator("[data-tab=analytics]").click();
+  assert.equal(await page.locator(".day-summary [data-sign=up]").textContent(),"+2");
+  await page.getByLabel("Предыдущая доступная дата").click();
+  assert.equal(await page.locator(".day-controls select").inputValue(),"2026-01-01");
+  await page.getByLabel("Следующая доступная дата").click();
+  await page.getByText("Все платформы",{exact:true}).click();
+  await page.getByText(/Динамика до выбранной/).click();
   await page.locator(".solar-plot").getByText("Подписки · все источники").click();
   assert.equal(await page.locator(".solar-bars button").count(),2);
   await page.locator("[data-tab=articles]").click();
