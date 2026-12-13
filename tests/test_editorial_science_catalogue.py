@@ -224,6 +224,116 @@ class ScienceCatalogueTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             angle_for(candidate, "token", None, lambda model, prompt: truncated)
 
+    @staticmethod
+    def draft_candidate():
+        return {"publisher_title": "Fixture", "angle_source": "Source material " * 50,
+                "source_page": "https://science.nasa.gov/synthetic",
+                "sources": ["https://science.nasa.gov/synthetic", "https://www.nps.gov/other"], "photos": 3}
+
+    @staticmethod
+    def model_reply():
+        payload = {"title": "Почему Марс красный",
+                   "angle": "Железо в пыли окисляется, и именно это окрашивает поверхность Марса в красно-бурый цвет."}
+        return {"choices": [{"finish_reason": "stop", "message": {"content": json.dumps(payload)}}]}
+
+    def test_storage_errors_or_invalid_revision_stop_before_the_first_model_call(self):
+        from src.editorial_zen_cloud import StorageUnavailable
+        ask = Mock(side_effect=AssertionError("paid angle"))
+        for previous in (None, (b"data", None), (None, "sha"), (b"initial", "incorrect")):
+            store = Mock()
+            store.read.return_value = previous
+            with (patch("src.editorial_science_catalogue.build_candidates", return_value=[self.draft_candidate()]),
+                  self.assertRaisesRegex(Blocked, "science_catalogue_revision_invalid")):
+                refresh_catalogue(DOMAINS, token="fixture", ask=ask, open_store=lambda: store)
+            store.write.assert_not_called()
+        store.read.side_effect = StorageUnavailable("cloud_storage_unavailable")
+        with (patch("src.editorial_science_catalogue.build_candidates", return_value=[self.draft_candidate()]),
+              self.assertRaises(StorageUnavailable)):
+            refresh_catalogue(DOMAINS, token="fixture", ask=ask, open_store=lambda: store)
+        store.write.assert_not_called()
+        ask.assert_not_called()
+
+    def test_cas_conflict_keeps_the_competing_edit_without_replaying_the_model(self):
+        from src.editorial_zen_cloud import Conflict, blob_sha
+
+        store = Mock()
+        current = b"before"
+
+        def read(name):
+            return current, blob_sha(current)
+
+        def ask(model, prompt):
+            nonlocal current
+            current = b"competing edit"
+            return self.model_reply()
+
+        def write(name, data, previous):
+            nonlocal current
+            if previous != blob_sha(current):
+                raise Conflict("cloud_compare_and_swap_conflict")
+            current = data
+            return blob_sha(data)
+
+        store.read.side_effect = read
+        store.write.side_effect = write
+        model = Mock(side_effect=ask)
+        with (patch("src.editorial_science_catalogue.build_candidates", return_value=[self.draft_candidate()]),
+              self.assertRaisesRegex(Conflict, "cloud_compare_and_swap_conflict")):
+            refresh_catalogue(DOMAINS, token="fixture", ask=model, open_store=lambda: store)
+        self.assertEqual(current, b"competing edit")
+        self.assertEqual(model.call_count, 1)
+        store.read.assert_called_once_with("sources/science.json")
+        store.write.assert_called_once()
+        self.assertEqual(store.write.call_args.args[2], blob_sha(b"before"))
+
+    def test_new_and_unchanged_catalogues_use_one_verified_read_each(self):
+        from src.editorial_zen_cloud import blob_sha
+        store = Mock()
+        store.read.return_value = (None, None)
+        store.write.side_effect = lambda name, data, previous: blob_sha(data)
+        ask = Mock(return_value=self.model_reply())
+        with patch("src.editorial_science_catalogue.build_candidates", return_value=[self.draft_candidate()]):
+            report = refresh_catalogue(DOMAINS, token="fixture", ask=ask, open_store=lambda: store)
+            store.write.assert_called_once()
+            name, raw, revision = store.write.call_args.args
+            self.assertEqual(name, "sources/science.json")
+            self.assertIsNone(revision)
+            self.assertEqual(set(json.loads(raw)[0]), {"title", "angle", "sources"})
+            store.read.return_value = raw, blob_sha(raw)
+            self.assertEqual(refresh_catalogue(DOMAINS, token="fixture", ask=ask, open_store=lambda: store), report)
+        self.assertEqual(store.read.call_count, 2)
+        self.assertEqual(store.write.call_count, 1)
+
+    def test_dry_empty_or_refused_discovery_never_opens_the_store(self):
+        open_store = Mock(side_effect=AssertionError("storage touched"))
+        ask = Mock(side_effect=AssertionError("paid angle"))
+        for token, sender, candidates in ((None, ask, [self.draft_candidate()]),
+                                          ("", ask, [self.draft_candidate()]),
+                                          ("   ", ask, [self.draft_candidate()]),
+                                          ("fixture", None, [self.draft_candidate()]), ("fixture", ask, [])):
+            with patch("src.editorial_science_catalogue.build_candidates", return_value=candidates):
+                report = refresh_catalogue(DOMAINS, token=token, ask=sender, open_store=open_store)
+                self.assertEqual(report["written"], 0)
+        with (patch("src.editorial_science_catalogue.build_candidates", side_effect=Blocked("refused")),
+              self.assertRaisesRegex(Blocked, "refused")):
+            refresh_catalogue(DOMAINS, token="fixture", ask=ask, open_store=open_store)
+        ask.assert_not_called()
+        open_store.assert_not_called()
+
+    def test_rerun_guard_only_blocks_a_paid_workflow_attempt(self):
+        from src.editorial_science_catalogue import main
+        with (patch("src.editorial_zen_cloud.GitHubStore", side_effect=AssertionError("storage")),
+              patch("src.editorial_routerai.call", side_effect=AssertionError("paid angle")),
+              patch("src.editorial_science_catalogue.build_candidates", return_value=[self.draft_candidate()]) as build,
+              patch("builtins.print")):
+            with (patch.dict("os.environ", {"GITHUB_RUN_ATTEMPT": "2", "ROUTERAI_API_KEY": "fixture"}),
+                  self.assertRaisesRegex(Blocked, "repeated_workflow_attempt_disabled")):
+                main()
+            build.assert_not_called()
+            with patch.dict("os.environ", {"GITHUB_RUN_ATTEMPT": "2", "ROUTERAI_API_KEY": ""}):
+                main()
+            build.assert_called_once()
+
     def test_the_catalogue_is_stored_privately_and_keeps_the_topic_contract(self):
         rows = [{"title": "Почему Марс красный", "angle": "Железо окисляется.",
                  "sources": ["https://science.nasa.gov/solar-system/mars/"], "photos": 4}]

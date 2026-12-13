@@ -27,6 +27,7 @@ from .editorial_review import ExtractSource, source_reader, sources
 from .editorial_routerai_two_articles import photo_queries
 
 DOMAINS = "config/editorial_production.json"
+CATALOGUE_PATH = "sources/science.json"
 
 # Primary sources already approved for the science channel. Each entry names
 # the publisher page that carries the topic and the second page that confirms
@@ -325,7 +326,7 @@ def angle_for(candidate, token, model, ask):
     return {"title": row["title"].strip(), "angle": row["angle"].strip()}
 
 
-def refresh_catalogue(domains, token=None, ask=None, source_list=SOURCES, model=None):
+def refresh_catalogue(domains, token=None, ask=None, source_list=SOURCES, model=None, *, open_store=None):
     """Rebuild the science catalogue from verified sources.
 
     With a provider transport the editorial model writes the Russian topic and
@@ -333,9 +334,20 @@ def refresh_catalogue(domains, token=None, ask=None, source_list=SOURCES, model=
     the catalogue is not rewritten, because a Russian topic is editorial
     content and must not be written by hand.
     """
-    candidates = build_candidates(domains, source_list, for_replacement=ask is not None and token is not None)
-    if ask is None or token is None:
+    paid = ask is not None and isinstance(token, str) and bool(token.strip())
+    candidates = build_candidates(domains, source_list, for_replacement=paid)
+    if not paid or not candidates:
         return {"candidates": len(candidates), "written": 0, "topics": []}
+    # Check the private destination after discovery, but before any model
+    # calls. A competing edit during generation must win the final CAS.
+    if open_store is not None:
+        from .editorial_zen_cloud import blob_sha
+        store = open_store()
+        previous = store.read(CATALOGUE_PATH)
+        if (not isinstance(previous, tuple) or len(previous) != 2 or
+                (previous != (None, None) and
+                 (not isinstance(previous[0], bytes) or previous[1] != blob_sha(previous[0])))):
+            raise Blocked("science_catalogue_revision_invalid")
     topics = []
     for candidate in candidates:
         try:
@@ -343,12 +355,14 @@ def refresh_catalogue(domains, token=None, ask=None, source_list=SOURCES, model=
         except (ValueError, KeyError, TypeError, IndexError):
             continue
         topics.append({**candidate, **angle})
+    if topics and open_store is not None:
+        store_catalogue(store, topics, previous=previous)
     return {"candidates": len(candidates), "written": len(topics),
             "topics": [{"title": row["title"], "angle": row["angle"],
                          "sources": row["sources"], "photos": row["photos"]} for row in topics]}
 
 
-def store_catalogue(store, topics, name="sources/science.json"):
+def store_catalogue(store, topics, name=CATALOGUE_PATH, *, previous=None):
     """Publish the verified topics into the private store.
 
     The catalogue holds editorial topic material, so it stays in the private
@@ -360,23 +374,27 @@ def store_catalogue(store, topics, name="sources/science.json"):
     payload = json.dumps([{"title": row["title"], "angle": row["angle"],
                            "sources": row["sources"]} for row in topics],
                          ensure_ascii=False, sort_keys=True).encode()
-    raw, rev = store.read(name)
+    raw, rev = store.read(name) if previous is None else previous
     if raw == payload:
         return {"written": len(topics), "changed": False}
     store.write(name, payload, rev)
     return {"written": len(topics), "changed": True}
 
 
-if __name__ == "__main__":
+def main():
     import os
 
     from .editorial_routerai import call
     from .editorial_routerai_two_articles import chat_payload
     from .editorial_zen_cloud import GitHubStore
 
-    configuration = json.loads(open(DOMAINS, encoding="utf-8").read())
-    domains = configuration["science_source_domains"]
-    api_key = os.environ.get("ROUTERAI_API_KEY")
+    api_key = os.environ.get("ROUTERAI_API_KEY", "")
+    # A GitHub rerun cannot prove which replies were already charged before
+    # a failed save. Dry discovery and a separate, new run remain available.
+    if api_key.strip() and os.environ.get("GITHUB_RUN_ATTEMPT", "1") != "1":
+        raise Blocked("repeated_workflow_attempt_disabled")
+    with open(DOMAINS, encoding="utf-8") as config:
+        domains = json.load(config)["science_source_domains"]
 
     model = "anthropic/claude-sonnet-5.5"
 
@@ -384,11 +402,11 @@ if __name__ == "__main__":
         return call("/chat/completions", api_key,
                     {"model": model, **chat_payload(prompt, 600, "off")}, timeout=120)
 
-    report = refresh_catalogue(domains, token=api_key,
-                               ask=ask if api_key else None, model=model)
-    if report["written"]:
-        store_catalogue(GitHubStore(os.environ["EDITORIAL_PRIVATE_TOKEN"]), report["topics"])
+    report = refresh_catalogue(domains, token=api_key, ask=ask if api_key else None, model=model,
+                               open_store=lambda: GitHubStore(os.environ.get("EDITORIAL_PRIVATE_TOKEN")))
     print(json.dumps({"candidates": report["candidates"], "written": report["written"],
                       "publication_authorized": False}, ensure_ascii=False))
 
 
+if __name__ == "__main__":
+    main()
