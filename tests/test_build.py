@@ -24,6 +24,28 @@ class WebsiteTest(unittest.TestCase):
     def test_date_requires_timezone(self):
         with self.assertRaises(ValueError):
             build.parse_date("2026-12-01T20:00:00")
+    def test_page_keeps_one_heading_with_or_without_an_embedded_title(self):
+        import tempfile
+        from unittest.mock import patch
+        now = datetime(2026, 12, 12, tzinfo=timezone.utc)
+        title = 'Fixture & "title"'
+        text = "<p>Unique synthetic paragraph.</p>"
+        for heading in ("", "<h1>Fixture &amp; &quot;title&quot;</h1>",
+                        '  <H1 id="embedded">Fixture &amp; <em>"title"</em></H1>'):
+            original = heading + text
+            record = {"channel": "science", "slug": "fixture",
+                      "title": title, "date": now, "path": "/science/fixture/",
+                      "body_html": original, "image_files": []}
+            with self.subTest(heading=heading), tempfile.TemporaryDirectory() as folder, \
+                    patch.object(build, "OUT", Path(folder)), \
+                    patch.object(build, "read_posts", return_value=[record]):
+                build.build(now=now)
+                page = (Path(folder) / "science/fixture/index.html").read_text(encoding="utf-8")
+                self.assertEqual(page.lower().count("<h1"), 1)
+                self.assertIn(heading or "<h1>Fixture &amp; &quot;title&quot;</h1>", page)
+                self.assertIn('<div class="article-body">' + original + '</div>', page)
+                self.assertEqual(record["body_html"], original)
+
     def test_build_produces_three_valid_rss(self):
         build.build(datetime(2026,11,19,tzinfo=timezone.utc))
         for key in build.CHANNELS:
