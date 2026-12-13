@@ -7,7 +7,6 @@ item by its English label and the year in the gallery copyright line. Every stil
 is downloaded, decoded and pinned by SHA-256; rights stay "not_checked" in the
 private package exactly as for the existing press stills.
 """
-from collections import Counter
 from html import unescape
 import json
 import re
@@ -15,7 +14,7 @@ from urllib.parse import urlencode, urlsplit
 
 from .editorial_cinema import (DISNEY_IMAGE_CDN, DISNEY_PRESS, SEARCHLIGHT_IMAGE_CDN, SEARCHLIGHT_PRESS,
                                eligible_year, press_scene_candidate, review_source_urls, searchlight_still_asset,
-                               wikidata_entity_id)
+                               still_title_consistent, wikidata_entity_id)
 from .editorial_http import Blocked, ProviderError, check_url, request
 from .editorial_memory import digest
 from .editorial_no_repeat import cinema_search_key
@@ -56,6 +55,7 @@ def searchlight_stills(film, fetch=request, decode=None, *, capture=None, limit=
         asset = unescape(asset)
         label = " ".join(unescape(re.sub(r"<[^>]+>", "", label)).split())
         if (asset in seen or film_ref not in " " + cinema_search_key(label) + " "
+                or not still_title_consistent(title, label, film["year"], cast=True)
                 or not re.search(rf"©\s*{film['year']}\b", label)
                 or re.search(r"on (?:the )?set", label, re.I)
                 or not press_scene_candidate(asset, label)):
@@ -135,17 +135,19 @@ def parse_gallery(html):
     if not title:
         return None
     slides = SLIDE.findall(html)
-    years = Counter(int(y) for _, caption, _, _ in slides
-                    for y in re.findall(r"©\s*((?:19|20)\d{2})", unescape(caption)))
+    years = {int(y) for _, caption, _, _ in slides
+             for y in re.findall(r"©\s*((?:19|20)\d{2})", unescape(caption))}
     # Different release years in a combined gallery are ambiguous. A majority
     # vote does not establish that the remaining stills belong to this film.
     if len(years) > 1:
         return None
+    year = next(iter(years), None)
     stills = []
     for ident, caption, src, alt in slides:
         src, caption, alt = unescape(src), unescape(caption), unescape(alt)
         name = urlsplit(src).path.rsplit("/", 1)[-1]
         if (NOT_STILL.search(" ".join((caption, alt, name))) or not press_scene_candidate(src, caption, alt)
+                or not still_title_consistent(title, caption, year) or not still_title_consistent(title, alt, year)
                 or name.lower().endswith(".png")
                 or not landscape(src)):
             continue
@@ -153,7 +155,7 @@ def parse_gallery(html):
     unique = list({row["asset_url"]: row for row in stills}.values())
     if len(unique) < 7:
         return None
-    return {"original_title": title, "year": years.most_common(1)[0][0] if years else None, "stills": unique}
+    return {"original_title": title, "year": year, "stills": unique}
 
 
 # The galleries belong to Disney UK Press, so the film must be produced or distributed

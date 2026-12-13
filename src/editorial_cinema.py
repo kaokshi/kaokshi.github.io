@@ -9,7 +9,7 @@ from urllib.parse import unquote, urlencode, urlsplit
 
 from .editorial_commons_images import PlainText
 from .editorial_memory import digest, read_json
-from .editorial_no_repeat import normalize
+from .editorial_no_repeat import cinema_search_key, normalize
 from .editorial_http import Blocked, ProviderError, check_url, request
 from .editorial_review import sources
 from .movie_autonomous_research import (FILM_CLASSES, WIKIDATA_API, claim_ids, fetch_json, label,
@@ -346,6 +346,42 @@ NON_SCENE_MARKER = re.compile(
     r"on[ _-](?:the[ _-])?set|premiere|press[ _-]conference|making[ _-]of|bts)(?![a-z0-9])",
     re.I,
 )
+
+
+_STILL_TITLE = re.compile(r"\b(?:stills? (?:from|of)|frame from|screen[ -]?(?:shot|cap|grab) from|"
+                          r"(?:кино)?кадр из (?:кино)?фильма)\b|(?:film|movie) still\s*:", re.I)
+_STILL_PART = re.compile(r"(?:[0-9]{1,3}|ii|iii|iv|vi{0,3}|ix|xi{0,3}|part|chapter|episode|vol(?:ume)?|"
+                         r"часть|глава|эпизод|том)\b")
+_STILL_CREDIT = re.compile(r"©|\||\b(?:photo(?:graph)?s? by|courtesy of|copyright)\b|"
+                           r"[,;]\s*(?:with|featuring|starring|directed by|с участием)\b", re.I)
+
+
+def still_title_consistent(title, caption, year=None, *, cast=False):
+    """Check a named film, not just a prefix shared with a sequel, on discovery only."""
+    expected = cinema_search_key(title)
+    if not expected or not isinstance(caption, str):
+        return False
+    label = " ".join(unicodedata.normalize("NFKC", caption).split())
+    if not cast:
+        marker = _STILL_TITLE.search(label)
+        if not marker:
+            # Neutral descriptions are fine; an explicit part number after
+            # the title is not (e.g. "North II (2024), film still").
+            tail = (" " + cinema_search_key(label) + " ").partition(" " + expected + " ")[2]
+            return not _STILL_PART.match(tail)
+        label = label[marker.end():]
+        if _STILL_TITLE.search(label):
+            return False
+    subject = _STILL_CREDIT.split(label, maxsplit=1)[0].strip()
+    if type(year) is int:
+        subject = re.sub(rf"\s+(?:\({year}\)|\[{year}\])[.,;]?$", "", subject)
+    name = cinema_search_key(subject)
+    if cast:
+        return (" " + name).endswith(" in " + expected)
+    prefixes = ["", "the film ", "the movie "]
+    if type(year) is int:
+        prefixes.extend((f"the {year} film ", f"the {year} movie "))
+    return any(name == prefix + expected for prefix in prefixes)
 
 
 def press_scene_candidate(asset_url, *labels):
