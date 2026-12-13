@@ -304,7 +304,8 @@ def reviewed_source(row, film):
 
 def registered_stills(film, registry):
     return [row for row in registry.get(film["qid"], {}).get("stills", [])
-            if isinstance(row, dict)
+            if isinstance(row, dict) and isinstance(row.get("source_type"), str)
+            and isinstance(row.get("sha256"), str)
             and row.get("qid", film["qid"]) == film["qid"]
             and row.get("film_id", film["qid"]) == film["qid"]
             and row.get("year") == film["year"] and row.get("original_title") == film["original_title"]
