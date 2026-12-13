@@ -8,13 +8,13 @@ import io
 import json
 import re
 from time import monotonic
-from urllib.parse import urlencode
+from urllib.parse import urlencode, urlsplit
 
 from . import editorial_commons_images as commons
 from .editorial_cinema import (COMMONS_DOMAINS, CinemaAssets, eligible_year, has_usable_stills, press_scene_candidate,
                                recent_releases, registered_press_ids, registered_stills, reviewed_source)
 from .editorial_cinema_press import searchlight_stills
-from .editorial_http import Blocked, check_url, request
+from .editorial_http import Blocked, ProviderError, check_url, request
 from .editorial_images import LICENSES, NONPHOTO, RESTRICTED, decode_candidate
 from .editorial_memory import digest
 from .editorial_no_repeat import normalize
@@ -133,51 +133,74 @@ def supplement(session, registry, pending, *, fetch=None):
     transport = fetch or request
     failures = (Blocked, KeyError, TypeError, AttributeError, IndexError, ValueError, OSError)
 
+    stopped = set()
+
     def bounded(url, domains, **kwargs):
         left = deadline - monotonic()
         if left <= 0:
             raise Blocked("cinema_discovery_deadline")
         kwargs["timeout"] = min(left, kwargs.get("timeout", 8))
-        return transport(url, domains, **kwargs)
+        host = urlsplit(url).hostname
+        if host in stopped:
+            raise Blocked("cinema_provider_stopped")
+        try:
+            return transport(url, domains, **kwargs)
+        except ProviderError as exc:
+            if exc.stop:
+                stopped.add(host)
+            raise
 
     def unused(rows):
         choices = [{"qid": qid, "title": v["title"], "original_title": v["original_title"], "year": v["year"]}
                    for qid, v in rows.items()]
-        return session.cinema_unused_options(choices) if choices else []
+        return session.cinema_unused_options(choices, include_archive=True) if choices else []
 
     # Optional public QIDs in an order select candidates without sending the
     # owner's instructions outside the project. Otherwise use the existing
     # catalogue and, only on exhaustion, Wikidata recent releases.
     requested = list(dict.fromkeys(re.findall(r"\bQ[1-9][0-9]{0,14}\b", session.instructions)))[:MAX_FILMS_PER_PLAN]
-    remaining = [q for q in requested if q not in registry and q not in pending]
-    choices = unused(pending)
-    if not choices and not remaining and unused(registry):
-        return
-    exhausted = not remaining and not choices
-    press_ids = []
-    if exhausted:
-        # Seed verified public IDs from the existing press-kit register as
-        # well as fresh releases: most modern films have no Commons stills.
-        # Neither the local record nor a search hit bypasses Wikidata identity.
+
+    def resolve(qids):
+        if not qids:
+            return
+        try:
+            for qid, entry in wikidata_candidates(qids, bounded).items():
+                if qid not in registry:
+                    pending.setdefault(qid, entry)
+        except failures:
+            pass  # The existing private and press candidates remain usable.
+
+    def opportunities():
+        """Reserve a slot for discovery if all local candidates prove unusable."""
+        resolve([q for q in requested if q not in registry and q not in pending])
+        local = unused(pending)
+        local.sort(key=lambda r: (r["qid"] not in requested, -r["year"]))
+        available = bool(unused(registry))
+        # Defer public catalogue discovery until local repair has actually failed.
+        budget = MAX_FILMS_PER_PLAN if requested or available else MAX_FILMS_PER_PLAN - 1
+        tried = set()
+        for row in local[:budget]:
+            tried.add(row["qid"])
+            yield row, False
+        if requested or available or unused(registry) or monotonic() >= deadline:
+            return
         try:
             press_ids = registered_press_ids()
         except failures:
-            pass
-        remaining = list(press_ids)
+            press_ids = []
+        fresh = list(press_ids)
         try:
-            remaining.extend(r["qid"] for r in recent_releases(fetch=bounded)["films"])
+            fresh.extend(r["qid"] for r in recent_releases(fetch=bounded)["films"])
         except failures:
             pass
-    try:
-        for qid, entry in wikidata_candidates(remaining, bounded).items():
-            if qid not in registry:
-                pending.setdefault(qid, entry)
-    except failures:
-        pass  # The existing private and press candidates remain usable.
-    if remaining:
-        choices = unused(pending)
-    choices.sort(key=lambda r: (r["qid"] not in requested, r["qid"] not in press_ids, -r["year"]))
-    for film in choices[:MAX_FILMS_PER_PLAN]:
+        fresh = [qid for qid in fresh if qid not in pending and qid not in registry]
+        resolve(fresh)
+        remaining = [row for row in unused(pending) if row["qid"] not in tried]
+        remaining.sort(key=lambda r: (r["qid"] not in press_ids, r["qid"] not in fresh, -r["year"]))
+        for row in remaining[:MAX_FILMS_PER_PLAN - len(tried)]:
+            yield row, True
+
+    for film, exhausted in opportunities():
         if monotonic() >= deadline:
             break
         qid = film["qid"]

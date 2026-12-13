@@ -799,8 +799,14 @@ class Session:
             self.save(key, json_bytes(registry))
         return registry
 
-    def cinema_unused_options(self, options):
+    def cinema_unused_options(self, options, *, include_archive=False):
         used = self.core.access(lambda c: c.title_history(self.article, "cinema"))
+        if include_archive:
+            # The planner also excludes the pre-ledger archive and reference index.
+            # A complete but already-covered kit must not stop new-film discovery.
+            titles = self.read("inputs/cinema-plan-titles.json")
+            if titles is not None:
+                used.extend(json.loads(titles))
         return [row for row in options if not topic_duplicate_reason("cinema", cinema_key(row), used)]
 
     def cinema_correction_options(self, film, options):

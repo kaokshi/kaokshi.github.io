@@ -14,7 +14,7 @@ from src.editorial_cinema import CinemaAssets, SEARCHLIGHT_MEDIA_ROOT, fetch_sti
 from src.editorial_cinema_catalogue import refresh_catalogue
 from src.editorial_cinema_press import parse_gallery
 from src.editorial_cinema_sources import merge_library, wikidata_candidates
-from src.editorial_http import Blocked
+from src.editorial_http import Blocked, ProviderError
 from src.editorial_images import decode_candidate
 from src.editorial_length import length_policy
 from src.editorial_memory import digest
@@ -98,10 +98,10 @@ class ReachedPlan(Exception):
     pass
 
 
-def plan(session, spend):
+def plan(session, spend, titles=()):
     with length_policy("v3"):
         evaluate_channel("cinema", spend, session.evidence, {"articles": {}}, None, Path("."),
-                         [], ([], []), None, checkpoints=session)
+                         [], (list(titles), []), None, checkpoints=session)
 
 
 class CinemaSourcesTest(unittest.TestCase):
@@ -134,6 +134,10 @@ class CinemaSourcesTest(unittest.TestCase):
         store.data["sources/cinema.json"] = json.dumps({ONE["qid"]: ONE}).encode()
         session = executor(store)
         def duplicate(url, *args, **kwargs):
+            if urlsplit(url).hostname == "query.wikidata.org":
+                return b'{"results":{"bindings":[]}}'
+            if urlsplit(url).hostname == "www.wikidata.org":
+                return b'{"entities":{}}'
             return jpg(0) if "upload.wikimedia.org" in url else api(url, *args, **kwargs)
         for transport in (duplicate, Blocked("http_429_quota_or_rate_limit")):
             spend = Mock(image_price=0)
@@ -195,6 +199,73 @@ class CinemaSourcesTest(unittest.TestCase):
             self.assertEqual([urlsplit(call.args[0]).hostname for call in transport.call_args_list],
                              ["query.wikidata.org", "www.wikidata.org"])
             self.assertTrue(all(call.kwargs["timeout"] <= 12 for call in transport.call_args_list))
+
+    def test_stalled_catalogue_reserves_one_of_three_slots_for_an_unused_fallback(self):
+        for archived in (False, True):
+            with self.subTest(archived=archived):
+                store = Store()
+                history = []
+                if archived:
+                    # An archive film needn't have a matching entry in the new ledger.
+                    entry, files = private_entry(ONE)
+                    store.data.update(files)
+                    store.data["sources/cinema-library.json"] = json.dumps({ONE["qid"]: entry}).encode()
+                    history = [f"{ONE['original_title']} ({ONE['year']})"]
+                else:
+                    stale = {f"Q6000200{i}": film(f"Q6000200{i}", f"Fixture missing {i}", 2025)
+                             for i in range(3)}
+                    store.data["sources/cinema.json"] = json.dumps(stale).encode()
+                session = executor(store)
+                session.save("inputs/cinema-plan-titles.json", json.dumps(history).encode())
+                queries = []
+
+                def fetch(url, *args, **kwargs):
+                    if urlsplit(url).hostname == "commons.wikimedia.org":
+                        query = parse_qs(urlsplit(url).query)["gsrsearch"][0]
+                        queries.append(query)
+                        if TWO["qid"] not in query:
+                            return b'{"query":{"pages":{}}}'
+                    return api(url, *args, **kwargs)
+
+                spend = Mock(image_price=0)
+                spend.chat.side_effect = ReachedPlan()
+                press = [TWO["qid"]] if archived else []
+                fresh = [] if archived else [{"qid": TWO["qid"]}]
+                with patch("src.editorial_cinema_sources.registered_press_ids", return_value=press), \
+                     patch("src.editorial_cinema_sources.recent_releases", return_value={"films": fresh}), \
+                     patch("src.editorial_cinema_sources.wikidata_candidates",
+                           side_effect=lambda ids, _: {TWO["qid"]: {**TWO, "stills": []}}
+                           if TWO["qid"] in ids else {}), \
+                     patch("src.editorial_cinema_sources.request", side_effect=fetch):
+                    with self.assertRaises(ReachedPlan):
+                        plan(session, spend, history)
+                self.assertEqual(len(queries), 1 if archived else 3)
+                self.assertEqual(len(set(queries)), len(queries))
+                prompt = spend.chat.call_args.args[3]
+                self.assertIn(TWO["qid"], prompt)
+                self.assertNotIn(ONE["qid"], prompt)
+                self.assertNotIn("Q6000200", prompt)
+                spend.chat.assert_called_once()
+
+    def test_throttled_origin_is_not_requested_again_in_the_same_search(self):
+        store = Store()
+        store.data["sources/cinema.json"] = json.dumps({ONE["qid"]: ONE, TWO["qid"]: TWO}).encode()
+        # Explicit IDs prevent broadening this failure to unrelated films.
+        session = executor(store, ONE["qid"] + " " + TWO["qid"])
+        attempts = []
+
+        def limited(url, *args, **kwargs):
+            if urlsplit(url).hostname == "upload.wikimedia.org":
+                attempts.append(url)
+                raise ProviderError("http_429_quota_or_rate_limit", stop=True)
+            return api(url, *args, **kwargs)
+        spend = Mock(image_price=0)
+        with patch("src.editorial_cinema_sources.request", side_effect=limited):
+            with self.assertRaisesRegex(UnsafeToTest, "cinema_verified_stills_unavailable"):
+                plan(session, spend)
+        self.assertEqual(len(attempts), 1)
+        spend.chat.assert_not_called()
+        self.assertIsNone(session.read("inputs/cinema-sources.json"))
 
     def test_press_kit_fallback_reaches_planner_once_per_image_and_never_persists_press_bytes(self):
         from src.editorial_routerai_two_articles import cached_still
