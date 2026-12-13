@@ -223,8 +223,9 @@ def refresh_catalogue(store, *, sources=None, extract=video_frames, verify=autho
     added = 0
     # Modern films from official press galleries first (owner decision 2026-11-29).
     # Used films stay in the catalogue; topic history excludes them at planning time.
+    shared_stop = False
     if press:
-        from .editorial_cinema_press import press_films
+        from .editorial_cinema_press import IdentityStopped, press_films
         known = set(rows)
         try:
             for qid, entry in press_films(known, limit=PRESS_PER_REFRESH):
@@ -232,10 +233,11 @@ def refresh_catalogue(store, *, sources=None, extract=video_frames, verify=autho
                     continue
                 rows[qid] = eligible[qid] = entry
                 added += 1
+        except IdentityStopped:
+            shared_stop = True
         except SOURCE_ERRORS:
             pass
     known = {entry.get("source_page") for entry in eligible.values()}
-    shared_stop = False
     for source_type, domains, discover, lookup in sources:
         if shared_stop or len(eligible) >= MAX_FILMS:
             break

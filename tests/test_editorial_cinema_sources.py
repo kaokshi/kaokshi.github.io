@@ -574,6 +574,117 @@ class CommonsThumbnailTests(unittest.TestCase):
         self.assertEqual(len(attempts), MAX_CANDIDATES)
 
 
+class PressBackoffTests(unittest.TestCase):
+    def refresh(self, refused, at=1, *, stop=True):
+        from collections import Counter
+        from src import editorial_cinema_press as press
+
+        counts = Counter()
+        base = "https://" + press.DISNEY_PRESS
+        page = "<h1>Test fixture Alpha</h1>" + "".join(
+            f'<li data-id="{i}" aria-label="Slide: Scene © 2024">'
+            f'<img src="https://lumiere-a.akamaihd.net/v1/images/{i}.jpg" alt="Scene">'
+            for i in range(9))
+        identity = {"film": {"value": "http://www.wikidata.org/entity/" + ONE["qid"]},
+                    "y": {"value": "2024"}}
+
+        def fetch(url, domains, **kwargs):
+            if url == press.SITEMAP:
+                return f"<loc>{base}/gallery-index.xml</loc>".encode()
+            if url == base + "/gallery-index.xml":
+                return "".join(f"<loc>{base}/gallery/test-{i}</loc>" for i in range(4)).encode()
+            if url.startswith(base + "/gallery/"):
+                key, raw = "gallery", page.encode()
+            elif url.startswith(press.QUERY + "?"):
+                key, raw = "identity", json.dumps({"results": {"bindings": [identity]}}).encode()
+            else:
+                self.assertEqual(urlsplit(url).hostname, press.DISNEY_IMAGE_CDN)
+                key, raw = "photo", url.encode()
+            counts[key] += 1
+            if key == refused and counts[key] == at:
+                raise ProviderError("http_429_quota_or_rate_limit" if stop else "connection_failed", stop=stop)
+            return raw
+
+        store, archive = Store(), Mock(return_value=[])
+        original = press.press_films
+        with patch.object(press, "press_films", side_effect=lambda known, **kw: original(
+                known, fetch=fetch, decode=lambda raw: None, **kw)):
+            result = refresh_catalogue(store, sources=(("commons_film", (), archive, None),), press=True)
+        records = json.loads(store.data.get("sources/cinema.json", b"{}"))
+        self.assertEqual(result["added"], len(records))
+        return counts, archive.call_count, records.get(ONE["qid"], {}).get("stills", [])
+
+    def test_invalid_sitemap_links_are_filtered_locally_before_provider_calls(self):
+        from src import editorial_cinema_press as press
+
+        base = "https://" + press.DISNEY_PRESS
+        calls = []
+
+        def fetch(url, domains, **kwargs):
+            calls.append(url)
+            if url == press.SITEMAP:
+                return f"<loc>https://[bad-url</loc><loc>{base}/approved.xml</loc>".encode()
+            self.assertEqual(url, base + "/approved.xml")
+            return (f"<loc>{base}/gallery/valid</loc><loc>https://other.invalid/gallery/no</loc>"
+                    f"<loc>{base}/not/gallery/no</loc><loc>{base}:bad/gallery/no</loc>").encode()
+
+        self.assertEqual(press.gallery_urls(fetch), [base + "/gallery/valid"])
+        self.assertEqual(calls, [press.SITEMAP, base + "/approved.xml"])
+
+    def test_explicit_stop_ends_only_dependent_lookups(self):
+        for target in ("gallery", "identity", "photo"):
+            with self.subTest(target=target):
+                calls, archive, rows = self.refresh(target)
+                self.assertEqual(calls[target], 1)
+                self.assertEqual(calls["gallery"], 1)
+                # The archive also uses Wikidata, but neither Disney host.
+                self.assertEqual(archive, int(target != "identity"))
+                self.assertEqual(rows, [])
+
+    def test_refusal_keeps_complete_verified_sets_only(self):
+        for target, at, size in (("photo", 7, 0), ("photo", 8, 7), ("identity", 2, 9), ("gallery", 2, 9)):
+            with self.subTest(target=target, at=at):
+                calls, archive, rows = self.refresh(target, at)
+                self.assertEqual(calls[target], at)
+                self.assertEqual(calls["gallery"], 1 if target == "photo" else 2)
+                self.assertEqual(archive, int(target != "identity"))
+                self.assertEqual(len({r["sha256"] for r in rows}), size)
+                self.assertTrue(all(r["qid"] == ONE["qid"] and r["year"] == ONE["year"] for r in rows))
+
+    def test_transient_error_skips_one_item_not_the_whole_gallery(self):
+        for target in ("gallery", "identity", "photo"):
+            with self.subTest(target=target):
+                calls, archive, rows = self.refresh(target, stop=False)
+                self.assertGreater(calls[target], 1)
+                self.assertEqual(archive, 1)
+                self.assertEqual(len(rows), 8 if target == "photo" else 9)
+
+    def test_searchlight_keeps_valid_prefix_and_skips_foreign_links_without_stopping_the_host(self):
+        source = "https://press.searchlightpictures.com/test-film"
+        root = "https://cdn.craft.cloud" + SEARCHLIGHT_MEDIA_ROOT + "test-film/"
+        assets = [root + str(i) + ".jpg" for i in range(9)]
+        slides = "".join(
+            f'<img src="{asset}"><div class="swiper-lazy-preloader"></div></div>'
+            '<div class="caption swiper-no-swiping">Person in Test fixture Alpha. © 2024</div>'
+            for asset in ["https://other.invalid/unused.jpg", *assets])
+        for stop in (True, False):
+            downloads = []
+
+            def fetch(url, domains, **kw):
+                if url == source:
+                    return slides.encode()
+                self.assertIn(url, assets)
+                downloads.append(url)
+                if len(downloads) == 3:
+                    raise ProviderError("test_refusal", stop=stop)
+                return url.encode()
+
+            with self.subTest(stop=stop), patch("src.editorial_cinema_press.review_source_urls", return_value=[source]):
+                rows = searchlight_stills(ONE, fetch=fetch, decode=lambda raw: None)
+                self.assertEqual(downloads, assets[:3] if stop else assets)
+                self.assertEqual([r["asset_url"] for r in rows], assets[:2] if stop else assets[:2] + assets[3:])
+
+
 class CinemaSourcesTest(unittest.TestCase):
     def test_repeated_outages_do_not_freeze_a_catalogue_with_only_archived_films(self):
         store = Store()
