@@ -105,6 +105,122 @@ def plan(session, spend, titles=()):
                          [], (list(titles), []), None, checkpoints=session)
 
 
+class CurrentReleasePlanTests(unittest.TestCase):
+    def setUp(self):
+        from datetime import date
+
+        class Today(date):
+            @classmethod
+            def today(cls):
+                return cls(2026, 6, 1)
+
+        self.enterContext(patch("src.editorial_cinema.date", Today))
+        self.enterContext(patch("src.editorial_cinema_sources.date", Today))
+        self.movie = film("Q60000003", "Current Year Film", 2026)
+
+    @staticmethod
+    def response(item, day="2026-06-01", precision=11):
+        def statement(value):
+            return {"mainsnak": {"datavalue": {"value": value}}}
+
+        entity = {"id": item["qid"], "labels": {"en": {"value": item["original_title"]}},
+                  "claims": {"P31": [statement({"id": "Q11424"})],
+                             "P577": [statement({"time": "+" + day + "T00:00:00Z", "precision": precision})]}}
+        return json.dumps({"entities": {item["qid"]: entity}}).encode()
+
+    def session(self, *, other=False, requested="", press=False):
+        store = Store()
+        entry, files = private_entry(self.movie)
+        if press:
+            entry["stills"] = [AlternativeStillSourceTests.press(row, str(i)) for i, row in enumerate(entry["stills"])]
+        store.data.update(files)
+        registry = {self.movie["qid"]: entry}
+        if other:
+            registry[ONE["qid"]], files = private_entry(ONE)
+            store.data.update(files)
+        store.data["sources/cinema.json"] = json.dumps(registry).encode()
+        return executor(store, requested)
+
+    def test_calendar_proof_precedes_press_download_and_payment_and_is_not_retried_as_discovery(self):
+        for result in (self.response(self.movie, precision=9), self.response(self.movie, precision=10),
+                       self.response(self.movie, "2026-06-02"), self.response(self.movie, "2026-02-30"),
+                       self.response(self.movie, "2025-01-01"),
+                       self.response({**self.movie, "original_title": "Another Film"})):
+            session = self.session(press=True)
+            spend = Mock(image_price=0)
+            qid = self.movie["qid"]
+            with (self.subTest(result=result), patch("src.editorial_cinema_sources.request", return_value=result) as api,
+                  patch("src.editorial_cinema_sources.registered_press_ids", return_value=[qid]),
+                  patch("src.editorial_cinema_sources.recent_releases", return_value={"films": [{"qid": qid}]}),
+                  self.assertRaisesRegex(UnsafeToTest, "cinema_verified_stills_unavailable")):
+                plan(session, spend)
+            api.assert_called_once()
+            self.assertEqual(urlsplit(api.call_args.args[0]).hostname, "www.wikidata.org")
+            spend.chat.assert_not_called()
+            self.assertIsNone(session.read("inputs/cinema-sources.json"))
+
+    def test_one_identity_refusal_stops_all_fallbacks_but_an_older_verified_set_survives(self):
+        for other in (False, True):
+            session = self.session(other=other)
+            with (self.subTest(other=other),
+                  patch("src.editorial_cinema_sources.request", side_effect=ProviderError("http_429", stop=True)) as api,
+                  patch("src.editorial_cinema_sources.registered_press_ids", return_value=[TWO["qid"]]),
+                  patch("src.editorial_cinema_sources.recent_releases") as discover):
+                self.assertEqual(list(session.cinema_registry()), [ONE["qid"]] if other else [])
+                self.assertEqual(list(session.cinema_registry()), [ONE["qid"]] if other else [])
+            api.assert_called_once()
+            discover.assert_not_called()
+            self.assertEqual(session.shared_asset.stopped, {"www.wikidata.org"})
+
+    def test_release_batch_prefers_requested_ids_without_exceeding_existing_cap_or_retrying_overflow(self):
+        qids = [f"Q7000{i:04}" for i in range(25)]
+        store = Store()
+        entries = {qid: film(qid, f"Current film {i}", 2026) for i, qid in enumerate(qids)}
+        store.data["sources/cinema.json"] = json.dumps(entries).encode()
+        session = executor(store, f"{qids[-1]} {qids[-1]} {ONE['qid']}")
+        with patch("src.editorial_cinema_sources.request", return_value=b'{"entities": {}}') as api:
+            self.assertEqual(session.cinema_registry(), {})
+        api.assert_called_once()
+        ids = parse_qs(urlsplit(api.call_args.args[0]).query)["ids"][0].split("|")
+        self.assertEqual(ids, [qids[-1], ONE["qid"], *qids[:18]])
+
+    def test_verified_press_frames_are_downloaded_only_after_identity_not_as_fallback(self):
+        session = self.session(press=True)
+        hosts = []
+
+        def upstream(url, domains, **kwargs):
+            link = urlsplit(url)
+            hosts.append(link.hostname)
+            if link.hostname == "www.wikidata.org":
+                return self.response(self.movie)
+            self.assertEqual(link.hostname, "paramount.com")
+            return jpg(int(link.path.rsplit("/", 1)[-1].removesuffix(".jpg")))
+
+        with patch("src.editorial_cinema_sources.request", side_effect=upstream):
+            kits = session.cinema_registry()
+        self.assertEqual(hosts, ["www.wikidata.org"] + ["paramount.com"] * 7)
+        self.assertEqual(len(kits[self.movie["qid"]]["stills"]), 7)
+
+    def test_release_today_shares_the_requested_batch_and_paid_replay_keeps_the_kit(self):
+        qid = self.movie["qid"]
+        session = self.session(requested=f"{TWO['qid']} {qid}")
+        spend = Mock(image_price=0)
+        spend.chat.side_effect = ReachedPlan()
+        with (patch("src.editorial_cinema_sources.request", return_value=self.response(self.movie)) as api,
+              self.assertRaises(ReachedPlan)):
+            plan(session, spend)
+        api.assert_called_once()
+        self.assertEqual(parse_qs(urlsplit(api.call_args.args[0]).query)["ids"], [TWO["qid"] + "|" + qid])
+        spend.chat.assert_called_once()
+        self.assertIn(qid, spend.chat.call_args.args[3])
+        frozen = session.read("inputs/cinema-sources.json")
+        self.assertEqual(len(json.loads(frozen)[qid]["stills"]), 7)
+        session.save("requests/plan.generation.json", b"{}")
+        with patch("src.editorial_cinema_sources.request", side_effect=AssertionError("paid replay")):
+            self.assertEqual(session.cinema_registry(), json.loads(frozen))
+        self.assertEqual(session.read("inputs/cinema-sources.json"), frozen)
+
+
 class FreshFrameSelectionTests(unittest.TestCase):
     @staticmethod
     def pictures():

@@ -944,9 +944,9 @@ class Session:
                 or type(row.get("year")) is not int or not isinstance(row.get("stills"), list)
                 for qid, row in registry.items()):
             raise CoreBlocked("cinema_source_registry_invalid")
-        from .editorial_cinema_sources import merge_library, supplement
+        from .editorial_cinema_sources import merge_library, needs_release_day, supplement
         merge_library(registry, self.core.store.read("sources/cinema-library.json")[0])
-        pending = {}
+        pending, awaiting_release = {}, {}
         archive_hosts = {"commons_film": "commons.wikimedia.org", "internet_archive_film": "archive.org"}
         stopped = self.shared_asset.stopped  # shared with bounded discovery, never persisted
         identity_host = "www.wikidata.org"
@@ -987,9 +987,13 @@ class Session:
                 registry.pop(qid)
                 continue
             row["stills"] = stills
-            if not prepare_fresh_stills(film, registry, private_read=self.shared_asset):
+            if not page and needs_release_day(row["year"]):
+                # The local press/licensed index only pins a year. Verify the
+                # day in the existing discovery batch before fetching images.
+                awaiting_release[qid] = registry.pop(qid)
+            elif not prepare_fresh_stills(film, registry, private_read=self.shared_asset):
                 pending[qid] = registry.pop(qid)
-        supplement(self, registry, pending)
+        supplement(self, registry, pending, awaiting_release=awaiting_release)
         if registry:
             self.save(key, json_bytes(registry))
         return registry
