@@ -59,6 +59,14 @@ def strip_tags(raw):
                   " ", raw or "")
     text = re.sub(r"<[^>]+>", " ", text)
     return re.sub(r"\s+", " ", text).strip()
+def page_heading(post):
+    """Keep the original body intact; only legacy pages need a template title."""
+    heading = re.match(r"\s*<h1(?:\s[^>]*)?>(.*?)</h1\s*>", post["body_html"], re.I | re.S)
+    if heading and html.unescape(strip_tags(heading[1])).split() == post["title"].split():
+        return ""
+    return f'<h1>{esc(post["title"])}</h1>'
+
+
 def description_of(post):
     """The short text of a material for the card of a feed item.
 
@@ -355,7 +363,7 @@ def build(now=None):
         write(OUT/key/"index.html",shell(ch[0],content,ch[1],url+"/"+key+"/",url))
         for p in subset:
             credited_body = with_attribution(p["body_html"], p.get("image_sources"))
-            body=f'<main class="container"><article class="article"><p class="date">{p["date"].strftime("%d.%m.%Y")}</p><h1>{esc(p["title"])}</h1><div class="article-body">{credited_body}</div></article></main>'
+            body=f'<main class="container"><article class="article"><p class="date">{p["date"].strftime("%d.%m.%Y")}</p>{page_heading(p)}<div class="article-body">{credited_body}</div></article></main>'
             write(OUT/key/p["slug"]/"index.html",shell(p["title"],body,strip_tags(p["body_html"])[:150],url+p["path"],url))
         feed=rss(key,ch,subset,url,widths)
         ET.fromstring(feed)
