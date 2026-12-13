@@ -11,10 +11,11 @@ from zipfile import ZipFile, ZIP_DEFLATED
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from docx import Document
 from docx.oxml.ns import qn
-from document_delivery import send_document
+from document_delivery import send_document, send_once
+from delivery_evidence import batch_receipt
 from src.editorial_memory import digest, json_bytes
 from src.editorial_package import compact_word_layout, assert_compact_word_layout, dzen_clipboard_html
-from src.editorial_zen_cloud import CloudCore, GitHubStore, Conflict
+from src.editorial_zen_cloud import CloudCore, GitHubStore
 from src.editorial_zen_core import (STAGES, CoreBlocked, MAX_ARTICLES_PER_ORDER)
 
 REQUEST = "layout-repair/request.json"
@@ -90,6 +91,7 @@ def process(store, token, owner, *, clock=lambda: int(time()*1000), send=send_do
             for a in articles):
         raise CoreBlocked("layout_repair_job_not_ready")
     ready = []
+    sent = already = unconfirmed = 0
     archives_repaired = 0
     legacy_word_only = 0
     for article in articles:
@@ -106,16 +108,25 @@ def process(store, token, owner, *, clock=lambda: int(time()*1000), send=send_do
         receipt = json.loads(receipt_raw or b"{}")
         if (not old or manifest.get("article") != aid
                 or manifest.get("sha256") != digest(old) or manifest.get("publication_authorized") is not False
-                or manifest.get("images") not in (7, 8) or receipt.get("status") != "sent"
+                or type(manifest.get("images")) is not int or manifest["images"] not in (7, 8)
+                or receipt.get("status") != "sent"
+                or type(receipt.get("message_id")) is not int or receipt["message_id"] <= 0
                 or receipt.get("sha256") != digest(old)):
             raise CoreBlocked("layout_repair_source_not_verified")
         source_signature = visible_signature(Document(io.BytesIO(old)))
         picture_hashes = [image for block in source_signature for image in block[3]]
         if len(picture_hashes) != manifest["images"] or len(set(picture_hashes)) != len(picture_hashes):
             raise CoreBlocked("layout_repair_source_image_count_invalid")
+        prior = batch_receipt(store, aid, VERSION)
+        if prior == "unconfirmed":
+            unconfirmed += 1
+            continue
         destination = prefix + VERSION + "/"
         fixed, _ = store.read(destination + "article.docx")
         if fixed is None:
+            if prior:
+                unconfirmed += 1
+                continue
             fixed = repair_word(old)
             store.immutable(destination + "article.docx", fixed)
         doc = Document(io.BytesIO(fixed))
@@ -129,6 +140,9 @@ def process(store, token, owner, *, clock=lambda: int(time()*1000), send=send_do
         archive_fields = {}
         if archive is not None:
             if fixed_zip is None:
+                if prior:
+                    unconfirmed += 1
+                    continue
                 fixed_zip = repair_zip(archive, old, fixed)
                 store.immutable(destination + "dzen-upload.zip", fixed_zip)
             with ZipFile(io.BytesIO(fixed_zip)) as z:
@@ -141,38 +155,27 @@ def process(store, token, owner, *, clock=lambda: int(time()*1000), send=send_do
                 raise CoreBlocked("layout_repair_unexpected_archive")
             archive_fields = {"dzen_zip_status": "legacy_source_not_present"}
             legacy_word_only += 1
+        if prior:
+            saved, _ = store.read(destination + "manifest.json")
+            evidence = json.loads(saved or b"{}")
+            if evidence.get("sha256") != digest(fixed) or any(
+                    evidence.get(key) != value for key, value in archive_fields.items()):
+                unconfirmed += 1
+            else:
+                already += 1
+            continue
         store.immutable(destination + "manifest.json", json_bytes({
             **manifest, "sha256": digest(fixed), "previous_docx_sha256": digest(old),
             **archive_fields, "layout_version": VERSION,
             "publication_authorized": False}))
         ready.append((destination, f"{match[1]}-{match[2]}-layout-v2.docx", fixed))
-    sent = already = unconfirmed = 0
     for destination, filename, data in ready:
-        marker = destination + "telegram.json"
-        existing, _ = store.read(marker)
-        if existing is not None:
-            saved = json.loads(existing)
-            if saved.get("status") == "sent" and saved.get("sha256") == digest(data):
-                already += 1
-            else:
-                unconfirmed += 1
-            continue
-        claim = {"status": "sending", "sha256": digest(data)}
-        try:
-            store.write(marker, json_bytes(claim), None)
-        except Conflict:
+        if send_once(store, destination + "telegram.json", token, owner, filename, data, send):
+            sent += 1
+        else:
             unconfirmed += 1
-            continue
-        _, revision = store.read(marker)
-        try:
-            mid = send(token, owner, filename, data)
-        except Exception:
-            unconfirmed += 1
-            continue
-        store.write(marker, json_bytes({**claim, "status": "sent", "message_id": mid}), revision)
-        sent += 1
     return {"status": "completed" if unconfirmed == 0 else "unconfirmed",
-            "repaired": len(ready), "sent": sent, "alreadySent": already,
+            "repaired": len(ready) + already, "sent": sent, "alreadySent": already,
             "archivesRepaired": archives_repaired, "legacyWordOnly": legacy_word_only,
             "unconfirmed": unconfirmed, "publicationAuthorized": False}
 

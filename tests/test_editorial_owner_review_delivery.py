@@ -1,6 +1,7 @@
 """Offline owner-review delivery: immutable fixture store, fake transport only."""
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import redirect_stdout
+from functools import lru_cache
 import io
 import json
 from pathlib import Path
@@ -11,7 +12,9 @@ from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "telegram-control"))
 import owner_review_delivery as review
+import layout_repair
 from src.editorial_memory import digest, json_bytes
+from src.editorial_dzen_transfer import single_article_html, transfer_zip
 from src.editorial_zen_cloud import StorageUnavailable
 from src.editorial_zen_core import CoreBlocked, STAGES
 from dzen_transfer_delivery import deliver_transfer_documents
@@ -25,14 +28,21 @@ MARKER = BASE + VERSION + "/telegram.json"
 LEGACY = BASE + "owner-review/" + VERSION + ".json"
 
 
+@lru_cache(maxsize=1)
+def synthetic_packages():
+    word = synthetic_word()
+    return word, {"layout-v2": layout_repair.repair_word(word),
+                  "article-v4": single_article_html(word, 7), "transfer-v3": transfer_zip(word, 7)}
+
+
 def fixture():
     store = Store()
-    source = b"synthetic source file"
+    source, packages = synthetic_packages()
     common = {"article": ARTICLE, "images": 7, "publication_authorized": False}
     store.data[BASE + "article.docx"] = source
     store.data[BASE + "manifest.json"] = json_bytes({**common, "sha256": digest(source)})
     for name, (file, _) in review.VERSIONS.items():
-        raw = ("synthetic " + name).encode()
+        raw = packages[name]
         origin = ({"previous_docx_sha256": digest(source), "layout_version": name}
                   if name == "layout-v2" else {"source_docx_sha256": digest(source),
                                                 "live_dzen_verified": False})
@@ -62,21 +72,104 @@ class ReviewDeliveryTest(unittest.TestCase):
             self.send.assert_called_once()
             self.send.reset_mock()
 
-    def test_html_and_zip_created_by_batch_worker_share_the_owner_receipt(self):
-        self.store = Store()
-        word = synthetic_word()
-        self.store.data[BASE + "article.docx"] = word
-        self.store.data[BASE + "manifest.json"] = json_bytes({
-            "article": ARTICLE, "images": 7, "sha256": digest(word), "publication_authorized": False})
-        articles = [{"id": ARTICLE, "stages": [{"id": stage, "status": "passed"} for stage in STAGES]}]
+    def _batch(self, version):
         job = ARTICLE.split("/")[0]
-        for version in (VERSION, "transfer-v3"):
-            result = deliver_transfer_documents(self.store, articles, job, "1:fixture", "123",
-                                                single_file=version == VERSION, send=self.send)
-            self.assertEqual(result["sent"], 1)
+        articles = [{"id": ARTICLE, "stages": [{"id": stage, "status": "passed"} for stage in STAGES]}]
+        if version == "layout-v2":
+            with patch.object(layout_repair, "CloudCore") as cloud:
+                cloud.return_value.access.return_value = articles
+                return layout_repair.process(self.store, "1:fixture", "123", send=self.send, clock=lambda: 1200)
+        return deliver_transfer_documents(self.store, articles, job, "1:fixture", "123",
+                                          single_file=version == VERSION, send=self.send)
+
+    def _prepare_batch(self, word):
+        self.store = Store()
+        self.store.data.update({
+            BASE + "article.docx": word,
+            BASE + "manifest.json": json_bytes({"article": ARTICLE, "images": 7,
+                "sha256": digest(word), "publication_authorized": False}),
+            BASE + "telegram.json": json_bytes({"sha256": digest(word), "status": "sent", "message_id": 1}),
+            layout_repair.REQUEST: json_bytes({"schema": "zen-core/layout-repair-v1",
+                "jobId": ARTICLE.split("/")[0], "confirm": True, "issuedAt": 1000, "expiresAt": 60000}),
+        })
+
+    def test_batch_timeout_blocks_manual_and_batch_resends(self):
+        word = synthetic_word()
+        for version in review.VERSIONS:
+            self._prepare_batch(word)
+            self.send.reset_mock()
+            self.send.side_effect = TimeoutError("synthetic transport")
+            self.assertEqual(self._batch(version)["unconfirmed"], 1)
+            with self.assertRaisesRegex(CoreBlocked, "owner_review_delivery_unconfirmed"):
+                self.deliver(version)
+            self.assertEqual(self._batch(version)["unconfirmed"], 1)
+            self.send.assert_called_once()
+
+    def test_batch_and_review_share_verified_historical_receipts_in_both_directions(self):
+        word = synthetic_word()
+        for version, (file, _) in review.VERSIONS.items():
+            dest = BASE + version + "/"
+            marker, legacy = dest + "telegram.json", BASE + "owner-review/" + version + ".json"
+            self._prepare_batch(word)
+            self.send.reset_mock()
+            self.assertEqual(self._batch(version)["sent"], 1)
             self.assertEqual(self.deliver(version)["status"], "alreadySent")
             self.send.assert_called_once()
             self.send.reset_mock()
+            original = self.store.data.copy()
+            del original[marker]  # Historical owner-only receipt, before a shared claim existed.
+            sha = digest(original[dest + file])
+            original[legacy] = json_bytes({"article": ARTICLE, "version": version,
+                "publicationAuthorized": False, "status": "sent", "messageId": 42, "sha256": sha})
+            for case in ("legacy", "pending", "mismatch", "corrupt", "missing_manifest",
+                         "missing_file", "wrong_hash", "bad_source", "no_message", "both"):
+                self.store.data = original.copy()
+                if case == "pending":
+                    self.store.data[marker] = json_bytes({"status": "sending", "sha256": sha})
+                if case in ("mismatch", "both"):
+                    self.store.data[marker] = json_bytes({"status": "sent", "sha256": sha,
+                                                         "message_id": 42 if case == "both" else 43})
+                if case == "corrupt":
+                    self.store.data[legacy] = b"broken"
+                if case == "missing_manifest":
+                    del self.store.data[dest + "manifest.json"]
+                if case == "missing_file":
+                    del self.store.data[dest + file]
+                if case == "wrong_hash":
+                    self.store.data[dest + file] += b"modified"
+                if case == "bad_source":
+                    data = json.loads(self.store.data[dest + "manifest.json"])
+                    column = "previous_docx_sha256" if version == "layout-v2" else "source_docx_sha256"
+                    self.store.data[dest + "manifest.json"] = json_bytes({**data, column: "0" * 64})
+                if case == "no_message":
+                    del self.store.data[legacy]
+                    self.store.data[marker] = json_bytes({"status": "sent", "sha256": sha})
+                before = self.store.data.copy()
+                with self.subTest(version=version, case=case):
+                    result = self._batch(version)
+                    good = case in ("legacy", "both")
+                    self.assertEqual((result["sent"], result["alreadySent"], result["unconfirmed"]),
+                                     (0, int(good), int(not good)))
+                    if good:
+                        self.assertEqual(self.deliver(version)["status"], "alreadySent")
+                    else:
+                        with self.assertRaises(CoreBlocked):
+                            self.deliver(version)
+                    self.send.assert_not_called()
+                    self.assertEqual(set(before), set(self.store.data))
+                    self.assertTrue(all(v == self.store.data[k] for k, v in before.items()))
+                self.send.reset_mock()
+
+    def test_html_and_zip_sidecars_alone_cannot_swap_file_formats(self):
+        for target, wrong in ((VERSION, "transfer-v3"), ("transfer-v3", VERSION)):
+            self.store = fixture()
+            target_path, wrong_path = BASE + target + "/", BASE + wrong + "/"
+            self.store.data[target_path + "manifest.json"] = self.store.data[wrong_path + "manifest.json"]
+            self.store.data[target_path + review.VERSIONS[target][0]] = (
+                self.store.data[wrong_path + review.VERSIONS[wrong][0]])
+            with self.assertRaisesRegex(CoreBlocked, "owner_review_manifest_invalid"):
+                self.deliver(target)
+        self.send.assert_not_called()
 
     def test_mismatched_version_source_or_manifest_cannot_reach_transport(self):
         for version, (file, _) in review.VERSIONS.items():

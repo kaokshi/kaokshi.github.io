@@ -12,71 +12,10 @@ import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from document_delivery import send_document, send_once
+from delivery_evidence import ARTICLE, UNCONFIRMED, VERSIONS, package_for, prior_message
 from src.editorial_memory import digest
 from src.editorial_zen_cloud import GitHubStore, StorageUnavailable
 from src.editorial_zen_core import CoreBlocked
-
-VERSIONS = {
-    "layout-v2": ("article.docx", "docx"),
-    "article-v4": ("article.html", "html"),
-    "transfer-v3": ("dzen-transfer.zip", "zip"),
-}
-ARTICLE = re.compile(r"[A-Za-z0-9:_-]{1,120}/(cinema|legends|science)/([1-9])")
-UNCONFIRMED = "owner_review_delivery_unconfirmed"
-
-
-def _object(raw, error):
-    try:
-        row = json.loads(raw)
-    except (ValueError, TypeError):
-        raise CoreBlocked(error) from None
-    if not isinstance(row, dict):
-        raise CoreBlocked(error)
-    return row
-
-
-def package_for(store, article_id, version):
-    """Verify both the original delivery and this exact immutable derivative."""
-    if version not in VERSIONS:
-        raise CoreBlocked("owner_review_version_unknown")
-    if not isinstance(article_id, str) or not ARTICLE.fullmatch(article_id):
-        raise CoreBlocked("owner_review_article_invalid")
-    prefix = "articles/" + digest(article_id) + "/delivery/"
-    file, kind = VERSIONS[version]
-    dest = prefix + version + "/"
-    raw, _ = store.read(dest + file)
-    if not isinstance(raw, bytes) or not raw:
-        raise CoreBlocked("owner_review_version_missing")
-    error = "owner_review_manifest_invalid"
-    manifest = _object(store.read(dest + "manifest.json")[0], error)
-    source = _object(store.read(prefix + "manifest.json")[0], error)
-    word, _ = store.read(prefix + "article.docx")
-    if (not isinstance(word, bytes) or not word
-            or source.get("sha256") != digest(word) or manifest.get("sha256") != digest(raw)
-            or source.get("images") != manifest.get("images")
-            or any(row.get("article") != article_id or row.get("publication_authorized") is not False
-                   or type(row.get("images")) is not int or row["images"] not in (7, 8)
-                   for row in (source, manifest))):
-        raise CoreBlocked(error)
-    if version == "layout-v2":
-        if manifest.get("layout_version") != version or manifest.get("previous_docx_sha256") != source["sha256"]:
-            raise CoreBlocked(error)
-    elif (manifest.get("source_docx_sha256") != source["sha256"]
-          or manifest.get("live_dzen_verified") is not False):
-        raise CoreBlocked(error)
-    return raw, kind
-
-
-def _message_id(raw, expected_sha, article_id, version, *, legacy=False):
-    row = _object(raw, UNCONFIRMED)
-    message = row.get("messageId" if legacy else "message_id")
-    if (row.get("status") != "sent" or row.get("sha256") != expected_sha
-            or type(message) is not int or message <= 0):
-        raise CoreBlocked(UNCONFIRMED)
-    if legacy and (row.get("article") != article_id or row.get("version") != version
-                   or row.get("publicationAuthorized") is not False):
-        raise CoreBlocked(UNCONFIRMED)
-    return message
 
 
 def deliver(store, article_id, version, token, owner, *, send=send_document):
@@ -87,31 +26,22 @@ def deliver(store, article_id, version, token, owner, *, send=send_document):
     raw, kind = package_for(store, article_id, version)
     prefix = "articles/" + digest(article_id) + "/delivery/"
     marker = prefix + version + "/telegram.json"
-    previous, _ = store.read(prefix + "owner-review/" + version + ".json")
-    current, _ = store.read(marker)
-    expected = digest(raw)
     result = {"version": version, "article": article_id, "publicationAuthorized": False}
-    if previous is not None or current is not None:
-        # Never overwrite a historical receipt, or treat a pending claim
-        # on one delivery path as permission to resend on the other one.
-        messages = set()
-        if previous is not None:
-            messages.add(_message_id(previous, expected, article_id, version, legacy=True))
-        if current is not None:
-            messages.add(_message_id(current, expected, article_id, version))
-        if len(messages) != 1:
-            raise CoreBlocked(UNCONFIRMED)
-        return {**result, "status": "alreadySent", "messageId": messages.pop()}
+    message = prior_message(store, article_id, version, verified=raw)
+    if message is not None:
+        return {**result, "status": "alreadySent", "messageId": message}
 
     channel, number = ARTICLE.fullmatch(article_id).groups()
     filename = f"{channel}-{number}-{version}.{kind}"
     try:
         if not send_once(store, marker, token, owner, filename, raw, send):
             raise CoreBlocked(UNCONFIRMED)
-        saved, _ = store.read(marker)
+        message = prior_message(store, article_id, version, verified=raw)
+        if message is None:
+            raise CoreBlocked(UNCONFIRMED)
     except StorageUnavailable:
         raise CoreBlocked(UNCONFIRMED) from None
-    return {**result, "status": "sent", "messageId": _message_id(saved, expected, article_id, version)}
+    return {**result, "status": "sent", "messageId": message}
 
 
 def main():
