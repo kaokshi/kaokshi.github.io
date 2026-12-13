@@ -51,9 +51,9 @@ PREFIX = "articles/" + publish.digest(ARTICLE) + "/"
 
 
 @lru_cache(maxsize=12)
-def packaged(images=7, width=1440, chars=4200, reason=None, *, original_graphics=False):
+def packaged(images=7, width=1440, chars=4200, reason=None, *, original_graphics=False, first_heading="Место и порядок"):
     """Use the actual private DOCX/RSS assembly and content-addressed paths."""
-    headings = ["Место и порядок", "Первая подмена", "Правила, выведенные опытным путём",
+    headings = [first_heading, "Первая подмена", "Правила, выведенные опытным путём",
                 "Цена любопытства", "Объяснение изнутри мира", "Утренний рейс", "Последняя смена"]
     article = {"intro": [], "sections": [
         {"heading": h, "paragraphs": [f"Тестовый абзац {i}."]}
@@ -540,6 +540,25 @@ class PublishTest(unittest.TestCase):
                 with self.assertRaises(publish.PublishBlocked) as caught:
                     publish.public_article(store, ARTICLE, owner_approved=True)
                 self.assertEqual(str(caught.exception), "working_heading_present")
+
+    def test_decorated_workflow_heading_blocks_a_pinned_package_even_without_cached_rss(self):
+        for label in ("[CTA]", "Финал−крючок", "Блок №2: текст"):
+            pinned = dict(packaged(first_heading=label))
+            for cached in (True, False):
+                data = dict(pinned)
+                if not cached:
+                    del data[PREFIX + "delivery/rss-article.json"]
+                original = dict(data)
+                with self.subTest(label=label, cached=cached):
+                    with self.assertRaisesRegex(publish.PublishBlocked, "working_heading_present"):
+                        publish.public_article(Store(data), ARTICLE, owner_approved=True)
+                    self.assertEqual(data, original)
+
+    def test_visible_working_label_across_inline_markup_and_encoded_characters(self):
+        for label in ("[<em>CT</em>A]", "Финал&minus;крючок", "Блок&nbsp;№2: текст", "Служебный&#8203; заголовок"):
+            self.assertEqual(publish.working_headings("<h2>%s</h2>" % label), [label])
+        for heading in ("Блок №2 реактора", "«CTA» в рекламе", "Крючок на счастье"):
+            self.assertEqual(publish.working_headings("<h2>%s</h2>" % heading), [])
 
     def test_an_ordinary_heading_is_not_taken_for_a_label(self):
         for heading in ("Финал рейса", "Крючок на счастье", "Развязка", "Подписка"):

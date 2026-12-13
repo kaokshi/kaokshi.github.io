@@ -40,7 +40,7 @@ from src.editorial_length import check_length
 from src.editorial_image_provenance import image_source, audit as provenance_audit, ProvenanceError
 from src.editorial_memory import digest
 from src.editorial_manifest import delivery_hashes
-from src.editorial_review import canonical, WORKING_HEADING
+from src.editorial_review import canonical, is_working_heading
 from src.editorial_rss_preflight import preflight, PreflightBlocked
 
 
@@ -200,7 +200,7 @@ def working_headings(body_html):
     """Use the drafting rule even with inline markup or encoded punctuation."""
     headings = re.findall(r"<h[1-4]\b[^>]*>(.*?)</h[1-4]>", body_html or "", re.S | re.I)
     return [heading for heading in headings
-            if WORKING_HEADING.fullmatch(unescape(re.sub(r"<[^>]*>", "", heading)).strip())]
+            if is_working_heading(unescape(re.sub(r"<[^>]*>", "", heading)).strip())]
 
 
 def slug_of(article_id):

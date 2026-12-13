@@ -418,7 +418,7 @@ def check_text(raw, channel, history, final=False, *, strict=False, standard_cin
     article = parse_article(raw)
     checks = structural_checks(article, history)
     if reader_headings:
-        checks["issues"].extend(editorial_review.working_heading_issues(article))
+        checks["issues"].extend(editorial_review.working_heading_issues(article, version=reader_headings))
     if (standard_cinema or (strict and active_policy() == "v1")) and checks["chars_without_spaces"] > 6000 and not any(
             issue.startswith("article_length:") for issue in checks["issues"]):
         checks["issues"].append("article_length_exceeds_6000")
@@ -2416,22 +2416,23 @@ def apply_editorial_patches(text, reply):
 
 
 def pinned_reader_heading_contract(checkpoints):
-    """Pin new prose instructions before any paid text operation."""
+    """Pin reader-facing checks before paid work; preserve v1 findings on replay."""
     if checkpoints is None or active_policy() != "v3":
-        return False
+        return 0
     key = "inputs/reader-heading-contract.json"
-    contract = json_bytes({"schema": "zen-core/reader-heading-v1"})
+    contracts = {n: json_bytes({"schema": f"zen-core/reader-heading-v{n}"}) for n in (1, 2)}
     saved = checkpoints.read(key)
     if saved is not None:
-        if saved != contract:
-            raise UnsafeToTest("reader_heading_contract_invalid")
-        return True
+        for version, contract in contracts.items():
+            if saved == contract:
+                return version
+        raise UnsafeToTest("reader_heading_contract_invalid")
     # Match the existing versioned editorial contracts: an old paid plan
     # or draft must replay with exactly its historical instructions.
     if has_request_marker(checkpoints):
-        return False
-    checkpoints.save(key, contract)
-    return True
+        return 0
+    checkpoints.save(key, contracts[2])
+    return 2
 
 
 def pinned_title_contract(checkpoints):
@@ -2672,7 +2673,7 @@ def evaluate_channel(channel, spend, save, report, index, path, catalogue, prior
     scoped_marker_recovery = getattr(checkpoints, "article", None) == RECOVERY_ARTICLE
     marker_cleanup = bool(not resume and pin_contract(checkpoints, active_policy()))
     name = CHANNELS[channel]
-    reader_headings = bool(not resume and pinned_reader_heading_contract(checkpoints))
+    reader_headings = 0 if resume else pinned_reader_heading_contract(checkpoints)
     strict_title_contract = pinned_title_contract(checkpoints)
     patch_contract = bool(checkpoints and not resume and pinned_editorial_patch_contract(checkpoints))
     cinema_review_contract = channel in CINEMA_CHANNELS and strict_title_contract
