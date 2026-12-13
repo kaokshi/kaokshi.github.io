@@ -6,20 +6,19 @@ from pathlib import Path
 import re
 import subprocess
 from tempfile import TemporaryDirectory
-from urllib.parse import quote, unquote, urlencode, urlsplit
+from urllib.parse import unquote, urlencode, urlsplit
 
 from .editorial_commons_images import asset_url_ok
 from .editorial_http import Blocked, ProviderError, request
-from .editorial_cinema import (MIN_RELEASE_YEAR, archive_film_identity, archive_source_record, commons_video_rights,
-                               distinct_still_indices, eligible_year, internet_archive_rights, verify_original_year,
-                               wikidata_entity_id)
+from .editorial_cinema import (MAX_VIDEO_BYTES, MIN_RELEASE_YEAR, archive_film_identity, archive_movie_files,
+                               archive_source_record, commons_video_rights, distinct_still_indices, eligible_year,
+                               internet_archive_rights, verify_original_year, wikidata_entity_id)
 from .editorial_images import decode_candidate
 from .editorial_memory import digest
 
 COMMONS = "commons.wikimedia.org"
 UPLOAD = "upload.wikimedia.org"
 QUERY = "https://query.wikidata.org/sparql"
-MAX_VIDEO_BYTES = 160_000_000
 MIN_ARCHIVE_FRAMES = 12
 MAX_FILMS = 4
 MAX_LINKS = 80
@@ -78,7 +77,7 @@ def film_links():
 
 def internet_archive_links():
     for qid, identifier, identity in linked_films("P724"):
-        if re.fullmatch(r"[a-zA-Z0-9_.-]{1,120}", identifier):
+        if identifier not in (".", "..") and re.fullmatch(r"[a-zA-Z0-9_.-]{1,120}", identifier):
             yield qid, identifier, identity
 
 
@@ -132,31 +131,24 @@ def commons_video(filename):
 
 
 def internet_archive_video(identifier):
-    if not re.fullmatch(r"[a-zA-Z0-9_.-]{1,120}", identifier):
+    if (not isinstance(identifier, str) or identifier in (".", "..")
+            or not re.fullmatch(r"[a-zA-Z0-9_.-]{1,120}", identifier)):
         return None
     raw = request("https://archive.org/metadata/" + identifier, ("archive.org",), limit=2_000_000)
     item = json.loads(raw)
-    meta = item.get("metadata", {})
-    if meta.get("identifier") != identifier or meta.get("mediatype") != "movies":
+    if not isinstance(item, dict) or "error" in item:
+        return None
+    meta = item.get("metadata")
+    if not isinstance(meta, dict) or meta.get("identifier") != identifier or meta.get("mediatype") != "movies":
         return None
     rights = internet_archive_rights(meta)
     if not rights:
         return None
-    candidates = []
-    for file in item.get("files", []):
-        if not isinstance(file, dict) or not isinstance(file.get("name"), str):
-            continue
-        name = file["name"]
-        size = str(file.get("size", ""))
-        if (re.fullmatch(r"[^/\\]{1,230}\.mp4", name, re.I) and name not in {"..", "."}
-                and not re.search(r"(?:excerpt|trailer|preview|\bpart[ _][1-9]\b)", name, re.I)
-                and size.isascii() and size.isdecimal() and 0 < int(size) <= MAX_VIDEO_BYTES):
-            candidates.append((int(size), name))
+    candidates = archive_movie_files(item, identifier)
     if not candidates:
         return None
-    _, name = max(candidates)
-    return {"asset_url": f"https://archive.org/download/{identifier}/{quote(name, safe='')}",
-            "source_page": f"https://archive.org/details/{identifier}", **rights}
+    _, _, url = max(candidates)
+    return {"asset_url": url, "source_page": f"https://archive.org/details/{identifier}", **rights}
 
 
 def _archive_selection(frames, decoded):

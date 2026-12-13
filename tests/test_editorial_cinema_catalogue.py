@@ -361,6 +361,65 @@ class ArchiveSourceRecoveryTests(unittest.TestCase):
                 if change != "same":
                     self.assertEqual(store.data, {})
 
+    @staticmethod
+    def archive_item(*files):
+        return {"metadata": {"identifier": "fixture", "title": "Fixture", "mediatype": "movies",
+                             "licenseurl": "https://creativecommons.org/publicdomain/mark/1.0/",
+                             "description": "A complete synthetic film description."},
+                "files": [{"name": "Full Film.mp4", "size": "1200"}, *files]}
+
+    def test_pick_available_movie_not_split_private_or_malformed_neighbours(self):
+        for name in ("Film-part-1.mp4", "Film_part_2.mp4", "Film.Part.01.mp4", "Film_part_1_720p.mp4",
+                     "Film part 11.mp4", "Film trailer.mp4", "Film preview.mp4"):
+            row = self.archive_item({"name": name, "size": "3500"},
+                                    {"name": "Different.mp4", "private": "true", "size": 7000},
+                                    {"name": "Oversized.mp4", "size": "9" * 5000})
+            with self.subTest(name=name), patch.object(catalogue, "request", return_value=json.dumps(row).encode()) as get:
+                result = catalogue.internet_archive_video("fixture")
+                self.assertEqual(result["asset_url"], "https://archive.org/download/fixture/Full%20Film.mp4")
+                get.assert_called_once()
+
+    def test_conflicting_entries_do_not_allow_the_same_file_regardless_of_order(self):
+        for extra in ({"size": "1550"}, {"private": True}, {"private": "unknown"}, {"size": "invalid"}):
+            row = self.archive_item({"name": "Full Film.mp4", "size": "1200", **extra})
+            for order in range(2):
+                row["files"].reverse()
+                with self.subTest(extra=extra, order=order), patch.object(catalogue, "request",
+                        return_value=json.dumps(row).encode()):
+                    self.assertIsNone(catalogue.internet_archive_video("fixture"))
+
+    def test_access_or_file_change_between_checks_never_falls_through_to_download(self):
+        source = ("internet_archive_film", ("archive.org",),
+                  lambda: [("Q5", "fixture", {"original_title": "Fixture", "year": 2024})],
+                  catalogue.internet_archive_video)
+        first = json.dumps(self.archive_item()).encode()
+        for change in ("private", "moved", "restricted", "dark", "missing", "same"):
+            row = self.archive_item({"name": "Another.mp4", "size": "2200"})
+            if change == "private":
+                row["files"][0]["private"] = True
+            if change == "moved":
+                row["files"][0]["name"] = "Other.mp4"
+            if change == "restricted":
+                row["metadata"]["access-restricted-item"] = "true"
+            if change == "dark":
+                row["is_dark"] = True
+            if change == "missing":
+                del row["files"]
+            store = Store()
+            requests = [first, b"synthetic-video"] if change == "same" else [first]
+            with (self.subTest(change=change),
+                  patch.object(catalogue, "archive_film_identity", return_value={"film": {"years": [2024]}}),
+                  patch.object(catalogue, "request", side_effect=requests) as lookup,
+                  patch("src.editorial_cinema.request", return_value=json.dumps(row).encode()) as describe):
+                result = refresh_catalogue(store, sources=(source,), extract=self.frames)
+                self.assertEqual(result["added"], int(change == "same"))
+                describe.assert_called_once()
+                if change == "same":
+                    self.assertEqual(lookup.call_args.args[0], "https://archive.org/download/fixture/Full%20Film.mp4")
+                else:
+                    lookup.assert_called_once()
+                    self.assertEqual(store.data, {})
+
     def test_commons_accepts_the_bound_original_with_unicode_spaces_and_confirmed_licence(self):
         for name, mime in (("Фильм 12.webm", "video/webm"), ("Cinéma (2024).ogv", "application/ogg"),
                            ("春 の 日.ogv", "video/ogg"), ("Film_12.mp4", "video/mp4")):
