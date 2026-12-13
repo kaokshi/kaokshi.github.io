@@ -41,10 +41,18 @@ def validate():
             if root.tag != "rss" or target is None or not target.findtext("title"):
                 raise ValueError("Not a valid RSS 2.0 channel")
             items = target.findall("item")
+            # An article appears in both its channel and the combined feed;
+            # only an identity repeated within one feed is a collision.
+            identities = {"guid": set(), "link": set()}
             for item in items:
                 problems = item_problems(item)
                 if problems:
                     raise ValueError(",".join(problems))
+                for name, seen in identities.items():
+                    value = item.findtext(name).strip()
+                    if value in seen:
+                        raise ValueError(f"{name}_duplicate")
+                    seen.add(value)
             result[channel] = {"valid": True, "item_count": len(items)}
         except (ET.ParseError, OSError, ValueError) as exc:
             result[channel] = {"valid": False, "reason": str(exc)}
@@ -55,8 +63,10 @@ def item_problems(item):
     """The fixed codes of the problems of one item of a Dzen feed."""
     problems = []
     for name in ("title", "link", "guid", "pubDate"):
-        if not item.findtext(name):
+        if not (item.findtext(name) or "").strip():
             problems.append(f"{name}_missing")
+        elif name in ("guid", "link") and len(item.findall(name)) != 1:
+            problems.append(f"{name}_ambiguous")
     categories = [row.text for row in item.findall("category")]
     for value in REQUIRED_CATEGORIES:
         if value not in categories:

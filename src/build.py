@@ -233,6 +233,7 @@ def read_posts(now):
     if settings.get('publication_enabled') is not True:
         return []
     published = []
+    claimed_paths = set()
     for path in sorted(ARTICLES.glob("*.json")):
         post = json.loads(path.read_text(encoding="utf-8"))
         if post.get("channel") not in CHANNELS:
@@ -330,6 +331,12 @@ def read_posts(now):
             continue
         post["date"] = date
         post["path"] = "/%s/%s/" % (post["channel"], post["slug"])
+        # The path is also the feed GUID. Two otherwise eligible records
+        # must not silently overwrite a page or claim the same feed item.
+        # Fail before build() writes anything; never pick a winner by date.
+        if post["path"] in claimed_paths:
+            raise ValueError("duplicate_publication_path")
+        claimed_paths.add(post["path"])
         published.append(post)
     return sorted(published, key=lambda a: a["date"], reverse=True)
 CSS = r"""

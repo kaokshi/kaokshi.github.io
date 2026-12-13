@@ -49,6 +49,70 @@ class WebsiteTest(unittest.TestCase):
                 self.assertIn('<div class="article-body">' + original + '</div>', page)
                 self.assertEqual(record["body_html"], original)
 
+    def test_eligible_path_collision_stops_before_writing_and_only_claims_visible_posts(self):
+        import json
+        import tempfile
+        from unittest.mock import patch
+
+        now = datetime(2100, 1, 1, tzinfo=timezone.utc)
+        common = {"channel": "science", "slug": "one-address", "title": "First", "status": "approved",
+                  "publication_authorized": True, "release_hold": False, "body_html": body(3100),
+                  "editorial_reviewed": True, "rights_reviewed": True, "ai_reviewed": True,
+                  "publish_at": "2099-01-01T00:00:00+03:00",
+                  "ai_checks": [{"provider": provider, "status": "completed", "report_ref": "fixture"}
+                                for provider in ("modernbert", "lightgbm", "transformer", "ai_accent_detector")]}
+        with tempfile.TemporaryDirectory() as folder, patch.object(build, "ARTICLES", Path(folder)), \
+                patch.object(build, "OUT", Path(folder) / "site"), \
+                patch.object(build, "article_assets_match", return_value=True), \
+                patch.object(build, "config", return_value=({"publication_enabled": True}, "https://example.com")):
+            records = [common, {**common, "status": "draft"}, {**common, "release_hold": True},
+                       {**common, "publish_at": "2101-01-01T00:00:00Z"},
+                       {**common, "body_html": "<h1>Wrong</h1>" + body(3100)},
+                       {**common, "channel": "legends", "body_html": body(3100).replace("/science/", "/legends/")}]
+            for i, record in enumerate(records):
+                (Path(folder) / f"post-{i}.json").write_text(json.dumps(record))
+            self.assertEqual({row["path"] for row in build.read_posts(now)},
+                             {"/science/one-address/", "/legends/one-address/"})
+            for date in ("2098-01-01T00:00:00Z", "2099-01-01T00:00:00+03:00", "2099-12-01T00:00:00Z"):
+                (Path(folder) / "other.json").write_text(json.dumps({**common, "title": "Other", "publish_at": date}))
+                with self.assertRaisesRegex(ValueError, "duplicate_publication_path"):
+                    build.build(now=now)
+                self.assertFalse(build.OUT.exists())
+
+    def test_rss_identity_is_unique_within_but_not_across_feeds(self):
+        import tempfile
+        from unittest.mock import patch
+        from src import rss_verify
+
+        def item(key):
+            text = build.dzen_feed.build_item(
+                title="Fixture", link=f"https://example.com/science/{key}/", guid=f"item-{key}",
+                date=datetime(2026, 12, 12, tzinfo=timezone.utc), description="Fixture",
+                body_html="<p>Text.</p>", cover_url="https://example.com/image.jpg")
+            return "<item>" + text + "</item>"
+
+        def feed(*items):
+            return build.dzen_feed.build_feed(title="Fixture", link="https://example.com/",
+                                              description="Fixture", items=items)
+
+        with tempfile.TemporaryDirectory() as folder, patch.object(rss_verify, "SITE", Path(folder)):
+            feeds = Path(folder) / "feeds"
+            feeds.mkdir()
+            for key in rss_verify.FEEDS:
+                (feeds / (key + ".xml")).write_text(feed(item("first"), item("second")))
+            self.assertTrue(all(result["valid"] for result in rss_verify.validate().values()))
+            for field, value in (("guid", "item-first"), ("link", "https://example.com/science/first/")):
+                for wrong, reason in ((item("second").replace(value.replace("first", "second"), " " + value + " "),
+                                        "duplicate"),
+                                       (item("first").replace(value, " "), "missing"),
+                                       (item("second").replace("</item>", f"<{field}>{value}</{field}></item>"),
+                                        "ambiguous")):
+                    with self.subTest(field=field, reason=reason):
+                        (feeds / "science.xml").write_text(feed(item("first"), wrong))
+                        result = rss_verify.validate()
+                        self.assertEqual(result["science"], {"valid": False, "reason": f"{field}_{reason}"})
+                        self.assertTrue(result["all"]["valid"])
+
     def test_conflicting_headlines_do_not_drop_a_valid_sibling_or_mutate_its_body(self):
         import json
         import tempfile
