@@ -21,7 +21,7 @@ concurrency:
   cancel-in-progress: false
 jobs:
   order:
-    if: github.repository == 'kaokshi/kaokshi.github.io' && github.ref == 'refs/heads/main' && github.run_attempt == 1 && ((github.event_name == 'workflow_dispatch' && inputs.confirm) || ((github.event_name == 'schedule' || github.event_name == 'push') && vars.ZEN_CHAT_RESUME_ENABLED == 'true'))
+    if: github.repository == 'kaokshi/kaokshi.github.io' && github.ref == 'refs/heads/main' && github.run_attempt == 1 && ((github.event_name == 'workflow_dispatch' && inputs.confirm) || (github.event_name == 'schedule' && vars.ZEN_CHAT_RESUME_ENABLED == 'true'))
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:

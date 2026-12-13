@@ -27,6 +27,7 @@ jobs:
       - name: Verify the read-only contract offline
         run: python -m unittest tests.test_editorial_zen_chat_mailbox -q
       - name: Process one private request
+        if: github.event_name == 'workflow_dispatch' || github.event_name == 'schedule'
         env:
           EDITORIAL_PRIVATE_TOKEN: ${{ secrets.EDITORIAL_PRIVATE_TOKEN }}
           ZEN_CORE_INTAKE_SECRET: ${{ secrets.ZEN_CORE_INTAKE_SECRET }}
