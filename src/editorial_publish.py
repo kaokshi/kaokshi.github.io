@@ -22,162 +22,150 @@ Nothing here authorizes a release on its own, and nothing here talks to Dzen.
 from __future__ import annotations
 
 import argparse
-import json
-import re
-import shutil
 from datetime import datetime, timezone
+from html import unescape
+import json
 from pathlib import Path
+import re
+import sys
+from tempfile import NamedTemporaryFile
 
-from editorial_ai_check import ROOT, CONTENT
-from editorial_channels import CHANNEL_KEYS, channel_title
-from editorial_dzen_feed import MIN_IMAGE_WIDTH, jpeg_size
-from editorial_length import check_length
-from editorial_image_provenance import image_source, audit as provenance_audit, ProvenanceError
+if not __package__:  # Also support python src/editorial_publish.py
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from src.editorial_ai_check import ROOT
+from src.editorial_channels import CHANNEL_KEYS
+from src.editorial_dzen_feed import MIN_IMAGE_WIDTH, jpeg_size
+from src.editorial_length import check_length
+from src.editorial_image_provenance import image_source, audit as provenance_audit, ProvenanceError
+from src.editorial_memory import digest
+from src.editorial_manifest import delivery_hashes
+from src.editorial_review import canonical, WORKING_HEADING
+from src.editorial_rss_preflight import preflight, PreflightBlocked
 
 
-def digest(value):
-    """The SHA-256 of a value, the same digest the private store uses."""
-    import hashlib
-    if isinstance(value, str):
-        value = value.encode("utf-8")
-    return hashlib.sha256(value).hexdigest()
-
-ASSETS = ROOT / "content" / "assets"
 ARTICLES = ROOT / "content" / "articles"
 SITE_CONFIG = ROOT / "config" / "site.json"
-VERSION = "publish-private-v1"
+VERSION = "publish-private-v2"
 
 
 class PublishBlocked(ValueError):
     """The article may not be published, and the reason is a fixed code."""
 
 
-def quality_report(store, prefix):
-    """The verified reports of a private article.
-
-    The pipeline stores two kinds of report: the text review under
-    `reports/`, whose digest matches the text digest of the delivery
-    manifest, and the detector review under `quality/`. The public record
-    needs both: the text review proves the article was checked, and the
-    detector review names the checks that ran.
-    """
-    wanted = manifest_text_hash(store, prefix)
-    text_report, detector_report = {}, {}
-    listing = getattr(store, "list", None)
-    if not listing or not wanted:
-        return text_report, detector_report
-    detector_candidates = []
-    for folder in ("reports/", "quality/"):
-        for name in listing(prefix + folder):
-            raw, _ = store.read(name)
-            if not raw:
-                continue
-            try:
-                report = json.loads(raw)
-            except ValueError:
-                continue
-            if not isinstance(report, dict):
-                continue
-            if not isinstance(report.get("detectors"), dict):
-                if not text_report and report.get("text_sha256") == wanted:
-                    text_report = report
-                continue
-            # A report where a classifier was unavailable is not evidence that
-            # the text passed, so a later report with all four checks wins.
-            detector_candidates.append(report)
-    for report in detector_candidates:
-        if detector_checks(report, prefix):
-            detector_report = report
-            break
-    return text_report, detector_report
-
-
-def manifest_text_hash(store, prefix):
-    raw, _ = store.read(prefix + "delivery/manifest.json")
-    if not raw:
-        return None
+def object_from(raw, error):
     try:
-        return json.loads(raw).get("text_sha256")
-    except ValueError:
-        return None
+        record = json.loads(raw)
+    except (ValueError, TypeError) as exc:
+        raise PublishBlocked(error) from exc
+    if not isinstance(record, dict):
+        raise PublishBlocked(error)
+    return record
 
 
-def detector_checks(report, prefix):
-    """The detector evidence of a private article, in the public format.
-
-    Only a report whose four checks all finished counts: a report where a
-    classifier was unavailable is not evidence that the text passed.
-    """
-    detectors = report.get("detectors")
-    if not isinstance(detectors, dict):
-        return []
-    checks = []
-    for provider, value in sorted(detectors.items()):
-        if not isinstance(value, dict) or value.get("status") != "completed":
-            continue
-        checks.append({
-            "provider": provider,
-            "status": "completed",
-            "report_ref": "private-store:" + prefix + "quality/",
-        })
-    required = {"modernbert", "lightgbm", "transformer", "ai_accent_detector"}
-    if {check["provider"] for check in checks} != required:
-        return []
-    return checks
-
-
-def quality_reason(store, prefix):
-    """The length exception of the verified quality report of an article.
-
-    The reason was recorded when the article passed the order, so it is read
-    from the report rather than asked of the owner again.
-    """
-    listing = getattr(store, "list", None)
-    names = listing(prefix + "quality/") if listing else []
-    for name in names:
-        raw, _ = store.read(name)
-        if not raw:
-            continue
-        try:
-            report = json.loads(raw)
-        except ValueError:
-            continue
-        reason = report.get("length_exception_reason")
-        if isinstance(reason, str) and reason.strip():
-            return reason.strip()
-    return None
+def reports(store, prefix, channel, manifest, kind):
+    """Use only the sealed reports. Legacy immutable packages have no pins;
+    enumerate their content-addressed paths, not the first report of any text."""
+    is_text = kind == "text_qa"
+    folder = prefix + ("reports/" if is_text else "quality/")
+    key = kind + "_sha256"
+    if key in manifest:
+        pin = manifest[key]
+        if not isinstance(pin, str) or not re.fullmatch(r"[a-f0-9]{64}", pin):
+            raise PublishBlocked("review_pin_invalid")
+        pins = [pin]
+    else:
+        entries = store.folders(folder) if is_text else store.list(folder)
+        pattern = re.compile(re.escape(folder) + r"([a-f0-9]{64})" + ("/" if is_text else r"\.json"))
+        pins = [m[1] for entry in sorted(entries) if (m := pattern.fullmatch(entry))]
+    for pin in pins:
+        path = folder + pin + (f"/{channel}/text-qa.json" if is_text else ".json")
+        raw, _ = store.read(path)
+        if raw is None and key not in manifest:
+            continue  # a sibling image-qa folder, not a text review
+        if not isinstance(raw, bytes) or digest(raw) != pin:
+            raise PublishBlocked("review_digest_mismatch")
+        yield pin, raw, object_from(raw, "review_invalid")
 
 
-def feed_body(store, prefix, channel, manifest):
-    """The feed body of a private article.
-
-    The production line saves the feed body next to the package. When that
-    artifact is missing, the body is rebuilt from the very same verified Word
-    package and the accepted image rows, so the public text and the delivered
-    file cannot drift apart.
-    """
-    raw, _ = store.read(prefix + "delivery/rss-article.json")
-    if raw:
-        feed = json.loads(raw)
-        if feed.get("article") == manifest.get("article"):
-            return namespaced(feed, manifest.get("article"), channel)
+def verified_package(store, prefix, channel, manifest):
+    """Bind the raw source, canonical QA, DOCX and cached feed to one delivery."""
     word, _ = store.read(prefix + "delivery/article.docx")
-    if not word:
-        raise PublishBlocked("private_package_missing")
-    rows = accepted_rows(store, prefix)
-    if len(rows) != manifest.get("images"):
-        raise PublishBlocked("accepted_rows_invalid")
+    if not isinstance(word, bytes) or digest(word) != manifest.get("sha256"):
+        raise PublishBlocked("private_package_mismatch")
+    count = manifest.get("images")
+    if type(count) is not int or count not in (7, 8):
+        raise PublishBlocked("article_images_invalid")
     try:
+        source_hash, visible_hash = delivery_hashes(manifest)
+    except ValueError as exc:
+        raise PublishBlocked(str(exc)) from exc
+    rows, images = [], []
+    for i in range(count):
+        raw, _ = store.read(prefix + f"accepted/{i}.json")
+        row = object_from(raw, "accepted_rows_invalid")
+        name = row.get("file")
+        if name != f"image-{i:02d}.jpg":
+            raise PublishBlocked("accepted_rows_invalid")
+        image, _ = store.read(prefix + channel + "/images/" + name)
+        if not image:
+            raise PublishBlocked("image_missing")
+        size = jpeg_size(image)
+        if not size or size[0] < MIN_IMAGE_WIDTH:
+            raise PublishBlocked("image_too_narrow")
+        rows.append(row)
+        images.append(image)
+    cached, _ = store.read(prefix + "delivery/rss-article.json")
+    if cached is not None:
+        feed = object_from(cached, "feed_body_mismatch")
+        if (feed.get("article") != manifest["article"]
+                or feed.get("source_docx_sha256") != manifest["sha256"]
+                or not isinstance(feed.get("body_html"), str)):
+            raise PublishBlocked("feed_body_mismatch")
+        if working_headings(feed["body_html"]):
+            raise PublishBlocked("working_heading_present")
+        feed = namespaced(feed, manifest["article"], channel)
+    for text_pin, _, text in reports(store, prefix, channel, manifest, "text_qa"):
+        if (text.get("text_sha256") == source_hash
+                and text.get("chars_without_spaces") == manifest.get("chars_without_spaces")
+                and text.get("issues") == [] and not text.get("fact_issues")
+                and not text.get("editorial_issues")):
+            break
+    else:
+        raise PublishBlocked("text_review_missing_or_unresolved")
+    failure = "ai_evidence_missing"
+    for qa_pin, raw, qa in reports(store, prefix, channel, manifest, "quality"):
+        if ("quality_sha256" in manifest or "source_markdown_sha256" in qa) and (
+                qa.get("source_markdown_sha256") != source_hash
+                or qa.get("image_sha256") != [r.get("sha256") for r in rows]):
+            failure = "quality_version_mismatch"
+            continue
         try:
-            from .editorial_rss_body import rss_article
-        except ImportError:
-            from editorial_rss_body import rss_article
-        built = rss_article(word, len(rows), channel, rows,
-                            namespace=digest(manifest.get("article")))
-    except Exception as exc:
-        raise PublishBlocked("feed_body_unavailable") from exc
-    built["article"] = manifest.get("article")
-    return built
+            verified = preflight(manifest["article"], word, raw, rows, images, release=True)
+        except PreflightBlocked as exc:
+            failure = str(exc)
+            continue
+        break
+    else:
+        raise PublishBlocked(failure)
+    if visible_hash is not None and visible_hash != verified["text_sha256"]:
+        raise PublishBlocked("article_text_hash_mismatch")
+    rebuilt = verified["rss"]
+    if cached is not None and any(feed.get(k) != v for k, v in rebuilt.items()):
+        raise PublishBlocked("feed_body_mismatch")
+    reason = qa["article"].get("length_exception_reason")
+    length, issue = check_length(canonical(qa["article"]), reason)
+    if issue:
+        raise PublishBlocked(issue)
+    if length != manifest.get("chars_without_spaces"):
+        raise PublishBlocked("article_length_mismatch")
+    # Store only hashes/references and the four checked names, never private findings.
+    checks = [{"provider": provider, "status": "completed",
+               "report_ref": "private-store:" + prefix + "quality/" + qa_pin + ".json"}
+              for provider in ("modernbert", "lightgbm", "transformer", "ai_accent_detector")]
+    evidence = {"quality_sha256": qa_pin, "text_qa_sha256": text_pin,
+                "canonical_sha256": verified["text_sha256"]}
+    return rebuilt, images, rows, reason, checks, evidence
 
 
 def namespaced(feed, article_id, channel):
@@ -189,7 +177,9 @@ def namespaced(feed, article_id, channel):
     """
     namespace = digest(article_id)
     files, paths = feed.get("image_files") or [], feed.get("image_paths") or []
-    if len(files) != len(paths):
+    if (not isinstance(files, list) or not isinstance(paths, list) or len(files) != len(paths)
+            or not all(isinstance(s, str) and s for s in files + paths)
+            or any(name != "content" + path for name, path in zip(files, paths))):
         raise PublishBlocked("article_images_invalid")
     moved_files, moved_paths = [], []
     for name, path in zip(files, paths):
@@ -206,38 +196,11 @@ def namespaced(feed, article_id, channel):
     return result
 
 
-def accepted_rows(store, prefix):
-    """The accepted image rows of a private article."""
-    listing = getattr(store, "list", None)
-    names = listing(prefix + "accepted/") if listing else []
-    rows = []
-    for name in sorted(names):
-        raw, _ = store.read(name)
-        if not raw:
-            continue
-        try:
-            row = json.loads(raw)
-        except ValueError:
-            continue
-        if isinstance(row, dict) and row.get("file") and row.get("sha256"):
-            rows.append(row)
-    return rows
-
-
 def working_headings(body_html):
-    """The reader-facing headings of a body that are workflow labels.
-
-    A heading such as «Финал-крючок», «CTA» or «Блок 2» names a step of the
-    production, not the content of the section. Such a heading must not reach
-    a feed, whatever the review of the article said.
-    """
-    pattern = re.compile(
-        r"^(?:финал\s*[-–—/ ]\s*крючок|крючок\s+для\s+читателя|"
-        r"cta|призыв\s+к\s+подписке|служебный\s+заголовок|рабочий\s+заголовок|"
-        r"(?:блок|раздел)\s*\d+)(?:\s*[:–—-]\s*.*)?[.!]?$", re.I)
-    return [heading for heading in re.findall(r"<h[234][^>]*>(.*?)</h[234]>",
-                                              body_html or "", re.S)
-            if pattern.fullmatch(heading.strip())]
+    """Use the drafting rule even with inline markup or encoded punctuation."""
+    headings = re.findall(r"<h[1-4]\b[^>]*>(.*?)</h[1-4]>", body_html or "", re.S | re.I)
+    return [heading for heading in headings
+            if WORKING_HEADING.fullmatch(unescape(re.sub(r"<[^>]*>", "", heading)).strip())]
 
 
 def slug_of(article_id):
@@ -265,89 +228,66 @@ def public_article(store, article_id, *, owner_approved=False, publish_at=None):
     """
     if owner_approved is not True:
         raise PublishBlocked("owner_approval_missing")
+    slug = slug_of(article_id)
     if publish_at is None:
         publish_at = datetime.now(timezone.utc).isoformat()
-    elif not isinstance(publish_at, str) or not publish_at.strip():
-        raise PublishBlocked("publish_at_invalid")
+    try:
+        if datetime.fromisoformat(publish_at).tzinfo is None:
+            raise ValueError
+    except (TypeError, ValueError) as exc:
+        raise PublishBlocked("publish_at_invalid") from exc
     prefix = "articles/" + digest(article_id) + "/"
     manifest_raw, _ = store.read(prefix + "delivery/manifest.json")
     if not manifest_raw:
         raise PublishBlocked("private_package_missing")
-    manifest = json.loads(manifest_raw)
+    manifest = object_from(manifest_raw, "private_manifest_invalid")
     if manifest.get("article") != article_id:
         raise PublishBlocked("package_identity_mismatch")
     if manifest.get("publication_authorized") is not False:
         raise PublishBlocked("package_publication_state_invalid")
     channel = article_id.split("/")[1]
-    feed = feed_body(store, prefix, channel, manifest)
-    body = feed.get("body_html")
-    if not isinstance(body, str) or not body.strip():
-        raise PublishBlocked("article_body_missing")
-    images = feed.get("image_files")
-    paths = feed.get("image_paths")
-    if not isinstance(images, list) or not isinstance(paths, list) or len(images) != len(paths):
-        raise PublishBlocked("article_images_invalid")
-    if len(images) < 7 or len(set(images)) != len(images):
-        raise PublishBlocked("article_images_invalid")
-    # The body must show exactly the images of the article, at the paths the
-    # package records: a body that points at another article's files would
-    # show the wrong illustrations in the feed. The body names the published
-    # path, the package names the path in the repository.
-    shown = re.findall(r'<img\b[^>]*\bsrc="([^"]+)"', body)
-    expected = {"/" + name.replace("content/", "", 1) for name in images}
-    if len(shown) != len(images) or set(shown) != expected:
-        raise PublishBlocked("article_images_mismatch")
-    if not body.startswith("<h1>") or body.count("<h1>") != 1:
-        raise PublishBlocked("article_title_missing")
-    # A workflow label in a reader-facing heading never reaches a feed, even
-    # when the review of the article accepted it.
-    labels = working_headings(body)
-    if labels:
+    feed, verified_images, rows, reason, checks, evidence = verified_package(store, prefix, channel, manifest)
+    body, images, paths = feed["body_html"], feed["image_files"], feed["image_paths"]
+    if working_headings(body):
         raise PublishBlocked("working_heading_present")
-    title = re.search(r"<h1>(.*?)</h1>", body, re.S)
-    title = title.group(1) if title else ""
-    text = re.sub(r"<[^>]+>", "", body)
-    # The length of the article is the number the order verified, not a fresh
-    # measurement of the feed body: the body of a feed repeats the headings
-    # in the table of contents, and counting it again would reject an article
-    # the pipeline already accepted.
-    length = manifest.get("chars_without_spaces")
-    if not isinstance(length, int) or length <= 0:
-        raise PublishBlocked("article_length_unknown")
-    quality, detector_report = quality_report(store, prefix)
-    reason = (feed.get("length_exception_reason") or manifest.get("length_exception_reason")
-              or quality.get("length_exception_reason"))
-    if reason is None and length > 6000:
-        reason = quality_reason(store, prefix)
-    _, issue = check_length("a" * length, reason)
-    if issue:
-        raise PublishBlocked(issue)
-    # The review evidence travels with the article: the public record must be
-    # able to show which checks the text passed, not only that it did.
-    if quality.get("issues"):
-        raise PublishBlocked("quality_issues_unresolved")
-    checks = detector_checks(detector_report, prefix)
-    if not checks:
-        raise PublishBlocked("ai_evidence_missing")
-    # The images must exist in the private store, at the recorded digest and
-    # at the width Dzen requires.
+    title = unescape(re.match(r"<h1>(.*?)</h1>", body, re.S)[1])
+    if not title.strip() or manifest.get("title_sha256", digest(title)) != digest(title):
+        raise PublishBlocked("article_title_mismatch")
+    length = manifest["chars_without_spaces"]
     sources = []
-    for index, (name, path) in enumerate(zip(images, paths)):
-        raw, _ = store.read(prefix + channel + "/images/" + name.rsplit("/", 1)[-1])
-        if not raw:
-            raise PublishBlocked("image_missing")
+    for name, path, raw, row in zip(images, paths, verified_images, rows):
         size = jpeg_size(raw)
-        if not size or size[0] < MIN_IMAGE_WIDTH:
-            raise PublishBlocked("image_too_narrow")
         try:
             sources.append(image_source(store, prefix, channel,
                            {"file": name, "sha256": digest(raw),
                             "size": list(size), "path": path}, raw=raw))
         except ProvenanceError as exc:
             raise PublishBlocked(str(exc)) from exc
+        source = sources[-1]
+        if any(source.get(k) != row.get(k) for k in ("kind", "source", "film_id", "rights_status",
+                                                      "source_page", "asset_url", "license", "license_url",
+                                                      "attribution", "original_sha256", "ai_generated")):
+            raise PublishBlocked("image_provenance_mismatch")
+        if source["source"] == "licensed_still":
+            try:
+                from datetime import date
+                expires = date.fromisoformat(row["valid_through"])
+                if (row.get("permitted_use") != "dzen_editorial"
+                        or expires < max(date.today(), datetime.fromisoformat(publish_at).date())):
+                    raise ValueError
+            except (TypeError, KeyError, ValueError) as exc:
+                raise PublishBlocked("film_still_grant_invalid") from exc
+    if channel == "cinema":
+        raw, _ = store.read(prefix + "inputs/cinema-evidence.json")
+        identity = object_from(raw, "film_evidence_missing").get("film") or {}
+        qid = identity.get("qid")
+        if (not isinstance(qid, str) or not re.fullmatch(r"Q[1-9][0-9]*", qid)
+                or any(r["film_id"] != qid or r["kind"] != "photo" or r["ai_generated"] is not False
+                       for r in sources)):
+            raise PublishBlocked("film_still_identity_mismatch")
     return {
         "channel": channel,
-        "slug": slug_of(article_id),
+        "slug": slug,
         "title": title,
         "body_html": body,
         "image_files": images,
@@ -371,9 +311,26 @@ def public_article(store, article_id, *, owner_approved=False, publish_at=None):
         "release_mode": "owner_approved_private_publication",
         "publish_source": {"article": article_id, "version": VERSION,
                            "package_sha256": manifest.get("sha256"),
-                           "text_sha256": manifest.get("text_sha256")},
+                           "text_sha256": manifest["text_sha256"],
+                           "body_sha256": digest(body), **evidence},
         "editorial_format": "private_pipeline_to_public_site",
     }
+
+
+def write_once(path, raw):
+    """Expose complete bytes only; another writer never loses its file."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with NamedTemporaryFile(dir=path.parent, prefix=".tmp-", delete=False) as handle:
+        temp = Path(handle.name)
+        handle.write(raw)
+    try:
+        try:
+            path.hardlink_to(temp)
+        except FileExistsError:
+            if path.read_bytes() != raw:
+                raise PublishBlocked("existing_release_conflict") from None
+    finally:
+        temp.unlink(missing_ok=True)
 
 
 def publish(store, article_id, *, owner_approved=False, dry_run=False, publish_at=None):
@@ -394,18 +351,28 @@ def publish(store, article_id, *, owner_approved=False, dry_run=False, publish_a
         if not raw or digest(raw) != source["sha256"]:
             raise PublishBlocked("image_provenance_bytes_mismatch")
         images.append((source["file"], raw))
-    if dry_run:
-        return {"article": article_id, "slug": record["slug"], "images": len(images),
-                "dry_run": True}
-    ARTICLES.mkdir(parents=True, exist_ok=True)
     path = ARTICLES / (record["slug"] + ".json")
-    path.write_text(json.dumps(record, ensure_ascii=False, indent=1) + "\n", encoding="utf-8")
+    result = {"article": article_id, "slug": record["slug"], "images": len(images)}
+    existing = path.is_file()
+    if existing:
+        current = object_from(path.read_bytes(), "existing_release_conflict")
+        # Never renew a publication timestamp merely because a job was replayed.
+        if current != {**record, "publish_at": current.get("publish_at")}:
+            raise PublishBlocked("existing_release_conflict")
     for name, raw in images:
         target = ROOT / name
-        target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_bytes(raw)
-    return {"article": article_id, "slug": record["slug"], "images": len(images),
-            "written": str(path.relative_to(ROOT)).replace("\\", "/")}
+        if target.exists() and target.read_bytes() != raw:
+            raise PublishBlocked("existing_release_conflict")
+    if dry_run:
+        return {**result, "dry_run": True}
+    for name, raw in images:
+        if not (ROOT / name).is_file():
+            write_once(ROOT / name, raw)
+    if existing:
+        return {**result, "unchanged": True}
+    # Writing the article LAST makes interrupted uploads safely resumable.
+    write_once(path, (json.dumps(record, ensure_ascii=False, indent=1) + "\n").encode())
+    return {**result, "written": path.relative_to(ROOT).as_posix()}
 
 
 def finished_articles(store):
@@ -469,7 +436,7 @@ def main():
     if not args.article and not args.all:
         parser.error("Either --article or --all is required")
     try:
-        from editorial_zen_cloud import GitHubStore
+        from src.editorial_zen_cloud import GitHubStore
         import os
         store = GitHubStore(os.environ.get("EDITORIAL_PRIVATE_TOKEN"))
         if args.all:

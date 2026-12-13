@@ -135,6 +135,7 @@ def recheck_sources(root, *, details=False):
     """Only public references are fetched. Original checkpoints stay untouched."""
     from concurrent.futures import ThreadPoolExecutor
     from .editorial_review import sources, quote_found, canonical, parse_article
+    from .editorial_manifest import delivery_hashes
     from .editorial_cinema import STUDIO_DOMAINS, DISNEY_PRESS
     config = Path(__file__).resolve().parents[1] / "config/editorial_production.json"
     domains = (*json.loads(config.read_bytes())["science_source_domains"], *STUDIO_DOMAINS,
@@ -146,13 +147,16 @@ def recheck_sources(root, *, details=False):
     for path in (root / "articles").glob("*/delivery/manifest.json"):
         folder = path.parents[1] / "inputs"
         manifest = json.loads(path.read_bytes())
-        # Delivery identifies the raw Markdown. QA hashes its parsed, canonical text.
+        # Recheck the sealed source, not a second version with the same file name.
+        source, visible = delivery_hashes(manifest)
         versions = {digest(canonical(parse_article(md.read_text(encoding="utf-8"))))
-                    for md in folder.parent.rglob("*.md") if digest(md.read_bytes()) == manifest["text_sha256"]}
+                    for md in folder.parent.rglob("*.md") if digest(md.read_bytes()) == source}
+        if visible is not None and versions != {visible}:
+            raise ValueError("article_text_hash_mismatch")
         for qa in (folder.parent / "quality").glob("*.json"):
             report = json.loads(qa.read_bytes())
             if (report.get("text_sha256") not in versions or report.get("facts", {}).get("status") != "completed"
-                    or digest(qa.read_bytes()) != qa.stem):
+                    or digest(qa.read_bytes()) != qa.stem or manifest.get("quality_sha256", qa.stem) != qa.stem):
                 continue
             for fact in report.get("facts", {}).get("evidence", []):
                 quotes[fact["source"]].add(fact["quote"])

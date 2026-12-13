@@ -96,7 +96,11 @@ def rss_article(word, image_count, channel, rows, *, namespace=None):
     for row in rows:
         if not isinstance(row, dict) or not isinstance(row.get("sha256"), str):
             raise ValueError("rss_body_rows_invalid")
-        assets[row["sha256"]] = asset_path(channel, row["file"], namespace)
+        path = asset_path(channel, row.get("file"), namespace)
+        if path in assets.values() or row["sha256"] in assets:
+            raise ValueError("rss_body_rows_invalid")
+        assets[row["sha256"]] = path
     body = rss_body_html(word, image_count, assets, channel=channel)
-    return {"body_html": body, "image_paths": image_paths(body),
-            "image_files": ["content" + assets[row["sha256"]] for row in rows]}
+    paths = image_paths(body)
+    return {"body_html": body, "image_paths": paths,
+            "image_files": ["content" + path for path in paths]}

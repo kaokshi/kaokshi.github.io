@@ -1,5 +1,6 @@
 """Private, append-only Metrika report archives; native Studio data stays separate."""
 import base64
+import time
 import hashlib
 import json
 import os
@@ -92,7 +93,14 @@ def archive(req,raw,*,update_latest=False):
         if code not in (200,201,409,422):
             raise ValueError("archive_write_failed")
         created=code in (200,201)
-        old,_=fetch_content(req,path,branch)
+        # A successful CAS may be briefly absent on the branch read replica.
+        # Retry *reads only*, never a second write and never different bytes.
+        for delay in (0, 0.25, 0.75):
+            if delay:
+                time.sleep(delay)
+            old,_=fetch_content(req,path,branch)
+            if old is not None:
+                break
     if old!=data:
         raise ValueError("archive_readback_mismatch")
     latest="unchanged"

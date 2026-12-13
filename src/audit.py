@@ -2,7 +2,7 @@
 """Read-only editorial audit: never changes publication state or submits RSS."""
 from pathlib import Path
 import json
-from editorial_length import check_html_length
+from editorial_length import check_article_length
 
 ROOT = Path(__file__).resolve().parents[1]
 ARTICLES = ROOT / "content" / "articles"
@@ -16,7 +16,7 @@ def main():
         channel = d.get("channel","unknown")
         summary["channels"][channel] = summary["channels"].get(channel,0)+1
         summary["drafts" if d.get("status") == "draft" else "approved"] += 1
-        count, issue = check_html_length(d.get("body_html", ""), d.get("length_exception_reason"))
+        count, issue = check_article_length(d.get("body_html", ""), d.get("length_exception_reason"))
         if issue:
             summary["length_issues"].append({"article": name, "characters": count, "issue": issue})
             if issue == "short_text":

@@ -27,6 +27,21 @@ class Fake:
         return 201,{}
 
 class ArchiveTest(unittest.TestCase):
+    def test_read_replica_lag_does_not_repeat_a_write(self):
+        from unittest.mock import patch
+        class Lag(Fake):
+            missing = 2
+            def __call__(self, path, body=None):
+                if body is None and self.writes and self.missing:
+                    self.missing -= 1
+                    return 404, None
+                return super().__call__(path, body)
+        f = Lag()
+        with patch("src.zen_analytics_private_archive.time.sleep") as wait:
+            self.assertTrue(archive(f, report())["archived"])
+            self.assertEqual(wait.call_count, 2)
+        self.assertEqual(f.writes, 1)
+
     def test_replay_and_two_windows(self):
         f=Fake()
         self.assertEqual(archive(f,report(),update_latest=True),{"archived":True,"latest":"updated"})

@@ -1,6 +1,13 @@
 site/
 verification-site/
-.tmp-*.py
+# Local investigation artefacts and database sidecars are never source.
+.tmp-*
+*.sqlite
+*.sqlite-*
+*.sqlite3
+*.sqlite3-*
+*.db-wal
+*.db-shm
 *.tmp.py
 __pycache__/
 *.py[cod]

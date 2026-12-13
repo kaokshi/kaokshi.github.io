@@ -1,4 +1,5 @@
 """Film identity, source sufficiency and source provenance for stills for the cinema channel."""
+from collections import OrderedDict
 from datetime import date, timedelta
 import json
 from pathlib import Path
@@ -66,7 +67,7 @@ def interest_signals(today=None):
     ][:22]}
 
 
-def recent_releases(today=None):
+def recent_releases(today=None, *, fetch=None):
     end = today or date.today()
     start = end - timedelta(days=120)
     query = f'''SELECT DISTINCT ?film ?label ?release WHERE {{
@@ -76,7 +77,7 @@ def recent_releases(today=None):
       ?article schema:about ?film; schema:isPartOf <https://ru.wikipedia.org/>.
     }} ORDER BY DESC(?release) LIMIT 20'''
     try:
-        raw = request("https://query.wikidata.org/sparql?" + urlencode({"query": query, "format": "json"}),
+        raw = (fetch or request)("https://query.wikidata.org/sparql?" + urlencode({"query": query, "format": "json"}),
                       ("wikidata.org",), timeout=12, limit=800_000)
         rows = json.loads(raw)["results"]["bindings"]
     except (ProviderError, KeyError, ValueError):
@@ -165,6 +166,14 @@ def review_source_urls(film, registry=None):
     return list(dict.fromkeys(entry["urls"]))
 
 
+def registered_press_ids():
+    """Known kits can also seed a new plan when the rolling catalogue is empty."""
+    registry = json.loads(_REVIEW_SOURCES.read_bytes())
+    return [qid for qid, row in registry.items()
+            if eligible_year(row["year"]) and any(urlsplit(url).hostname == SEARCHLIGHT_PRESS
+                                                 for url in row["urls"])]
+
+
 def review_sources(film, fetch=sources, *, registry=None):
     """Fetch editorial sources for the exact film, independent of the still gallery."""
     urls = review_source_urls(film, registry)
@@ -244,27 +253,71 @@ def evidence(plan, rights_registry, resolver=movie_sources, fetch=sources, *, re
 
 NON_SCENE_MARKER = re.compile(
     r"(?<![a-z0-9])(?:logo|poster|key[ _-]?art|title[ _-]?(?:card|treatment|sequence)|"
-    r"teasers?|trailers?|trl|promo|tt|tl|behind[ _-]the[ _-]scenes|photocall|red[ _-]carpet)(?![a-z0-9])",
+    r"teasers?|trailers?|trl|promo|tt|tl|behind[ _-]the[ _-]scenes|photocall|red[ _-]carpet|"
+    r"on[ _-](?:the[ _-])?set|premiere|press[ _-]conference|making[ _-]of|bts)(?![a-z0-9])",
     re.I,
 )
 
 
 def press_scene_candidate(asset_url, *labels):
-    filename = unquote(urlsplit(asset_url).path).rsplit("/", 1)[-1]
-    return not NON_SCENE_MARKER.search(" ".join((filename, *labels)))
+    try:
+        filename = unquote(urlsplit(asset_url).path).rsplit("/", 1)[-1]
+        return not NON_SCENE_MARKER.search(" ".join((filename, *labels)))
+    except (TypeError, ValueError):
+        return False
+
+
+PRIVATE_STILL_KINDS = {"licensed_still", "commons_still"}
+
+
+def reviewed_source(row, film):
+    """Private, exact-title asset references. No arbitrary URL is fetched.
+    An evidence record does not change the project's legal clearance status."""
+    if (row.get("qid") != film["qid"] or not re.fullmatch(r"Q[1-9]\d*", film["qid"])
+            or row.get("year") != film["year"] or row.get("original_title") != film["original_title"]
+            or row.get("asset_kind") != "film_still" or not eligible_year(row["year"])
+            or not re.fullmatch(r"[a-f0-9]{64}", str(row.get("sha256", "")))
+            or row.get("private_path") != f"sources/cinema/{film['qid']}/{row['sha256']}.jpg"
+            or not all(isinstance(row.get(k), str) and row[k].strip() for k in (
+                "scene", "attribution", "license", "source_page", "asset_url", "license_url"))):
+        return False
+    try:
+        # Never pass temporary download tokens, account links or agreement
+        # documents into a public provenance record.
+        for key in ("source_page", "asset_url", "license_url"):
+            url = urlsplit(row[key])
+            if (url.scheme != "https" or not url.hostname or url.username or url.password
+                    or url.port not in (None, 443) or url.query or url.fragment):
+                return False
+        if not press_scene_candidate(row["asset_url"], row["scene"]):
+            return False
+        if row["source_type"] == "licensed_still":
+            return (row.get("permitted_use") == "dzen_editorial"
+                    and date.fromisoformat(row["valid_through"]) >= date.today())
+        from .editorial_images import LICENSES
+        return (urlsplit(row["source_page"]).hostname == "commons.wikimedia.org"
+                and urlsplit(row["asset_url"]).hostname == "upload.wikimedia.org"
+                and row["license_url"] == LICENSES.get(row["license"]))
+    except (ValueError, KeyError, TypeError):
+        return False
 
 
 def registered_stills(film, registry):
     return [row for row in registry.get(film["qid"], {}).get("stills", [])
             if isinstance(row, dict)
+            and row.get("qid", film["qid"]) == film["qid"]
+            and row.get("film_id", film["qid"]) == film["qid"]
             and row.get("year") == film["year"] and row.get("original_title") == film["original_title"]
             and re.fullmatch(r"[a-f0-9]{64}", str(row.get("sha256", "")))
             and all(isinstance(row.get(k), str) and row[k].strip()
                     for k in ("source_page", "asset_url", "scene"))
-            and row.get("source_type") in {"official_press", "rights_holder", "commons_film", "internet_archive_film"}]
+            and (row.get("source_type") in {"official_press", "rights_holder", "commons_film", "internet_archive_film"}
+                 or row.get("source_type") in PRIVATE_STILL_KINDS and reviewed_source(row, film))
+            and (row["source_type"] not in {"official_press", "rights_holder"}
+                 or press_scene_candidate(row["asset_url"], row["scene"]))]
 
 
-def has_usable_stills(film, registry, *, private_read, minimum=7):
+def has_usable_stills(film, registry, *, private_read, minimum=7, downloader=request):
     """Skip films with missing, corrupt or near-duplicate source images before drafting."""
     candidates = registered_stills(film, registry)
     if len({row["sha256"] for row in candidates}) < minimum:
@@ -281,7 +334,7 @@ def has_usable_stills(film, registry, *, private_read, minimum=7):
         if sha in seen:
             continue
         try:
-            raw, _ = fetch_still(row, film, private_read=private_read)
+            raw, _ = fetch_still(row, film, downloader, private_read=private_read)
             image, _ = decode_candidate(raw)
         except (Blocked, TypeError, ValueError, OSError):
             continue
@@ -329,8 +382,38 @@ def creator_studio_registry(film):
     return {film["qid"]: {"stills": stills}}
 
 
+class CinemaAssets:
+    """One session's bounded, in-memory press bytes. Never checkpoint this cache."""
+    MAX_BYTES = 96_000_000
+
+    def __init__(self, read, press=None):
+        self.read = read
+        self.press = OrderedDict() if press is None else press
+
+    def __call__(self, path):
+        return self.read(path)
+
+    def remember(self, url, sha, raw):
+        if len(raw) > self.MAX_BYTES or digest(raw) != sha:
+            return
+        self.press[url, sha] = raw
+        self.press.move_to_end((url, sha))
+        while sum(len(value) for value in self.press.values()) > self.MAX_BYTES:
+            self.press.popitem(last=False)
+
+
 def fetch_still(row, film, downloader=request, *, private_read=None):
-    if row["source_type"] in {"commons_film", "internet_archive_film"}:
+    if (any(k in row and row[k] != film["qid"] for k in ("qid", "film_id"))
+            or any(k in row and row[k] != film.get(k) for k in ("year", "original_title"))):
+        raise Blocked("film_still_identity_mismatch")
+    if row["source_type"] in {"official_press", "rights_holder"} and not press_scene_candidate(
+            row["asset_url"], row.get("scene", "")):
+        raise Blocked("film_still_not_scene")
+    if row["source_type"] in PRIVATE_STILL_KINDS:
+        if private_read is None or not reviewed_source(row, film):
+            raise Blocked("film_still_source_evidence_invalid")
+        raw = private_read(row["private_path"])
+    elif row["source_type"] in {"commons_film", "internet_archive_film"}:
         domains = COMMONS_DOMAINS if row["source_type"] == "commons_film" else ARCHIVE_DOMAINS
         check_url(row["source_page"], domains)
         check_url(row["asset_url"], domains)
@@ -357,13 +440,21 @@ def fetch_still(row, film, downloader=request, *, private_read=None):
             check_url(row["source_page"], STUDIO_DOMAINS)
             domains = STUDIO_DOMAINS
         check_url(row["asset_url"], domains)
-        raw = downloader(row["asset_url"], domains, timeout=10)
+        # Domain and gallery checks still apply to every cache hit. Only the
+        # exact URL *and* content hash may reuse bytes from this article run.
+        cache = private_read if isinstance(private_read, CinemaAssets) else None
+        raw = cache.press.get((row["asset_url"], row["sha256"])) if cache is not None else None
+        if raw is None:
+            raw = downloader(row["asset_url"], domains, timeout=10)
+            if raw is not None and cache is not None:
+                cache.remember(row["asset_url"], row["sha256"], raw)
     if raw is None or digest(raw) != row["sha256"]:
         raise Blocked("film_still_sha_mismatch")
     metadata = {"kind": "photo", "film_id": film["qid"], "source": row["source_type"],
                 "source_page": row["source_page"], "asset_url": row["asset_url"],
                 "label": "Кадр из фильма", "ai_generated": False, "rights_status": "not_checked"}
-    metadata.update({key: row[key] for key in ("license", "license_url", "attribution", "timestamp_seconds") if key in row})
+    metadata.update({key: row[key] for key in ("license", "license_url", "attribution", "timestamp_seconds",
+                                                 "permitted_use", "valid_through") if key in row})
     return raw, metadata
 
 

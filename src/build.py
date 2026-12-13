@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Build a three-channel static site with gated publication and RSS 2.0."""
 import html
+from hashlib import sha256
 import json
 import re
 import shutil
@@ -80,6 +81,62 @@ def parse_date(s):
     if dt.tzinfo is None:
         raise ValueError("Publication time must have timezone")
     return dt
+
+
+def article_assets_match(post):
+    """The cover and every following file must match this article, *in order*."""
+    images = post.get("image_files")
+    if not isinstance(images, list) or len(images) not in (7, 8):
+        return False
+    directory = "content/assets/" + post["channel"] + "/"
+    if any(not isinstance(f, str) or not re.fullmatch(
+            re.escape(directory) + r"[0-9a-f]{64}/[A-Za-z0-9._-]+\.jpg", f) for f in images):
+        return False
+    if len(set(images)) != len(images) or len({f.rsplit("/", 1)[0] for f in images}) != 1:
+        return False
+    used = re.findall(r'<img\b[^>]*\bsrc="([^"]+)"', post["body_html"])
+    if used != [f.removeprefix("content") for f in images] or any(not (BASE / f).is_file() for f in images):
+        return False
+    origin = post.get("publish_source") or {}
+    if not isinstance(origin, dict):
+        return False
+    transfer = origin.get("version") == "private-transfer-v1"
+    if transfer or origin.get("version") == "publish-private-v2":
+        if (not isinstance(origin.get("article"), str)
+                or images[0].split("/")[3] != sha256(origin["article"].encode()).hexdigest()
+                or any(not isinstance(origin.get(key), str) or not re.fullmatch(r"[a-f0-9]{64}", origin[key])
+                       for key in ("package_sha256", "text_sha256"))):
+            return False
+        if transfer:
+            # Compact private-transfer-v1 sidecars omit redundant URL paths.
+            # Bind every slot to the article and the already checked HTML order.
+            if images != [directory + images[0].split("/")[3] + f"/image-{i:02d}.jpg"
+                          for i in range(len(images))]:
+                return False
+        elif origin.get("body_sha256") != sha256(post["body_html"].encode()).hexdigest():
+            return False
+    sources = post.get("image_sources")
+    if sources is None:  # Older manually approved records predate provenance sidecars.
+        return not transfer and post.get("release_mode") != "owner_approved_private_publication"
+    if not isinstance(sources, list) or len(sources) != len(images):
+        return False
+    seen = set()
+    for name, path, source in zip(images, used, sources):
+        if not isinstance(source, dict) or source.get("file") != name:
+            return False
+        compact = transfer and set(source) == {"file", "sha256", "size"}
+        if not compact and source.get("path") != path:
+            return False
+        raw = (BASE / name).read_bytes()
+        fingerprint = sha256(raw).hexdigest()
+        size = dzen_feed.jpeg_size(raw)
+        if (fingerprint in seen or source.get("sha256") != fingerprint or not size
+                or size[0] < dzen_feed.MIN_IMAGE_WIDTH or list(size) != source.get("size")):
+            return False
+        seen.add(fingerprint)
+    return True
+
+
 def read_posts(now):
     # Global publication freeze: NO articles or populated RSS without explicit approval.
     settings, _ = config()
@@ -152,23 +209,22 @@ def read_posts(now):
         _, length_issue = check_article_length(post.get("body_html", ""), post.get("length_exception_reason"))
         if length_issue:
             continue
-        images = post.get("image_files", [])
-        if len(images) < 7 or any(not (BASE / f).is_file() for f in images):
+        if post.get("release_mode") == "held_private_transfer":
             continue
-        # Two articles of one channel both name their images image-00.jpg..
-        # image-06.jpg. Without a folder of its own, one article would
-        # overwrite the files of another and the feed would show the wrong
-        # illustrations, so a published article keeps its own folder: the
-        # path is content/assets/<channel>/<article>/<name>.
-        if len(set(images)) != len(images):
-            continue
-        if any(not re.fullmatch(r"content/assets/[a-z]{4,20}/[0-9a-f]{64}/[A-Za-z0-9._-]+\.jpg", f)
-               for f in images):
-            continue
-        # A feed item must carry the whole article, images included. A body
-        # without its illustrations is not publishable material.
-        used = re.findall(r'<img\b[^>]*\bsrc="([^"]+)"', post.get("body_html", ""))
-        if len(used) != len(images) or len(set(used)) != len(images):
+        if post.get("release_mode") == "automatic_private_verified_v1":
+            # Never interpret a future auto-transfer as a legacy manual approval
+            # when the separate release bridge is absent from this checkout.
+            try:
+                if __package__:
+                    from .editorial_private_release_record import validate
+                else:
+                    from editorial_private_release_record import validate
+                policy = json.loads((BASE / "config/ai_revision_policy.json").read_text(encoding="utf-8"))
+            except (ImportError, OSError, ValueError):
+                continue
+            if not validate(post, BASE, settings, policy, now):
+                continue
+        if not article_assets_match(post):
             continue
         date = parse_date(post["publish_at"])
         if date > now:

@@ -6,6 +6,11 @@ from src.editorial_review import canonical, parse_article, structural_checks
 
 
 class LengthTests(unittest.TestCase):
+    def test_only_a_machine_generated_bibliography_is_excluded(self):
+        body = "<p>" + "я" * 6000 + "</p><h2>Научные источники</h2>"
+        self.assertEqual(check_article_length(body + "<p>https://example.org/article</p>"), (6000, None))
+        self.assertGreater(check_article_length(body + "<p>Additional prose</p>")[0], 6000)
+
     def test_exact_bounds_with_and_without_exception(self):
         reason = "Нужно объяснить, почему сравнение двух измерений меняет вывод."
         for n, expected in ((2999, "short_text"), (3000, None), (6000, None),
