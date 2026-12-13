@@ -53,6 +53,40 @@ class TwoArticleTest(unittest.TestCase):
             article = {"sections": [{"heading": label, "paragraphs": ["Финал-крючок в цитате."]}]}
             self.assertEqual(two.editorial_review.working_heading_issues(article), [])
 
+    def test_new_reader_contract_catches_decorated_labels_without_changing_prose_or_old_inputs(self):
+        for label in ("[CTA]", "[Раздел 3]: пояснение", "Блок №2 — текст", "ＣＴＡ", "C\u200bTA",
+                      "Финал−крючок", "Финал\u00adкрючок", "Финал\u200b-крючок", "«Призыв к подписке»"):
+            raw = f"Вступление.\n\n**{label}**\n\nСодержание."
+            for channel in ("science", "legends", "cinema"):
+                with self.subTest(label=label, channel=channel):
+                    article, current = two.check_text(raw, channel, [], reader_headings=2)
+                    original, historical = two.check_text(raw, channel, [], reader_headings=1)
+                    self.assertEqual(article, original)
+                    self.assertEqual(article["sections"][0]["heading"], label)
+                    self.assertIn("working_heading: " + label, current["issues"])
+                    self.assertNotIn("working_heading: " + label, historical["issues"])
+        for label in ("Финал фильма", "Блок №2 реактора", "Раздел 3 закона", "«CTA» в рекламе", "Крючок на счастье"):
+            raw = f"Вступление.\n\n**{label}**\n\n[CTA] и «Финал-крючок» в цитате."
+            _, checks = two.check_text(raw, "legends", [], reader_headings=2)
+            self.assertFalse(any(i.startswith("working_heading: ") for i in checks["issues"]))
+
+    def test_reader_heading_v2_only_for_new_orders_and_v1_pins_stay_byte_identical(self):
+        saved = {}
+        checkpoint = Mock()
+        checkpoint.read.side_effect = saved.get
+        checkpoint.save.side_effect = saved.__setitem__
+        key = "inputs/reader-heading-contract.json"
+        with length_policy("v3"):
+            self.assertEqual(two.pinned_reader_heading_contract(checkpoint), 2)
+            self.assertEqual(saved[key], two.json_bytes({"schema": "zen-core/reader-heading-v2"}))
+            saved["requests/plan.json"] = b"paid"
+            self.assertEqual(two.pinned_reader_heading_contract(checkpoint), 2)
+            saved[key] = two.json_bytes({"schema": "zen-core/reader-heading-v1"})
+            original = dict(saved)
+            self.assertEqual(two.pinned_reader_heading_contract(checkpoint), 1)
+            self.assertEqual(saved, original)
+            checkpoint.save.assert_called_once()
+
     def test_reader_heading_contract_preserves_historical_paid_inputs(self):
         saved = {}
         checkpoint = Mock()

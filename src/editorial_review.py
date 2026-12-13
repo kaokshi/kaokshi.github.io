@@ -495,11 +495,31 @@ WORKING_HEADING = re.compile(
     r"(?:блок|раздел)\s*\d+)(?:\s*[:‐‑–—-]\s*.*)?[.!]?$", re.I)
 
 
-def working_heading_issues(article):
+def is_working_heading(heading, *, version=2):
+    """Match the visible label without altering the article or its pinned hashes."""
+    if WORKING_HEADING.fullmatch(heading):
+        return True
+    if version != 2:
+        return False
+    value = re.sub(r"[\u200b-\u200d\u2060\ufeff]", "", heading).strip()
+    value = re.sub(r"\b(блок|раздел)\s*[№#]\s*(?=\d)", r"\1 ", value, flags=re.I)
+    value = unicodedata.normalize("NFKC", value).replace("−", "-").replace("‒", "-")
+    pairs = {"[": "]", "(": ")", "«": "»", "“": "”", '"': '"'}
+    for _ in range(2):
+        close = pairs.get(value[:1])
+        if not close or close not in value[1:]:
+            break
+        label, _, rest = value[1:].partition(close)
+        value = label.strip() + rest
+    # A discretionary hyphen may be the separator, or be hidden inside a word.
+    return any(WORKING_HEADING.fullmatch(value.replace("\u00ad", char)) for char in ("", "-"))
+
+
+def working_heading_issues(article, *, version=1):
     findings = []
     for section in article["sections"]:
         heading = section["heading"].strip()
-        if WORKING_HEADING.fullmatch(heading):
+        if is_working_heading(heading, version=version):
             findings.append("working_heading: " + heading)
     return findings
 
