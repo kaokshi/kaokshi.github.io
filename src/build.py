@@ -68,8 +68,8 @@ def page_heading(post):
     return f'<h1>{esc(post["title"])}</h1>'
 
 
-class _WebIntro(HTMLParser):
-    """Select the first public prose paragraph, never an arbitrary record field."""
+class _ReaderIntro(HTMLParser):
+    """Collect reader-facing blocks only. The site uses the first paragraph."""
     VISIBLE = {"html", "body", "main", "article", "section", "div", "p", "h2",
                "span", "a", "strong", "em", "b", "i", "u", "s", "sup", "sub", "mark"}
     VOID = {"area", "base", "br", "col", "embed", "hr", "img", "input", "link",
@@ -79,8 +79,9 @@ class _WebIntro(HTMLParser):
         r"^(?:#{1,6}\s|---(?:\s|$)|```|https?://\S+$|(?:title|slug|description|caption|author|source|metadata)\s*:)"
         r"|\[[^\]]*\]\(|\*\*|__[^_]+__", re.I)
 
-    def __init__(self):
+    def __init__(self, *, feed=False):
         super().__init__(convert_charrefs=True)
+        self.feed_blocks = [] if feed else None
         self.skip = []
         self.block = None
         self.parts = []
@@ -102,6 +103,8 @@ class _WebIntro(HTMLParser):
                 self.parts.append(" ")
             return
         attributes = dict(attrs)
+        if tag == "h2" and re.search(r"\btoc\b", attributes.get("class") or "", re.I):
+            self.contents = True
         if (tag not in self.VISIBLE or "hidden" in attributes or "data-private" in attributes
                 or (attributes.get("aria-hidden") or "").casefold() == "true"
                 or re.search(r"\b(?:caption|credits?|meta(?:data)?|sources?|toc|markdown|byline)\b",
@@ -127,13 +130,17 @@ class _WebIntro(HTMLParser):
         self.block = None
         if tag == "h2":
             self.contents = value.casefold() == "оглавление"
-        elif not self.contents and not self.NON_PROSE.search(value):
+        if not value or self.contents or self.NON_PROSE.search(value):
+            return
+        if self.feed_blocks is not None:
+            self.feed_blocks.append(value)
+        elif tag == "p":
             self.intro = value
 
 
 def web_preview(post):
     """Plain text for HTML only. The listing and meta attribute escape it once."""
-    parser = _WebIntro()
+    parser = _ReaderIntro()
     parser.feed(post.get("body_html") or "")
     parser.close()
     text = parser.intro
@@ -152,16 +159,14 @@ def description_of(post):
     table of contents: a card that lists the sections of the article is
     noise, not a description.
     """
-    body = post.get("body_html", "")
-    body = re.sub(r"^\s*<h1[^>]*>.*?</h1>", " ", body, flags=re.S)
-    # The table of contents follows its heading as a list of paragraphs or as
-    # a list of links. The blocks are counted, so every entry of the contents
-    # goes with the heading.
-    body = re.sub(r"<h2[^>]*>\s*Оглавление\s*</h2>"
-                  r"(?:\s*<p\b[^>]*>(?:(?!</p>).)*</p>|\s*<ul\b[^>]*>(?:(?!</ul>).)*</ul>)*",
-                  " ", body, flags=re.S | re.I)
-    text = strip_tags(body)
-    return text[:320].strip()
+    # Keep section headings in the feed, unlike the website's shorter teaser.
+    # HTMLParser decodes entities once; the XML writer escapes the result once.
+    parser = _ReaderIntro(feed=True)
+    parser.feed(post.get("body_html") or "")
+    parser.close()
+    return " ".join(parser.feed_blocks)[:320].strip()
+
+
 def parse_date(s):
     dt = datetime.fromisoformat(s.replace("Z", "+00:00"))
     if dt.tzinfo is None:

@@ -74,6 +74,17 @@ class DzenItemTest(unittest.TestCase):
         self.assertEqual(feed.check_item(fragment), codes)
         self.assertEqual(item_problems(parsed), codes)
 
+    def test_card_entities_are_decoded_once_and_meaningful_captions_remain_in_body(self):
+        original = ('<h1>Заголовок статьи</h1><figure><img src="/fixture.jpg" alt="">'
+                    '<figcaption>Подпись</figcaption></figure>'
+                    '<p>А &amp; Б: &quot;цитата&quot; &lt;знак&gt;, &amp;lt;.</p>')
+        description = build.description_of({"body_html": original})
+        fragment = self.item(description=description, body_html=original)
+        root = ET.fromstring(feed.build_feed(title="Канал", link="https://example.com/",
+                                             description="Описание", items=["<item>" + fragment + "</item>"]))
+        self.assertEqual(root.findtext("channel/item/description"), 'А & Б: "цитата" <знак>, &lt;.')
+        self.assertIn("<figcaption>Подпись</figcaption>", fragment)
+
     def test_existing_attributed_or_inline_title_and_legacy_body_render_the_same_headline(self):
         title = 'Лёд & "снег" < 5 °C'
         heading = '<h1>Лёд &amp; "снег" &lt; 5 °C</h1>'
