@@ -12,6 +12,10 @@ on:
         type: boolean
         default: false
         required: true
+      silent_update:
+        description: Skip the Telegram /start message and launch notification
+        type: boolean
+        default: false
       test_isolated_chat:
         description: Submit one approved Claude Sonnet chat request with a budget of at most 5 RUB
         type: boolean
@@ -53,6 +57,7 @@ jobs:
           EDITORIAL_REVIEW_READ_TOKEN: ${{ secrets.EDITORIAL_REVIEW_READ_TOKEN }}
           EDITORIAL_PRIVATE_TOKEN: ${{ secrets.EDITORIAL_PRIVATE_TOKEN }}
           ZEN_CORE_INTAKE_SECRET: ${{ secrets.ZEN_CORE_INTAKE_SECRET }}
+          ZEN_SILENT_UPDATE: ${{ inputs.silent_update }}
           ZEN_CONTROL_PREFLIGHT_ONLY: ${{ inputs.preflight_only }}
           ZEN_CONTROL_CONFIRM_UPDATE: ${{ inputs.confirm_update }}
           ZEN_CONTROL_ENABLE_PRIVATE_EXECUTOR: ${{ inputs.enable_private_executor }}

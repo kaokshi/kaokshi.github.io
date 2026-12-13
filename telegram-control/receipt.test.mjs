@@ -46,3 +46,19 @@ test("forecast, review alerts and bounded event history are repeat-safe",async()
   assert.equal((await recordReceipt(s,bad,now)).status,409);
  }
 });
+
+test("daily dashboard trend keeps the latest per Moscow day and only seven reported days",async()=>{
+ const s=storage();
+ for(let i=0;i<9;i++){
+  const observedAt=now+i*86400000;
+  const day=new Date(observedAt+10800000).toISOString().slice(0,10);
+  for(const delta of [0,1]){
+   const budget={...report.budget,day,meteredRub:String(i+delta)};
+   const result=await recordReceipt(s,{...report,observedAt:observedAt+delta,budget},observedAt+delta);
+   assert.equal(result.status,200);
+  }
+ }
+ const saved=await s.get("budget:executor-report");
+ assert.deepEqual(saved.dailyTotals.map(r=>r.meteredRub),["3","4","5","6","7","8","9"]);
+ assert.deepEqual(Object.keys(saved.dailyTotals[0]).sort(),["day","meteredRub","observedAt"]);
+});

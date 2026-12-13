@@ -88,7 +88,18 @@ export async function recordReceipt(storage,d,now=Date.now()){
   const history=[...(job.executorHistory||[]),...events.map(e=>({at:receipt.observedAt,label:e.label}))].slice(-60);
   await tx.put(key,{...job,executorHistory:history,executorReceipt:receipt,...(receipt.stageAcknowledgment?{stageAcknowledgment:receipt.stageAcknowledgment}:{})});
   const latest=await tx.get("budget:executor-report");
-  if(!latest||receipt.observedAt>latest.observedAt)await tx.put("budget:executor-report",{observedAt:receipt.observedAt,budget:receipt.budget,reserveReasons:receipt.reserveReasons??[]});
+  if(!latest||receipt.observedAt>latest.observedAt){
+   // Compact trend for the private dashboard. Never used as spending authority.
+   const days=new Map((latest?.dailyTotals||[]).map(row=>[row.day,row]));
+   for(const entry of [latest,receipt]){
+    if(!entry?.budget||!Number.isSafeInteger(entry.observedAt))continue;
+    const {day,meteredRub}=entry.budget;
+    if(day===new Date(entry.observedAt+10800000).toISOString().slice(0,10)&&money(meteredRub))
+     days.set(day,{day,observedAt:entry.observedAt,meteredRub});
+   }
+   const dailyTotals=[...days.values()].sort((a,b)=>a.observedAt-b.observedAt).slice(-7);
+   await tx.put("budget:executor-report",{observedAt:receipt.observedAt,budget:receipt.budget,reserveReasons:receipt.reserveReasons??[],dailyTotals});
+  }
   return {status:200,body:{accepted:true,replay:false},receipt,events};
  });
 }
