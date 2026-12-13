@@ -133,6 +133,60 @@ class ActiveFilmIdentifierTests(unittest.TestCase):
         self.assertEqual(result, ("Original", "tt0000567"))
 
 
+class FilmTitleAndYearTests(unittest.TestCase):
+    def test_only_a_year_outside_the_title_constrains_the_release(self):
+        from src.movie_autonomous_research import movie_identity
+
+        for topic, title, year in (("«1917» (2019)", "1917", 2019),
+                                   ("Бегущий по лезвию 2049 (2017)", "Бегущий по лезвию 2049", 2017),
+                                   ('обзор фильма "2012" (2009)', "2012", 2009),
+                                   ('«Код "Красный"» (2024)', 'Код "Красный"', 2024),
+                                   ("«2012»", "2012", None), ("1917", "1917", None),
+                                   ("Обзор фильма Пример — 2022", "Пример", 2022)):
+            with self.subTest(topic=topic):
+                self.assertEqual(movie_identity(topic), (title, year))
+
+    def test_ambiguous_release_or_second_quoted_title_stops_before_a_request(self):
+        from src.movie_autonomous_research import movie_sources
+
+        for topic in ("«2012» (2009) (2010)", "«1917» и «2012» (2019)", "«2012 (2009)"):
+            with self.subTest(topic=topic), self.assertRaisesRegex(Blocked, "unambiguous"):
+                movie_sources("discover", {"topic": topic}, get_json=lambda *_: self.fail("ambiguous lookup"))
+
+    def test_numeric_title_selects_the_right_film_not_a_same_name_wrong_year(self):
+        from src.movie_autonomous_research import movie_sources
+
+        def film(qid, year):
+            def row(value):
+                return {"mainsnak": {"datavalue": {"value": value}}}
+
+            return {"id": qid, "labels": {"ru": {"value": "2012"}},
+                    "sitelinks": {"ruwiki": {"title": "2012 (" + str(year) + ")"}},
+                    "claims": {"P31": [row({"id": "Q11424"})],
+                               "P577": [row({"precision": 11, "time": f"+{year}-06-05T00:00:00Z"})]}}
+
+        calls = []
+
+        def lookup(endpoint, params):
+            calls.append(params["action"])
+            if params["action"] == "wbsearchentities":
+                self.assertEqual(params["search"], "2012")
+                return {"search": [{"id": "Q1"}, {"id": "Q2"}]}
+            if params["action"] == "wbgetentities":
+                return {"entities": {"Q1": film("Q1", 2012), "Q2": film("Q2", 2009)}}
+            self.assertEqual(params["titles"], "2012 (2009)")
+            return {"query": {"pages": []}}
+
+        result = movie_sources("discover", {"topic": "«2012» (2009)"}, get_json=lookup)
+        self.assertEqual(result["film"]["qid"], "Q2")
+        self.assertEqual(calls, ["wbsearchentities", "wbgetentities", "query"])
+        for topic in ("«2012»", "«2012» (2010)"):
+            calls.clear()
+            with self.subTest(topic=topic), self.assertRaisesRegex(Blocked, "ambiguous"):
+                movie_sources("discover", {"topic": topic}, get_json=lookup)
+            self.assertEqual(calls, ["wbsearchentities", "wbgetentities"])
+
+
 class CinemaEvidenceContextTests(unittest.TestCase):
     """The author receives a catalogue record and at most two editorial excerpts."""
     @staticmethod
