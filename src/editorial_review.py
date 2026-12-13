@@ -22,8 +22,55 @@ CTA = re.compile(
 NUMBER = re.compile(r"\d+(?:[.,]\d+)?")
 
 
-def numbers(text):
+def _historical_numbers(text):
     return {token.replace(",", ".") for token in NUMBER.findall(text)}
+
+
+# Keep model names, dates, age ratings and ranges (PG-13, 2024-2025)
+# distinct from a leading negative sign. A spaced dash may just be a bullet.
+NEGATIVE_PREFIX = re.compile(r"(?<![\w-])(?:[-–]|−[^\S\r\n]*|(?:минус|minus)[^\S\r\n]+)\Z", re.I)
+
+
+def _measurements(text):
+    for match in NUMBER.finditer(text):
+        start = match.start()
+        negative = NEGATIVE_PREFIX.search(text, max(0, start - 16), start)
+        value = ("-" if negative else "") + match[0].replace(",", ".")
+        yield negative.start() if negative else start, match.end(), value
+
+
+def numbers(text):
+    return {value for _, _, value in _measurements(text)}
+
+
+def _opposite(value):
+    return value[1:] if value.startswith("-") else "-" + value
+
+
+def _measurement_context(text):
+    # normalize() discards punctuation. Keep the signed numeric tokens
+    # separate so +5 in one field cannot verify -5 in an adjacent field.
+    terms, offset = [], 0
+    for start, end, value in _measurements(text):
+        terms.extend(normalize(text[offset:start]).split())
+        terms.append("#" + value)
+        offset = end
+    terms.extend(normalize(text[offset:]).split())
+    return " " + " ".join(terms) + " "
+
+
+def _signs_supported(excerpt, source):
+    cited = numbers(excerpt)
+    if not cited:
+        return True
+    available = numbers(source)
+    if not cited <= available:
+        return False
+    if any(_opposite(value) in available for value in cited):
+        return _measurement_context(excerpt) in _measurement_context(source)
+    return True
+
+
 LENGTH_RULE = "Русская статья, 3000–6000 непробельных знаков, ориентир 4300–4900. "
 EXCEPTION_RULE = (
     "Только при конкретной необходимости раскрыть материал можно написать 6001–7000 знаков. "
@@ -159,46 +206,51 @@ def source_context(records):
     return "\n\n".join(f"S{i} {row['url']}\n{row['text'][:2000]}" for i, row in available)
 
 
-def quote_found(quote, source, *, legacy=False):
+def quote_found(quote, source, *, legacy=False, signed=True, exact_only=False):
     """A quote is backed by the source when it appears verbatim, or when the model
     lightly paraphrased or stitched it from structured fields (for example a Wikidata
     record): at least 80% of its words and every number it contains are in the source.
     Owner decision 2026-11-29: verbatim-only matching rejected correct cinema facts."""
+    numeric = numbers if signed and not legacy else _historical_numbers
     normalized = normalize(quote)
     if legacy:
         if normalized in normalize(source):
             return True
     else:
-        if not normalized or not numbers(quote) <= numbers(source):
+        if not normalized or not (_signs_supported(quote, source) if signed
+                                  else numeric(quote) <= numeric(source)):
             return False
         if (" " + normalized + " ") in (" " + normalize(source) + " "):
             return True
+    if exact_only:
+        return False
     tokens = [t for t in words(quote) if len(t) >= 3]
     if len(tokens) < 3:
         return False
     vocabulary = set(words(source))
     present = sum(1 for t in tokens if t in vocabulary)
-    return present / len(tokens) >= 0.8 and numbers(quote) <= numbers(source)
+    return present / len(tokens) >= 0.8 and numeric(quote) <= numeric(source)
 
 
 NAME = re.compile(r"(?<![\w])([A-ZА-ЯЁ][\w-]{2,})")
 
 
-def claim_anchored(claim, sources_text):
+def claim_anchored(claim, sources_text, *, signed=True):
     """Fallback when the cited quote was translated or reformatted by the model:
     every number and every proper name in the claim must appear in the accessible
     sources, and the claim must contain at least one name or number to anchor it."""
     names = {normalize(m) for i, m in enumerate(NAME.findall(claim)) if not (i == 0 and claim.strip().startswith(m))}
     names = {n for n in names if n}
-    values = numbers(claim)
+    numeric = numbers if signed else _historical_numbers
+    values = numeric(claim)
     if not names and not values:
         return False
     corpus = " " + normalize(sources_text) + " "
-    return values <= numbers(sources_text) and all(" " + n + " " in corpus for n in names)
+    return values <= numeric(sources_text) and all(" " + n + " " in corpus for n in names)
 
 
-LEGACY_FACT_CHECKERS = ("v1", "verbatim-excerpts", "verbatim-single", "v2", "v3")
-CURRENT_FACT_CHECKER = "v4"
+LEGACY_FACT_CHECKERS = ("v1", "verbatim-excerpts", "verbatim-single", "v2", "v3", "v4")
+CURRENT_FACT_CHECKER = "v5"
 
 # Classification fields on the distributor's own title page. Editorial reviews,
 # search snippets and the presence of the same number elsewhere cannot confirm them.
@@ -282,12 +334,14 @@ def citable_evidence(row):
 
 
 def fact_evidence_for_version(version, text, audit, records):
-    if version not in (*LEGACY_FACT_CHECKERS, "v4"):
+    if version not in (*LEGACY_FACT_CHECKERS, "v5"):
         raise ValueError("fact_checker_version_unknown")
     # Keep legacy verdicts and finding strings stable for paid prompt replay.
-    allow_short = version in ("v2", "v3", "v4")
-    cited_only = version in ("v3", "v4")
-    strict_fields = version == "v4"
+    allow_short = version in ("v2", "v3", "v4", "v5")
+    cited_only = version in ("v3", "v4", "v5")
+    strict_fields = version in ("v4", "v5")
+    signed = version == "v5"
+    numeric = numbers if signed else _historical_numbers
     verbatim = version in {"verbatim-single", "verbatim-excerpts"}
     verified = []
     issues = []
@@ -326,24 +380,32 @@ def fact_evidence_for_version(version, text, audit, records):
             if strict_fields and (statement := RATING_CLAIM.fullmatch(claim.rstrip("."))):
                 if not rating_field_supported(statement, quotes, evidence):
                     raise ValueError
+            # A second value elsewhere on the page cannot repair a citation
+            # that gives the opposite sign for this measurement.
+            if signed:
+                claimed, cited = numeric(claim), numeric(quote)
+                if (any(_opposite(value) in cited for value in claimed - cited)
+                        or any(not _signs_supported(item, evidence["text"]) for item in quotes)):
+                    raise ValueError
             # A translated claim can use fields from its own source. Never
             # credit an unavailable or unrelated S1 merely because S2 has
             # the right names or digits. Keep old complaints for paid replay.
             if cited_only and not short and (not all(normalize(item) for item in quotes)
-                               or not numbers(quote) <= numbers(evidence["text"])):
+                               or not numeric(quote) <= numeric(evidence["text"])):
                 raise ValueError
             quoted = (not short and evidence["status"] == "accessible"
-                      and all(quote_found(item, evidence["text"], legacy=not cited_only) for item in quotes)
-                      and numbers(claim) <= set().union(numbers(evidence["text"]),
-                                                        *(numbers(item) for item in quotes)))
+                      and all(quote_found(item, evidence["text"], legacy=not cited_only, signed=signed)
+                              for item in quotes)
+                      and numeric(claim) <= set().union(numeric(evidence["text"]),
+                                                        *(numeric(item) for item in quotes)))
             if verbatim:
                 quoted = (not short and evidence["status"] == "accessible"
                           and all(normalize(item) in normalize(evidence["text"]) for item in quotes)
-                          and numbers(claim) <= set().union(*(numbers(item) for item in quotes)))
+                          and numeric(claim) <= set().union(*(numeric(item) for item in quotes)))
             ok = (len(claim) > 10 and claim in text and row.get("verdict") == "supported"
                   and (short_fact_supported(claim, quote, evidence) if short and allow_short
                        else quoted or (not verbatim and claim_anchored(
-                           claim, evidence["text"] if cited_only else corpus))))
+                           claim, evidence["text"] if cited_only else corpus, signed=signed))))
         except (KeyError, IndexError, TypeError, AttributeError, ValueError):
             claim, ok = str(row)[:100], False
             if cited_only:
@@ -356,11 +418,11 @@ def fact_evidence_for_version(version, text, audit, records):
             issues.append("unsupported_claim: " + claim)
     # A number that literally appears in an accessible source is supported too
     # (years, counts and dates in film records were rejected before).
-    sourced = set() if verbatim else numbers(corpus)
+    sourced = set() if verbatim else numeric(corpus)
     for sentence in re.split(r"(?<=[.!?])\s+|\n+", text):
-        values = numbers(sentence)
+        values = numeric(sentence)
         supported = {value for row in verified if row["claim"] in sentence or sentence.strip() in row["claim"]
-                     for value in numbers(row["claim"])} | sourced
+                     for value in numeric(row["claim"])} | sourced
         if values - supported:
             issues.append("unsupported_numeric_claim: " + sentence.strip()[:240])
     return verified, issues
