@@ -303,75 +303,14 @@ async function scanStudio(context, {selected, path, name}, step, contextFor = {}
   return {channel, route, page};
  }));
  return Promise.all(pages.map(async ({channel, route, page}) => {
-  let bytes;
+  let bytes,target;
   try {
    await step(() => dismissOverlays(page));
-   // The daily window is selected before the report is exported, and the
-   // importer refuses any workbook whose printed period is longer.
-   // The window is a closed control: it shows the current one and opens a
-   // menu with the others.
-   const opened = await step(() => openPeriodControl(page));
-   // A preset of one day does not exist, so the window is set by its dates.
-   const ranged = await step(() => openPeriodRange(page));
-   if (ranged) {
-    // The range dialog is open: its date fields are described, so the daily
-    // window can be entered with the exact wording Dzen uses.
-    const fields = await step(() => dateFieldValues(page));
-    console.log(JSON.stringify({studio_range_inputs: fields}));
-    const controls = await page.locator("button, [role=button], [role=radio], label")
-     .evaluateAll(nodes => nodes.map(node => (node.innerText || node.getAttribute("aria-label") || "")
-      .trim()).filter(value => value && value.length <= 40).slice(0, 40));
-    console.log(JSON.stringify({studio_range_controls: controls}));
-   }
-   if (opened && ranged) {
-    // Dzen has no one-day preset, so the same date is typed into both ends of
-    // the range. The importer still refuses a report whose printed window is
-    // longer than one day.
-    const day = new Date().toISOString().slice(0, 10);
-    if (await step(() => typeDailyRange(page, day))) {
-     await step(() => sleep(500));
-     const shown = await step(() => periodLabelsOnPage(page, 24, 6000));
-     console.log(JSON.stringify({studio_range_after: shown}));
-    }
-   }
-   if (!opened || !ranged || !await step(() => selectDailyPeriod(page))) {
-    const seen = await step(() => periodLabelsOnPage(page));
-    console.log(JSON.stringify({studio_period_labels: seen}));
-    // Dzen offers a custom range under its own wording. That dialog holds the
-    // date fields, so it is reported when the daily option is absent.
-    const custom = page.getByText(CUSTOM_PERIOD, {exact: true}).filter({visible: true});
-    if (await custom.count() === 1) {
-     await custom.first().click({timeout: 4000, noWaitAfter: true});
-     await step(() => sleep(500));
-     const fields = await step(() => periodLabelsOnPage(page, 40, 8000));
-     console.log(JSON.stringify({studio_custom_period: fields}));
-     // The date fields of the custom range are reported by their own names and
-     // placeholders, so the daily window can be entered without guessing.
-     const inputs = await page.locator("input").evaluateAll(nodes => nodes.map(node => ({
-      type: node.getAttribute("type") || "", name: node.getAttribute("name") || "",
-      placeholder: node.getAttribute("placeholder") || "", ariaLabel: node.getAttribute("aria-label") || "",
-      value: node.value || ""})));
-     console.log(JSON.stringify({studio_custom_inputs: inputs}));
-     // A date field can be hidden behind a control, so the whole form is
-     // described by its own labels and placeholders.
-     const controls = await page.locator("button, [role=button], [role=radio], [role=combobox], label")
-      .evaluateAll(nodes => nodes.map(node => (node.innerText || node.getAttribute("aria-label") || "")
-       .trim()).filter(value => value && value.length <= 40).slice(0, 40));
-     console.log(JSON.stringify({studio_custom_controls: controls}));
-     // The range dialog holds the two date fields; their names and
-     // placeholders show how the daily window is entered.
-     const rangeInputs = await page.locator("input").evaluateAll(nodes => nodes.map(node => ({
-      type: node.getAttribute("type") || "", name: node.getAttribute("name") || "",
-      placeholder: node.getAttribute("placeholder") || "", ariaLabel: node.getAttribute("aria-label") || "",
-      value: node.value || ""})));
-     console.log(JSON.stringify({studio_range_inputs: rangeInputs}));
-     const rangeControls = await page.locator("button, [role=button], [role=radio], label")
-      .evaluateAll(nodes => nodes.map(node => (node.innerText || node.getAttribute("aria-label") || "")
-       .trim()).filter(value => value && value.length <= 40).slice(0, 40));
-     console.log(JSON.stringify({studio_range_controls: rangeControls}));
-    }
-    throw Error("period_not_selectable");
-   }
+   await step(() => page.getByText(PERIOD_CONTROL).first().waitFor({state:"visible",timeout:6000}));
+   const hint=page.getByText(/Данные в таблице за период по/i).first();
+   const title=await step(()=>hint.innerText({timeout:2000}).catch(()=>""));
+   target=reportDate(title);
+   await step(()=>chooseReportDay(page,target));
    try { bytes = await step(() => workbook(page.context(), page, path, name)); }
    catch (failure) {
     // An onboarding dialog can appear after the page is ready and cover the control.
@@ -382,7 +321,10 @@ async function scanStudio(context, {selected, path, name}, step, contextFor = {}
   }
   catch (error) { await step(() => assertStudio(page, route)); throw error; }
   await step(() => assertStudio(page, route));
-  return step(() => importWorkbook(bytes, channel, route.id, PERIOD_DAYS));
+  const row=await step(() => importWorkbook(bytes, channel, route.id, PERIOD_DAYS));
+  if(row.start!==target || row.end!==target)throw Error("workbook_invalid");
+  console.log(JSON.stringify({verifiedDailyReport:target}));
+  return row;
  }));
 }
 
@@ -554,7 +496,7 @@ export function dateForms(day) {
 }
 
 export async function typeDailyRange(page, day, {timeout = 8000} = {}) {
- const fields = page.locator("input").filter({visible: true});
+ const fields = page.locator('input:not([type=checkbox]):not([type=radio]):not([type=search]):not([readonly]):not([disabled])').filter({visible: true});
  const count = await fields.count();
  const filled = [];
  const forms = dateForms(day);
@@ -562,15 +504,14 @@ export async function typeDailyRange(page, day, {timeout = 8000} = {}) {
   const field = fields.nth(i);
   const hint = (await field.getAttribute("placeholder").catch(() => "")) || "";
   const label = (await field.getAttribute("aria-label").catch(() => "")) || "";
-  if (!DATE_FIELD.test(hint + " " + label)) continue;
+  if (!DATE_FIELD.test(hint + " " + label) && await field.getAttribute("type")!=="date") continue;
   for (const form of forms) {
    await field.fill(form).catch(() => {});
    const value = await field.inputValue().catch(() => "");
-   if (value && value === form) break;
+   if (value && value === form) {filled.push(i);break;}
   }
-  filled.push(i);
  }
- if (!filled.length) return false;
+ if (filled.length!==2) return false;
  // The range is applied by its own confirm control.
  for (const name of ["Применить", "Показать", "Показать отчёт", "OK", "ОК"]) {
   const button = page.getByRole("button", {name, exact: true}).filter({visible: true});
@@ -580,16 +521,6 @@ export async function typeDailyRange(page, day, {timeout = 8000} = {}) {
   }
  }
  return true;
-}
-
-export async function dateFieldValues(page, {timeout = 8000} = {}) {
- try {
-  const values = await page.locator("input").evaluateAll(nodes => nodes.map(node => ({
-   type: node.getAttribute("type") || "", name: node.getAttribute("name") || "",
-   placeholder: node.getAttribute("placeholder") || "", ariaLabel: node.getAttribute("aria-label") || "",
-   value: node.value || ""})));
-  return values;
- } catch { return []; }
 }
 
 export async function openPeriodControl(page, {pause = sleep, attempts = 8} = {}) {
@@ -623,34 +554,97 @@ export async function selectDailyPeriod(page, {labels = dailyPeriodLabels(), pau
   return false;
 }
 
-// The visible wording of Dzen's period control is not verified, so the labels
-// that were actually on the page are reported when none matched. Only the
-// wording is collected, never a number or a metric.
-const PERIOD_WORD = /(дн|ден|недел|месяц|год|вс[её] время|времена|период|сегодня|вчера)/i;
+// The publications table can lag by several days. Use its own watermark,
+// never the date of the GitHub runner or the upload timestamp.
+const months = ["январ", "феврал", "март", "апрел", "ма", "июн", "июл", "август", "сентябр", "октябр", "ноябр", "декабр"];
+export function reportDate(text, now = Date.now()) {
+ const today = UTC(now + 3 * 3600000);
+ const m = /Данные в таблице за период по\s+(\d{1,2})\s+([а-яё]+)(?:[ \u00a0]+(20\d\d))?/iu.exec(text);
+ if (!m) return UTC(now + 3 * 3600000 - 86400000);
+ const month = months.findIndex(prefix => m[2].toLowerCase().startsWith(prefix));
+ if (month < 0) throw Error("period_not_selectable");
+ let year = Number(m[3] || today.slice(0, 4));
+ if (!m[3] && month + 1 > Number(today.slice(5, 7))) year--;
+ const stamp = Date.UTC(year, month, Number(m[1]));
+ if (new Date(stamp).getUTCMonth() !== month || UTC(stamp) > today) throw Error("period_not_selectable");
+ return UTC(stamp);
+}
 
-export async function periodLabelsOnPage(page, limit = 24, timeout = 12000) {
- const found = new Set();
- let texts = "";
- try {
-  // The page is an application that renders after the navigation, so the text
-  // is read once it appears.
-  await page.locator("body").filter({hasText: /./}).waitFor({state: "visible", timeout}).catch(() => {});
-  texts = await page.locator("body").innerText({timeout});
- } catch (error) {
-  console.log(JSON.stringify({studio_period_read_failed: String(error?.message || "").slice(0, 120)}));
-  return [];
+// Select an unambiguous date inside a real calendar grid. The same day
+// number can also occur in publication counters, pagination or adjacent months.
+async function calendarCell(page, day) {
+ const [year, month, date] = day.split("-").map(Number);
+ const handle = await page.evaluateHandle(({year, month, date, months}) => {
+  const visible = el => el.getClientRects().length && getComputedStyle(el).visibility !== "hidden";
+  const labels = Array.from(document.querySelectorAll("body *")).filter(el =>
+   !el.childElementCount && visible(el) && /^(?:0?[1-9]|[12]\d|3[01])$/.test(el.textContent.trim()));
+  const matches = [];
+  for (const cell of labels.filter(el => Number(el.textContent) === date)) {
+   let grid = cell.parentElement;
+   while (grid && grid !== document.body) {
+    const group = labels.filter(el => grid.contains(el));
+    if (new Set(group.map(el => Number(el.textContent))).size >= 25) {
+     const numbers = group.map(el => Number(el.textContent));
+     const index = group.indexOf(cell);
+     if (index < date-1 || numbers[index-date+1] !== 1 || numbers[index-date+2] !== 2) break;
+     let parent = grid;
+     let score = 0;
+     for (let i=0; i<4 && parent && parent !== document.body; i++,parent=parent.parentElement) {
+      const text = parent.innerText.toLowerCase();
+      const names = months.filter(prefix => text.includes(prefix));
+      if (names.length !== 1) continue;
+      if (names[0] !== months[month-1] || (/20\d\d/.test(text) && !text.includes(String(year)))) score = -1;
+      else score = 1;
+      break;
+     }
+     if (score >= 0 && !cell.closest('[disabled],[aria-disabled="true"]')) matches.push({cell,score});
+     break;
+    }
+    grid = grid.parentElement;
+   }
+  }
+  const exact = matches.filter(m => m.score === 1);
+  if (exact.length === 1) return exact[0].cell;
+  if (matches.length === 1) return matches[0].cell;
+  return null;
+ }, {year, month, date, months});
+ const cell = handle.asElement();
+ if (!cell) await handle.dispose();
+ return cell;
+}
+
+export async function chooseReportDay(page, day, pause = sleep) {
+ if (!await openPeriodControl(page,{pause})) throw Error("period_not_selectable");
+ const custom = page.getByText(CUSTOM_PERIOD,{exact:true}).filter({visible:true});
+ if (await custom.count() !== 1) {
+  if (await selectDailyPeriod(page,{labels:["Вчера"],pause})) return;
+  throw Error("period_not_selectable");
  }
- for (const line of String(texts || "").split(String.fromCharCode(10))) {
-  const value = line.trim();
-  if (value && value.length <= 40 && PERIOD_WORD.test(value)) found.add(value);
-  if (found.size >= limit) break;
+ await custom.click({timeout:3000});
+ await pause(500);
+ if (await typeDailyRange(page,day)) {await pause(600);return;}
+ let cell = await calendarCell(page,day);
+ if (!cell && await openPeriodRange(page,{pause,attempts:1})) {
+  if (await typeDailyRange(page,day)) {await pause(600);return;}
+  cell = await calendarCell(page,day);
  }
- if (!found.size) {
-  // Nothing that looks like a period: the visible wording is reported so the
-  // owner can see what the page actually offers.
-  const visible = String(texts || "").split(String.fromCharCode(10))
-   .map(line => line.trim()).filter(line => line && line.length <= 40).slice(0, 30);
-  console.log(JSON.stringify({studio_period_visible: visible}));
+ if (!cell) {
+  // Log only control counts. Never export page strings, input values or channel data.
+  console.log(JSON.stringify({calendar:await page.evaluate(() => ({
+   numeric:[...document.querySelectorAll("body *")].filter(e=>!e.childElementCount && e.getClientRects().length && /^\d{1,2}$/.test(e.textContent.trim())).length,
+   grids:document.querySelectorAll('[role=grid],table').length,
+   dates:document.querySelectorAll('[data-date],time,input[type=date]').length,
+   calendars:document.querySelectorAll('[class*="alendar"]').length
+  }))}));
+  throw Error("period_not_selectable");
  }
- return [...found];
+ for(let click=0;click<2 && cell;click++){
+  await cell.click({timeout:2500});
+  await cell.dispose();
+  await pause(300);
+  if(!click)cell=await calendarCell(page,day);
+ }
+ const apply=page.getByRole("button",{name:/^(Применить|Показать|Выбрать|Готово)$/i}).filter({visible:true});
+ if(await apply.count()===1)await apply.click({timeout:2500});
+ await pause(800);
 }
