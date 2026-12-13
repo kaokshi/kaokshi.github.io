@@ -4,7 +4,7 @@ import {createServer} from "node:http";
 import {once} from "node:events";
 import {createRequire} from "node:module";
 import {HTML, CSS, JS} from "../telegram-control/ui.mjs";
-import {workbook} from "./zen_studio_sync.mjs";
+import {chooseReportDay,workbook} from "./zen_studio_sync.mjs";
 const require = createRequire(import.meta.url);
 const {chromium} = require("playwright-core");
 const binary = Buffer.from([80, 75, 3, 4, 0, 250, 15, 50, 141, 23]);
@@ -42,9 +42,16 @@ const origin = "http://127.0.0.1:" + server.address().port;
 let browser;
 try {
  browser = await chromium.launch({executablePath: process.env.ZEN_STUDIO_CHROMIUM || "/usr/bin/chromium"});
- const context = await browser.newContext({acceptDownloads: false, viewport: {width: 360, height: 800}});
+ const context = await browser.newContext({acceptDownloads: false, viewport: {width: 360, height: 800}, reducedMotion:"reduce"});
  context.setDefaultTimeout(10000);
  const page = await context.newPage();
+ await page.setContent(`<button onclick="this.hidden=true;custom.hidden=false">30 дней</button>
+ <button hidden id="custom" onclick="grid.hidden=false">Другой период</button>
+ <span>11</span><div id="grid" hidden>Декабрь 2026
+ ${Array.from({length:31},(_,i)=>'<button onclick="window.chosen=(window.chosen||[]).concat(this.textContent)">'+(i+1)+'</button>').join("")}
+ </div>`);
+ await chooseReportDay(page,"2026-12-11",async()=>{});
+ assert.deepEqual(await page.evaluate(()=>window.chosen),["11","11"]);
  await page.goto(origin + "/fixture-workbook");
  assert.deepEqual(await workbook(context, page, "/fixture-export", "Скачать XLSX", origin), binary);
  await context.route(url => url.origin !== origin, route => route.abort());

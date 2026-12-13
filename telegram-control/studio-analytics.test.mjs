@@ -388,3 +388,12 @@ test("Dzen report menu: confirm exactly one other same-label item, refuse ambigu
  await assert.rejects(confirmReportMenu(ambiguous, "Отчёт", control, () => false, {pause}), /export_unverified/);
  assert.deepEqual(ambiguous.clicks, []);
 });
+
+test("the Studio watermark, not the runner date, sets the reporting day",async()=>{
+ const {reportDate}=await import("../scripts/zen_studio_sync.mjs");
+ const stamp=Date.parse("2026-12-13T21:15:00Z");
+ assert.equal(reportDate("Данные в таблице за период по 11 декабря",stamp),"2026-12-11");
+ assert.equal(reportDate("",stamp),"2026-12-13");
+ assert.equal(reportDate("Данные в таблице за период по 31 декабря",Date.parse("2027-01-02T03:00:00Z")),"2026-12-31");
+ assert.throws(()=>reportDate("Данные в таблице за период по 31 февраля",stamp));
+});
