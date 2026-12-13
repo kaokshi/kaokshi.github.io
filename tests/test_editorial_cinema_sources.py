@@ -333,6 +333,146 @@ class CommonsResponseTests(unittest.TestCase):
                 self.assertEqual(exc.exception.slots, [0])
 
 
+def thumbnail(item, n, width=1440):
+    row = page(item, n)
+    info = row["imageinfo"][0]
+    root = "https://upload.wikimedia.org/wikipedia/commons/"
+    filename = f"example{n}.jpg"
+    info["url"] = root + "a/ab/" + filename
+    info["thumburl"] = root + "thumb/a/ab/" + filename + f"/{width}px-" + filename
+    return row
+
+
+class CommonsThumbnailTests(unittest.TestCase):
+    def collect(self, rows, replies):
+        attempts = []
+
+        def fetch(url, domains, **kwargs):
+            if urlsplit(url).hostname == "commons.wikimedia.org" and urlsplit(url).path == "/w/api.php":
+                return CommonsResponseTests.results(*rows)
+            attempts.append(url)
+            self.assertEqual(kwargs, {"timeout": 6, "limit": 4_000_000})
+            value = replies.get(url, b"not a JPEG")
+            if isinstance(value, Exception):
+                raise value
+            return value
+
+        return list(commons_stills(ONE, fetch)), attempts
+
+    def test_real_preplan_pins_the_original_only_after_other_previews(self):
+        rows = [thumbnail(ONE, i) for i in range(7)]
+        info = [r["imageinfo"][0] for r in rows]
+        primary = [r["thumburl"] for r in info]
+        original = info[0]["url"]
+        images = {url: jpg(i) for i, url in enumerate(primary)}
+        images[original] = images.pop(primary[0])
+        for failure, valid in ((b"not a JPEG", True), (ProviderError("unavailable"), True),
+                               (jpg(1, width=320), True), (ProviderError("quota", stop=True), False)):
+            with self.subTest(failure=type(failure).__name__, valid=valid):
+                store = Store()
+                store.data["sources/cinema.json"] = json.dumps({ONE["qid"]: ONE}).encode()
+                session = executor(store, ONE["qid"])
+                spend = Mock(image_price=0)
+                spend.chat.side_effect = ReachedPlan()
+                attempts = []
+
+                def fetch(url, domains, **kwargs):
+                    if urlsplit(url).hostname == "commons.wikimedia.org":
+                        return CommonsResponseTests.results(*rows)
+                    attempts.append(url)
+                    if url == primary[0]:
+                        if isinstance(failure, Exception):
+                            raise failure
+                        return failure
+                    return images[url]
+
+                with patch("src.editorial_cinema_sources.request", side_effect=fetch):
+                    if not valid:
+                        with self.assertRaisesRegex(UnsafeToTest, "cinema_verified_stills_unavailable"):
+                            plan(session, spend)
+                        self.assertEqual(attempts, primary[:1])
+                        self.assertIsNone(session.read("inputs/cinema-sources.json"))
+                        spend.chat.assert_not_called()
+                        continue
+                    with self.assertRaises(ReachedPlan):
+                        plan(session, spend)
+                self.assertEqual(attempts, primary + [original])
+                spend.chat.assert_called_once()
+                saved = json.loads(session.read("inputs/cinema-sources.json"))[ONE["qid"]]["stills"]
+                self.assertEqual([r["asset_url"] for r in saved], primary[1:] + [original])
+                self.assertEqual(saved[-1]["source_page"], info[0]["descriptionurl"])
+                self.assertEqual(saved[-1]["sha256"], digest(jpg(0)))
+                self.assertEqual(store.data[saved[-1]["private_path"]], jpg(0))
+
+    def test_never_try_an_unrelated_original_even_when_a_preview_fails(self):
+        original = thumbnail(ONE, 1)["imageinfo"][0]["url"]
+        for change in ({"url": original.replace("a/ab/", "c/cd/")},
+                       {"url": original.replace("example1", "another")},
+                       {"url": original + "?temporary=yes"}, {"url": original + "#other"},
+                       {"url": original.replace("upload.", "commons.")},
+                       {"descriptionurl": "https://commons.wikimedia.org/wiki/File:another.jpg"},
+                       {"thumburl": original.replace("example1", "1440px-example1")}):
+            row = thumbnail(ONE, 1)
+            info = row["imageinfo"][0]
+            info.update(change)
+            with self.subTest(change=change):
+                hits, attempts = self.collect([row], {info["url"]: jpg(1)})
+                self.assertEqual(hits, [])
+                self.assertEqual(attempts, [info["thumburl"]])
+
+    def test_only_same_file_well_formed_unicode_and_current_evidence_can_fall_back(self):
+        from urllib.parse import quote
+
+        row = thumbnail(ONE, 2)
+        info = row["imageinfo"][0]
+        row["title"] = "File:Кадр À.jpeg"
+        for key in ("url", "thumburl", "descriptionurl"):
+            info[key] = info[key].replace("example2.jpg", quote("Кадр_À.jpeg"))
+        routes = [info["thumburl"], info["url"]]
+        hits, attempts = self.collect([row], {routes[1]: jpg(2)})
+        self.assertEqual(attempts, routes)
+        self.assertEqual(hits[0][0]["asset_url"], routes[1])
+        self.assertEqual(hits[0][1], jpg(2))
+        for key, value in (("Artist", ""), ("Restrictions", "restricted"),
+                           ("LicenseShortName", "Other"), ("ImageDescription", "Film still from another film")):
+            invalid = thumbnail(ONE, 3)
+            invalid["imageinfo"][0]["extmetadata"][key] = {"value": value}
+            self.assertEqual(self.collect([invalid], {}), ([], []))
+        info["thumburl"] = routes[0].replace("1440px", "960px")
+        second = json.loads(json.dumps(row))
+        second["imageinfo"][0]["thumburl"] = routes[0]
+        hits, attempts = self.collect([row, second], {routes[1]: jpg(2)})
+        self.assertEqual(attempts, [info["thumburl"], *routes])
+        self.assertEqual(len(hits), 1)
+
+    def test_no_retries_after_quota_and_no_original_for_decoded_or_duplicate_frames(self):
+        rows = [thumbnail(ONE, i) for i in range(4)]
+        urls = [row["imageinfo"][0]["thumburl"] for row in rows]
+        hits, attempts = self.collect(rows, {urls[1]: ProviderError("stop", stop=True)})
+        self.assertEqual(hits, [])
+        self.assertEqual(attempts, urls[:2])
+        hits, attempts = self.collect(rows, {url: jpg(0) for url in urls})
+        self.assertEqual(len(hits), 1)
+        self.assertEqual(attempts, urls)
+        alternate = thumbnail(ONE, 0, width=960)
+        alternate_url = alternate["imageinfo"][0]["thumburl"]
+        hits, attempts = self.collect([rows[0], alternate], {alternate_url: jpg(3)})
+        self.assertEqual(len(hits), 1)
+        self.assertEqual(attempts, [urls[0], alternate_url])
+
+    def test_no_extra_download_for_seven_good_previews_and_one_shared_attempt_limit(self):
+        rows = [thumbnail(ONE, i) for i in range(MAX_CANDIDATES - 1)]
+        info = [row["imageinfo"][0] for row in rows]
+        urls = [r["thumburl"] for r in info]
+        hits, attempts = self.collect(rows[:8], {url: jpg(i) for i, url in enumerate(urls[1:8])})
+        self.assertEqual(len(hits), 7)
+        self.assertEqual(attempts, urls[:8])
+        hits, attempts = self.collect(rows, {})
+        self.assertEqual(hits, [])
+        self.assertEqual(attempts, urls + [info[0]["url"]])
+        self.assertEqual(len(attempts), MAX_CANDIDATES)
+
+
 class CinemaSourcesTest(unittest.TestCase):
     def test_repeated_outages_do_not_freeze_a_catalogue_with_only_archived_films(self):
         store = Store()

@@ -8,7 +8,7 @@ import io
 import json
 import re
 from time import monotonic
-from urllib.parse import urlencode, urlsplit
+from urllib.parse import unquote, urlencode, urlsplit
 
 from . import editorial_commons_images as commons
 from .editorial_cinema import (COMMONS_DOMAINS, CinemaAssets, eligible_year, has_usable_stills, press_scene_candidate,
@@ -68,6 +68,32 @@ def wikidata_candidates(qids, fetch):
     return result
 
 
+def _matching_original(hit):
+    """Only allow the exact Commons upload from which this JPEG preview was derived."""
+    original = hit["original_asset_url"]
+    if not original or original == hit["asset_url"]:
+        return False
+    try:
+        full, preview, source = map(urlsplit, (original, hit["asset_url"], hit["source_page"]))
+        if (full.hostname != "upload.wikimedia.org" or preview.hostname != full.hostname
+                or any(url.query or url.fragment for url in (full, preview, source))):
+            return False
+        path = unquote(full.path, errors="strict")
+        parts = re.fullmatch(r"/wikipedia/commons/([0-9a-f]/[0-9a-f]{2}/([^/]+\.jpe?g))", path, re.I)
+        if not parts:
+            return False
+        relative, filename = parts.groups()
+        title = "File:" + filename
+        if (hit["title"].replace(" ", "_") != title
+                or unquote(source.path, errors="strict") != "/wiki/" + title):
+            return False
+        expected = "/wikipedia/commons/thumb/" + relative + "/"
+        return bool(re.fullmatch(re.escape(expected) + r"[1-9]\d*px-" + re.escape(filename),
+                                 unquote(preview.path, errors="strict")))
+    except ValueError:
+        return False
+
+
 def commons_stills(film, fetch):
     """Search Commons Structured Data by depicts, not an ambiguous title.
     Require positive description evidence as P180 also returns non-scene art."""
@@ -78,8 +104,20 @@ def commons_stills(film, fetch):
     query = "haswbstatement:P180=" + qid + " filetype:bitmap"
     hits = commons.search(query, limit=24, opener=lambda req, timeout: io.BytesIO(
         fetch(req.full_url, ("commons.wikimedia.org",), timeout=8, limit=3_000_000)))
-    seen, attempted = set(), set()
-    for hit in hits["candidates"]:
+    seen, attempted, decoded_pages = set(), set(), set()
+    fallback = []
+
+    def candidates():
+        # Keep every existing first-choice opportunity under the shared URL
+        # budget. Only spend the remainder on missing frames from the same API.
+        for hit in hits["candidates"]:
+            yield hit, hit["asset_url"]
+        for hit in fallback:
+            if len(seen) >= MINIMUM:
+                break
+            yield hit, hit["original_asset_url"]
+
+    for hit, url in candidates():
         if len(attempted) >= MAX_CANDIDATES:
             break
         description = hit["description"]
@@ -88,12 +126,11 @@ def commons_stills(film, fetch):
         if (" " + title + " " not in " " + cinema_search_key(description) + " "
                 or not re.search(rf"\b{film['year']}\b", description)
                 or not MARKER.search(description) or EXCLUDE.search(meta) or NONPHOTO.search(meta)
-                or not press_scene_candidate(hit["asset_url"], meta) or hit["restrictions"]
+                or not press_scene_candidate(url, meta) or hit["restrictions"]
                 or not hit["artist"] or RESTRICTED.search(hit["credit"])
                 or LICENSES.get(hit["license_claimed"]) != terms):
             continue
-        url = hit["asset_url"]
-        if url in attempted:
+        if url in attempted or hit["source_page"] in decoded_pages:
             continue
         try:
             check_url(url, COMMONS_DOMAINS)
@@ -102,17 +139,24 @@ def commons_stills(film, fetch):
             attempted.add(url)
             raw = fetch(url, COMMONS_DOMAINS, timeout=6, limit=4_000_000)
             if raw[:2] != b"\xff\xd8":
-                continue
+                raise ValueError("not_jpeg")
             decode_candidate(raw)
-        except (Blocked, TypeError, ValueError, OSError):
+        except (Blocked, TypeError, ValueError, OSError) as exc:
+            if isinstance(exc, ProviderError) and exc.stop:
+                break
+            if url == hit["asset_url"] and _matching_original(hit):
+                fallback.append(hit)
             continue
         sha = digest(raw)
         row = {"qid": qid, "original_title": film["original_title"], "year": film["year"],
                "asset_kind": "film_still", "source_type": "commons_still", "scene": description[:300],
-               "source_page": hit["source_page"], "asset_url": hit["asset_url"], "license_url": terms,
+               "source_page": hit["source_page"], "asset_url": url, "license_url": terms,
                "license": hit["license_claimed"], "attribution": hit["attribution"] or hit["artist"],
                "sha256": sha, "private_path": f"sources/cinema/{qid}/{sha}.jpg"}
-        if sha not in seen and reviewed_source(row, film):
+        if not reviewed_source(row, film):
+            continue
+        decoded_pages.add(hit["source_page"])
+        if sha not in seen:
             seen.add(sha)
             yield row, raw
 
