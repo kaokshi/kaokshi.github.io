@@ -12,7 +12,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from chat_order import ENDPOINT, owner_request
 from model_cutover import pinned_target
-from settings_client import exchange, synchronize
+from settings_client import exchange, owner_budget_policy, synchronize
 from src.editorial_memory import digest
 from src.editorial_routerai import WRITE_MODELS, credits
 from src.editorial_zen_chat_mailbox import model_readiness, read_data
@@ -40,6 +40,22 @@ def approval(raw, now):
         return row
     except (TypeError, ValueError):
         raise CoreBlocked("routerai_primary_approval_invalid") from None
+
+
+def inspect_requested(secret):
+    """Bridge-only projection. Never read a ledger, acknowledge settings or infer account readiness."""
+    wire = exchange(ENDPOINT, secret, {"action": "read"})
+    if (not isinstance(wire, dict) or wire.get("schema") != "zen-core/settings-v1"
+            or any(wire.get(key) is not False for key in READ_ONLY)):
+        raise CoreBlocked("routerai_primary_policy_unavailable")
+    requested = validate_editorial_settings(wire.get("settings"))
+    spec = requested["models"]
+    # No approval hash: this view cannot confirm the executor, catalogue, balance or chat.
+    return {"scope": "requested_policy_only", "requestedRevision": spec["revision"],
+            "requestedModels": spec["value"],
+            "requestedProviders": requested.get("providers", dict.fromkeys(MODEL_ROLES, "routerai")),
+            "dailyPolicy": owner_budget_policy(ENDPOINT, secret, transport=exchange),
+            "executorChecked": False, "catalogueChecked": False, "balanceStatus": "not_checked", "chatChecked": False}
 
 
 def inspect(store, secret, token):
@@ -149,11 +165,16 @@ def apply(store, secret, token, owner, *, clock=lambda: int(time() * 1000)):
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--apply", action="store_true", help="Require a fresh, private revision-bound approval")
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--apply", action="store_true", help="Require a fresh, private revision-bound approval")
+    mode.add_argument("--policy-only", action="store_true", help="Read requested routes and limits from the bridge only")
     args = parser.parse_args()
+    secret = os.environ["ZEN_CORE_INTAKE_SECRET"]
+    if args.policy_only:
+        return inspect_requested(secret)
     store = GitHubStore(os.environ["EDITORIAL_PRIVATE_TOKEN"])
-    secret, token = os.environ["ZEN_CORE_INTAKE_SECRET"], os.environ["ROUTERAI_API_KEY"]
+    token = os.environ["ROUTERAI_API_KEY"]
     if args.apply:
         owner = owner_request(os.environ["TELEGRAM_BOT_TOKEN"], os.environ["TELEGRAM_OWNER_ID"], model_write=True)
         return apply(store, secret, token, owner)

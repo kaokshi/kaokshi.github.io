@@ -1,6 +1,7 @@
 """Synthetic current/previous provider pins. No external API or credentials."""
 from decimal import Decimal
 import json
+import os
 from pathlib import Path
 import shutil
 import subprocess
@@ -110,6 +111,91 @@ class RouterAIPrimaryTest(unittest.TestCase):
         with self.assertRaisesRegex(CoreBlocked, "provider_unverified"):
             self.switch()
         self.owner.assert_not_called()
+
+    def test_policy_only_needs_one_binding_and_never_opens_owner_store_or_provider(self):
+        for mixed, saved in ((True, True), (False, False), (False, None)):
+            policy = settings(7, mixed=mixed)
+            config = {"schema": "zen-core/settings-v1", **FLAGS, "settings": policy, "notice": "PRIVATE_NOTE"}
+            budget = {"schema": "zen-core/budget-policy-v1", "mainKop": 12345, "reserveKop": 5000,
+                      "private": "PRIVATE_NOTE", **({"ownerSaved": saved} if saved is not None else {})}
+            with self.subTest(mixed=mixed, saved=saved), patch.dict(
+                    os.environ, {"ZEN_CORE_INTAKE_SECRET": "BRIDGE_FIXTURE"}, clear=True), \
+                    patch.object(sys, "argv", ["routerai_primary.py", "--policy-only"]), \
+                    patch.object(primary, "GitHubStore") as store, patch.object(primary, "owner_request") as owner, \
+                    patch.object(primary, "exchange", side_effect=[config, budget]) as read:
+                result = primary.main()
+                self.assertEqual([call.args for call in read.call_args_list], [
+                    (primary.ENDPOINT, "BRIDGE_FIXTURE", {"action": "read"}),
+                    (primary.ENDPOINT, "BRIDGE_FIXTURE", {"action": "budget"})])
+                self.assertEqual(result["scope"], "requested_policy_only")
+                self.assertEqual(result["requestedProviders"], policy.get("providers", dict.fromkeys(MODEL_ROLES, "routerai")))
+                self.assertEqual(result["dailyPolicy"], {"mainDailyRub": "123.45", "reserveDailyRub": "50",
+                                                        "ownerSaved": saved})
+                self.assertEqual(result["balanceStatus"], "not_checked")
+                self.assertFalse(any(result[k] for k in ("executorChecked", "catalogueChecked", "chatChecked")))
+                for private in ("BRIDGE_FIXTURE", "PRIVATE_NOTE", policy["models"]["hash"]):
+                    self.assertNotIn(private, json.dumps(result))
+                store.assert_not_called()
+                owner.assert_not_called()
+                self.balance.assert_not_called()
+                primary.model_readiness.assert_not_called()
+                primary.read_data.assert_not_called()
+
+    def test_policy_only_rejects_bad_envelopes_limits_and_accidental_writes(self):
+        wire = {"schema": "zen-core/settings-v1", **FLAGS, "settings": self.current}
+        budget = {"schema": "zen-core/budget-policy-v1", "mainKop": 12345, "reserveKop": 5000}
+        for envelope, limit in (({**wire, "rssEnabled": True}, budget), ({**wire, "settings": {}}, budget),
+                                (wire, {**budget, "mainKop": True}), (wire, {**budget, "reserveKop": 0})):
+            with patch.object(primary, "exchange", side_effect=[envelope, limit]) as read:
+                with self.assertRaises(CoreBlocked):
+                    primary.inspect_requested("fixture")
+                self.assertTrue(all(call.args[-1]["action"] in ("read", "budget") for call in read.call_args_list))
+        for args in (["--policy-only", "--apply"], ["--a"], ["--policy"]):
+            with patch.object(sys, "argv", ["routerai_primary.py", *args]), patch("sys.stderr"), \
+                    patch.object(primary, "GitHubStore") as store, patch.object(primary, "exchange") as read:
+                with self.assertRaises(SystemExit) as exc:
+                    primary.main()
+                self.assertEqual(exc.exception.code, 2)
+                store.assert_not_called()
+                read.assert_not_called()
+
+    @unittest.skipUnless(shutil.which("node"), "Node.js is optional locally")
+    def test_bridge_only_projection_matches_worker_defaults_and_saved_policy_without_writes(self):
+        script = """
+        import {readFileSync} from "node:fs";
+        import {CoreHandler} from "./telegram-control/core.mjs";
+        import {initialBudget} from "./telegram-control/budget.mjs";
+        import {POLICY_KEY,HISTORY_PREFIX} from "./telegram-control/model-settings.mjs";
+        const {policy,saved}=JSON.parse(readFileSync(0,"utf8"));
+        globalThis.fetch=async()=>{throw Error("network prohibited")};
+        const data=new Map();
+        if(policy){
+            data.set(POLICY_KEY,policy);
+            data.set(HISTORY_PREFIX+String(policy.revision).padStart(12,"0"),policy);
+        }
+        if(saved)data.set("budget:policy",{...initialBudget(),mainKop:12345,ownerSaved:true,version:3});
+        const deny=()=>{throw Error("write prohibited")};
+        const storage={get:async k=>data.get(k),put:deny,delete:deny,setAlarm:deny,transaction:async f=>f(storage)};
+        const core=new CoreHandler({storage});
+        const out=[];
+        for(const action of ["read","budget"]){
+            const req=new Request("https://core.invalid/core/executor-settings",{method:"POST",body:JSON.stringify({action})});
+            const result=await core.fetch(req);
+            if(!result.ok)throw Error("read rejected");
+            out.push(await result.json());
+        }
+        console.log(JSON.stringify(out));
+        """
+        for policy, saved in ((None, False), (owner_entry(self.current), True)):
+            run = subprocess.run(["node", "--input-type=module", "-e", script],
+                                 input=json.dumps({"policy": policy, "saved": saved}),
+                                 text=True, capture_output=True, check=True, timeout=15, cwd=Path(__file__).resolve().parents[1])
+            with patch.object(primary, "exchange", side_effect=json.loads(run.stdout)):
+                view = primary.inspect_requested("fixture")
+            self.assertEqual(view["requestedRevision"], 7 if saved else 0)
+            self.assertIs(view["dailyPolicy"]["ownerSaved"], saved)
+            self.assertEqual(view["dailyPolicy"]["mainDailyRub"], "123.45" if saved else "300")
+            self.assertEqual(view["requestedProviders"]["edit"], "claudy" if saved else "routerai")
 
     def test_only_the_providers_change_and_an_already_synced_policy_is_not_written(self):
         result = self.switch()
