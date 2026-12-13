@@ -40,21 +40,31 @@ def wikidata_candidates(qids, fetch):
               "languages": "ru|en", "format": "json"}
     data = json.loads(fetch(WIKIDATA_API + "?" + urlencode(params), ("www.wikidata.org",),
                             timeout=8, limit=4_000_000))["entities"]
+    if not isinstance(data, dict):
+        return {}
     result = {}
     for qid in ids:
-        item = data.get(qid, {})
-        if item.get("id") != qid or not FILM_CLASSES.intersection(claim_ids(item, "P31")):
+        # A malformed claim for one film must not discard other complete
+        # entities from the same bounded request. Never infer a missing year.
+        try:
+            item = data.get(qid, {})
+            if item.get("id") != qid or not FILM_CLASSES.intersection(claim_ids(item, "P31")):
+                continue
+            years = release_years(item)
+            if not years or not eligible_year(min(years)):
+                continue
+            if min(years) == date.today().year and not any(
+                    d <= date.today().isoformat() for d in release_dates(item)):
+                continue
+            original = next((r.get("mainsnak", {}).get("datavalue", {}).get("value", {}).get("text")
+                             for r in item.get("claims", {}).get("P1476", [])
+                             if r.get("rank") != "deprecated"), None)
+            original = original or item.get("labels", {}).get("en", {}).get("value")
+            title = label(item)
+        except (AttributeError, KeyError, TypeError, ValueError):
             continue
-        years = release_years(item)
-        if not years or not eligible_year(min(years)):
-            continue
-        if min(years) == date.today().year and not any(d <= date.today().isoformat() for d in release_dates(item)):
-            continue
-        original = next((r.get("mainsnak", {}).get("datavalue", {}).get("value", {}).get("text")
-                         for r in item.get("claims", {}).get("P1476", []) if r.get("rank") != "deprecated"), None)
-        original = original or item.get("labels", {}).get("en", {}).get("value")
-        if isinstance(original, str) and 2 <= len(original) <= 120 and label(item):
-            result[qid] = {"title": label(item), "original_title": original, "year": min(years), "stills": []}
+        if isinstance(original, str) and 2 <= len(original.strip()) <= 120 and title:
+            result[qid] = {"title": title, "original_title": original, "year": min(years), "stills": []}
     return result
 
 
@@ -67,9 +77,9 @@ def commons_stills(film, fetch):
     query = "haswbstatement:P180=" + qid + " filetype:bitmap"
     hits = commons.search(query, limit=24, opener=lambda req, timeout: io.BytesIO(
         fetch(req.full_url, ("commons.wikimedia.org",), timeout=8, limit=3_000_000)))
-    seen = set()
+    seen, attempted = set(), set()
     for hit in hits["candidates"]:
-        if len(seen) >= MAX_CANDIDATES:
+        if len(attempted) >= MAX_CANDIDATES:
             break
         description = hit["description"]
         meta = " ".join((hit["title"], description, hit["categories"]))
@@ -82,9 +92,15 @@ def commons_stills(film, fetch):
                 or not hit["artist"] or RESTRICTED.search(hit["credit"])
                 or LICENSES.get(hit["license_claimed"]) != terms):
             continue
+        url = hit["asset_url"]
+        if url in attempted:
+            continue
         try:
-            check_url(hit["asset_url"], COMMONS_DOMAINS)
-            raw = fetch(hit["asset_url"], COMMONS_DOMAINS, timeout=6, limit=4_000_000)
+            check_url(url, COMMONS_DOMAINS)
+            # Charge the URL budget on attempt, not only after a successful
+            # decode. Duplicate or corrupt bytes consume network time too.
+            attempted.add(url)
+            raw = fetch(url, COMMONS_DOMAINS, timeout=6, limit=4_000_000)
             if raw[:2] != b"\xff\xd8":
                 continue
             decode_candidate(raw)
@@ -103,9 +119,15 @@ def commons_stills(film, fetch):
 
 def merge_library(registry, raw):
     """Supplement, never replace, an existing entry with a compatible private set."""
-    library = json.loads(raw) if raw else {}
+    # Ignore an unreadable optional index, not a storage/integrity failure.
+    # No record from it is usable; the independent catalogue still has to
+    # pass the same identity, source and image checks as before.
+    try:
+        library = json.loads(raw) if raw else {}
+    except (ValueError, TypeError):
+        return
     if not isinstance(library, dict):
-        raise Blocked("cinema_library_invalid")
+        return
     for qid, row in library.items():
         if (not re.fullmatch(r"Q[1-9]\d*", qid) or not isinstance(row, dict)
                 or not eligible_year(row.get("year")) or not isinstance(row.get("stills"), list)
@@ -125,7 +147,7 @@ def merge_library(registry, raw):
 
 
 def supplement(session, registry, pending, *, fetch=None):
-    """Fill holes before plan generation. Keep all usable existing titles.
+    """Fill holes before plan generation. Keep usable, unused titles.
     Snapshot bytes only for successful sets, then reuse the existing private store.
     A known empty catalogue may discover fresh QIDs without hand editing a list.
     """
@@ -236,3 +258,11 @@ def supplement(session, registry, pending, *, fetch=None):
         registry[qid] = entry
         if exhausted:
             break  # One verified fallback is enough; do not download another gallery.
+
+    # Discovery may have taken long enough for a parallel order to claim a
+    # film. Compare again with the live ledger AND the pinned archive before
+    # saving an unpaid snapshot. An archive-only list must not consume the
+    # one refresh slot and strand later retries after a temporary outage.
+    available = {row["qid"] for row in unused(registry)}
+    for qid in registry.keys() - available:
+        del registry[qid]

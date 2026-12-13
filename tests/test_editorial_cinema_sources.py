@@ -13,7 +13,7 @@ from PIL import Image
 from src.editorial_cinema import CinemaAssets, SEARCHLIGHT_MEDIA_ROOT, fetch_still, has_usable_stills, registered_stills
 from src.editorial_cinema_catalogue import refresh_catalogue
 from src.editorial_cinema_press import parse_gallery
-from src.editorial_cinema_sources import merge_library, wikidata_candidates
+from src.editorial_cinema_sources import MAX_CANDIDATES, commons_stills, merge_library, wikidata_candidates
 from src.editorial_http import Blocked, ProviderError
 from src.editorial_images import decode_candidate
 from src.editorial_length import length_policy
@@ -105,6 +105,141 @@ def plan(session, spend, titles=()):
 
 
 class CinemaSourcesTest(unittest.TestCase):
+    def test_repeated_outages_do_not_freeze_a_catalogue_with_only_archived_films(self):
+        store = Store()
+        entry, files = private_entry(ONE)
+        store.data.update(files)
+        key = "sources/cinema-library.json"
+        store.data[key] = json.dumps({ONE["qid"]: entry}).encode()
+        history = [f"{ONE['original_title']} ({ONE['year']})"]
+        executor(store).save("inputs/cinema-plan-titles.json", json.dumps(history).encode())
+        spend = Mock(image_price=0)
+        spend.chat.side_effect = ReachedPlan()
+        with patch("src.editorial_cinema_sources.request", side_effect=Blocked("fixture outage")):
+            for _ in range(2):
+                with self.assertRaisesRegex(UnsafeToTest, "cinema_verified_stills_unavailable"):
+                    plan(executor(store), spend, history)
+            spend.chat.assert_not_called()
+            pending = executor(store)
+            self.assertIsNone(pending.read("inputs/cinema-sources.json"))
+            self.assertIsNone(pending.read("inputs/cinema-sources-refreshed.json"))
+            recovered, extra = private_entry(TWO)
+            store.data.update(extra)
+            store.data[key] = json.dumps({ONE["qid"]: entry, TWO["qid"]: recovered}).encode()
+            with self.assertRaises(ReachedPlan):
+                plan(executor(store), spend, history)
+        spend.chat.assert_called_once()
+        self.assertIn(TWO["qid"], spend.chat.call_args.args[3])
+        self.assertNotIn(ONE["qid"], spend.chat.call_args.args[3])
+
+    def test_fresh_plan_omits_a_film_claimed_since_the_history_snapshot(self):
+        store = Store()
+        library = {}
+        for film_row in (ONE, TWO):
+            library[film_row["qid"]], files = private_entry(film_row)
+            store.data.update(files)
+        store.data["sources/cinema-library.json"] = json.dumps(library).encode()
+        session = executor(store)
+        session.save("inputs/cinema-plan-titles.json", b"[]")
+
+        def claim(core):
+            core.submit({"id": "other", "mode": "autonomous", "plan": {
+                "items": [{"channel": "cinema", "count": 1}], "day": None, "instructions": ""}})
+            core.register_title("other/cinema/1", "cinema", f"{ONE['original_title']} ({ONE['year']})")
+
+        session.core.access(claim, change=True)
+        spend = Mock(image_price=0)
+        spend.chat.side_effect = ReachedPlan()
+        with patch("src.editorial_cinema_sources.request", side_effect=AssertionError("remote")):
+            with self.assertRaises(ReachedPlan):
+                plan(session, spend)
+        self.assertNotIn(ONE["qid"], spend.chat.call_args.args[3])
+        self.assertIn(TWO["qid"], spend.chat.call_args.args[3])
+
+    def test_paid_replays_never_change_candidates_or_rebuild_a_missing_snapshot(self):
+        from src.editorial_zen_core import CoreBlocked
+
+        entry, _ = private_entry(ONE)
+        frozen = json.dumps({ONE["qid"]: entry}).encode()
+        for suffix in (".json", ".generation.json", ".claudy-before.json"):
+            with self.subTest(suffix=suffix):
+                store = Store()
+                session = executor(store)
+                session.save("requests/plan" + suffix, b"{}")
+                session.save("inputs/cinema-plan-titles.json", json.dumps([
+                    f"{ONE['original_title']} ({ONE['year']})"]).encode())
+                with patch("src.editorial_cinema_sources.request", side_effect=AssertionError("remote")):
+                    with self.assertRaisesRegex(CoreBlocked, "cinema_paid_plan_snapshot_missing"):
+                        session.cinema_registry()
+                    session.save("inputs/cinema-sources.json", frozen)
+                    self.assertEqual(session.cinema_registry(), json.loads(frozen))
+                    self.assertEqual(session.read("inputs/cinema-sources.json"), frozen)
+                    self.assertIsNone(session.read("inputs/cinema-sources-refreshed.json"))
+
+    def test_unavailable_optional_library_is_not_a_source_of_verified_images(self):
+        store = Store()
+        store.data["sources/cinema-library.json"] = b"{"
+        spend = Mock(image_price=0)
+        session = executor(store)
+        with patch("src.editorial_cinema_sources.request", side_effect=Blocked("fixture outage")):
+            with self.assertRaisesRegex(UnsafeToTest, "cinema_verified_stills_unavailable"):
+                plan(session, spend)
+        self.assertIsNone(session.read("inputs/cinema-sources.json"))
+        spend.chat.assert_not_called()
+
+    def test_optional_library_failure_does_not_discard_a_complete_independent_kit(self):
+        entry, files = private_entry(ONE)
+        for malformed in (b"{", b"[]", b"null"):
+            with self.subTest(malformed=malformed):
+                store = Store()
+                store.data.update(files)
+                store.data["sources/cinema.json"] = json.dumps({ONE["qid"]: entry}).encode()
+                store.data["sources/cinema-library.json"] = malformed
+                with patch("src.editorial_cinema_sources.request", side_effect=AssertionError("remote")):
+                    rows = executor(store).cinema_registry()
+                self.assertEqual(list(rows), [ONE["qid"]])
+                self.assertEqual(len(rows[ONE["qid"]]["stills"]), 7)
+                self.assertEqual(store.data["sources/cinema-library.json"], malformed)
+
+    def test_one_unknown_source_type_does_not_drop_seven_valid_stills(self):
+        entry, files = private_entry(ONE)
+        entry["stills"].insert(0, {**entry["stills"][0], "source_type": []})
+        store = Store()
+        store.data.update(files)
+        store.data["sources/cinema-library.json"] = json.dumps({ONE["qid"]: entry}).encode()
+        with patch("src.editorial_cinema_sources.request", side_effect=AssertionError("remote")):
+            result = executor(store).cinema_registry()
+        self.assertEqual(len(result[ONE["qid"]]["stills"]), 7)
+
+    def test_failed_or_repeated_downloads_consume_a_bounded_url_budget(self):
+        for repeated in (True, False):
+            attempts = []
+
+            def transport(url, *args, **kwargs):
+                if urlsplit(url).hostname == "commons.wikimedia.org":
+                    pages = {i: page(ONE, 0 if repeated else i) for i in range(24)}
+                    return json.dumps({"query": {"pages": pages}}).encode()
+                attempts.append(url)
+                return b"not a JPEG"
+
+            self.assertEqual(list(commons_stills(ONE, transport)), [])
+            with self.subTest(repeated=repeated):
+                self.assertEqual(len(attempts), 1 if repeated else MAX_CANDIDATES)
+                self.assertEqual(len(attempts), len(set(attempts)))
+
+    def test_one_malformed_entity_does_not_erase_a_verified_film_in_the_same_batch(self):
+        def statement(value):
+            return {"mainsnak": {"datavalue": {"value": value}}}
+
+        item = {"id": TWO["qid"], "labels": {"en": {"value": TWO["title"]}},
+                "claims": {"P31": [statement({"id": "Q11424"})],
+                           "P577": [statement({"precision": 11, "time": "+2025-02-01T00:00:00Z"})]}}
+        for broken in (None, {"id": ONE["qid"], "claims": {"P31": [None]}}):
+            raw = json.dumps({"entities": {ONE["qid"]: broken, TWO["qid"]: item}}).encode()
+            with self.subTest(broken=broken):
+                matches = wikidata_candidates([ONE["qid"], TWO["qid"]], Mock(return_value=raw))
+                self.assertEqual(set(matches), {TWO["qid"]})
+
     def test_brain_receives_two_verified_films_from_separate_qid_queries_and_reuses_paid_snapshot(self):
         store = Store()
         store.data["sources/cinema.json"] = json.dumps({row["qid"]: row for row in (ONE, TWO)}).encode()
