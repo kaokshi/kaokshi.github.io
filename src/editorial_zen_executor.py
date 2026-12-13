@@ -26,7 +26,7 @@ from .editorial_images import ImageIndex
 from .editorial_memory import digest
 from .editorial_length import DEFAULT_POLICY, length_policy
 from .editorial_http import Blocked, check_url
-from .editorial_review import qa, sources
+from .editorial_review import distinct_science_bodies, qa, sources
 from .editorial_no_repeat import topic_duplicate_reason
 from .editorial_plan_contract import has_request_marker
 from .editorial_routerai import SUNBURST, WRITE_MODELS, UnsafeToTest, call, credits
@@ -888,6 +888,11 @@ class Session:
         # is authoritative, and its new report has a content-addressed name.
         data = json_bytes(records)
         if prior is None and ready(records):
+            # Check only fresh pages. A duplicate response may clear on a
+            # later run; it must not freeze the successful input or trigger a draft.
+            if not distinct_science_bodies(records):
+                self.save(f"reports/{digest(data)}/{report}", data)
+                raise UnsafeToTest("science_distinct_sources_unconfirmed")
             self.save(key, data)
         if legacy_failure or not ready(records):
             report = f"reports/{digest(data)}/{report}"

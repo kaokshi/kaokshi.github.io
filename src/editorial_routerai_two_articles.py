@@ -2908,6 +2908,8 @@ def evaluate_channel(channel, spend, save, report, index, path, catalogue, prior
             save(f"{channel}/sources.json", json_bytes(records))
         if len(records) < 2 or any(row["status"] != "accessible" for row in records):
             raise UnsafeToTest("science_primary_sources_unavailable")
+        if not checkpoints and not editorial_review.distinct_science_bodies(records):
+            raise UnsafeToTest("science_distinct_sources_unconfirmed")
     if checkpoints:
         checkpoints.pass_stage("plan")
     evidence = ("\n\n".join(f"S{i} {row['url']}\n{row['text'][:6000]}"

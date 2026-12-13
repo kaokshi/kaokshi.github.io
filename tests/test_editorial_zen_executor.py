@@ -752,6 +752,48 @@ class ScienceSourceCheckpointTests(unittest.TestCase):
         spend.chat.assert_not_called()
         spend.generate.assert_not_called()
 
+    def test_duplicate_fresh_pages_do_not_pin_success_or_dispatch_a_draft_and_can_recover(self):
+        from unittest.mock import Mock
+        from src import editorial_routerai_two_articles as pipeline
+        from src.editorial_length import length_policy
+        from src.editorial_memory import digest
+        from src.editorial_routerai import UnsafeToTest
+
+        duplicate = [self.good[0], dict(self.good[1], body_sha256=self.good[0]["body_sha256"])]
+        raw = pipeline.json_bytes(duplicate)
+        report = f"reports/{digest(raw)}/science/sources.json"
+        options = [{"title": "Fixture", "angle": "Synthetic", "sources": self.urls}]
+        resume = {"plan": json.dumps({"title": "Synthetic article", "assignment": "Synthetic assignment",
+                                      "source_topic": "Fixture"})}
+        spend = Mock(image_price=0)
+        spend.chat.side_effect = AssertionError("paid dispatch")
+        with tempfile.TemporaryDirectory() as td, length_policy("v3"):
+            with (patch.object(pipeline, "sources", return_value=duplicate),
+                  self.assertRaisesRegex(UnsafeToTest, "science_distinct_sources_unconfirmed")):
+                pipeline.evaluate_channel("science", spend, Mock(), {"articles": {}}, None, Path(td),
+                                          options, ([], []), resume)
+            with patch("src.editorial_zen_executor.sources", side_effect=[duplicate, self.good]) as fetch:
+                for attempt in range(3):
+                    session = self.session()
+                    reason = "requested_stage_completed" if attempt else "science_distinct_sources_unconfirmed"
+                    with self.assertRaisesRegex(Pause if attempt else UnsafeToTest, reason):
+                        pipeline.evaluate_channel("science", spend, session.evidence, {"articles": {}}, None,
+                                                  Path(td), options, ([], []), resume, checkpoints=session)
+                    self.assertEqual(session.read(report), raw)
+                    expected = pipeline.json_bytes(self.good) if attempt else None
+                    self.assertEqual(session.read("inputs/sources.json"), expected)
+                    self.assertEqual(session.read("science/sources.json"), expected)
+                    self.assertEqual(fetch.call_count, min(2, attempt + 1))
+        spend.chat.assert_not_called()
+        spend.generate.assert_not_called()
+
+    def test_source_confirmation_must_be_in_the_window_the_writer_will_see(self):
+        from src.editorial_review import distinct_science_bodies
+
+        first, other = self.good
+        self.assertTrue(distinct_science_bodies([first, first, other]))
+        self.assertFalse(distinct_science_bodies([first, first, first, other]))
+
     def test_legacy_failure_survives_recovery_before_and_after_a_stuck_input_write(self):
         from src.editorial_memory import digest
         from src.editorial_routerai_two_articles import json_bytes
