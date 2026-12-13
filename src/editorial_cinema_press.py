@@ -14,8 +14,8 @@ import re
 from urllib.parse import urlencode, urlsplit
 
 from .editorial_cinema import (DISNEY_IMAGE_CDN, DISNEY_PRESS, SEARCHLIGHT_IMAGE_CDN, SEARCHLIGHT_PRESS,
-                               eligible_year, press_scene_candidate, review_source_urls, searchlight_still_asset)
-from .editorial_no_repeat import normalize
+                               eligible_year, press_scene_candidate, review_source_urls, searchlight_still_asset,
+                               title_key)
 from .editorial_http import Blocked, request
 from .editorial_memory import digest
 
@@ -32,6 +32,9 @@ MAX_STILL_BYTES = 8_000_000
 
 def searchlight_stills(film, fetch=request, decode=None, *, capture=None, limit=None):
     """Captioned in-film photos from the registered title's official press kit."""
+    title = title_key(film.get("original_title"))
+    if not title:
+        return []
     url = next((url for url in review_source_urls(film) if urlsplit(url).hostname == SEARCHLIGHT_PRESS), None)
     if url is None:
         return []
@@ -41,13 +44,13 @@ def searchlight_stills(film, fetch=request, decode=None, *, capture=None, limit=
     slides = re.findall(r'<img[^>]*\bsrc="([^"]+)"[^>]*>\s*<div class="swiper-lazy-preloader[^>]*>'
                         r'.*?</div>\s*</div>\s*<div class="caption swiper-no-swiping">(.*?)</div>', body, re.S)
     result, seen, captured = [], set(), set()
-    film_ref = " in " + normalize(film["original_title"]) + " "
+    film_ref = " in " + title + " "
     for asset, label in slides[:70]:
         if limit is not None and (len(result) >= limit or len(seen) >= limit * 2):
             break
         asset = unescape(asset)
         label = " ".join(unescape(re.sub(r"<[^>]+>", "", label)).split())
-        if (asset in seen or film_ref not in " " + normalize(label) + " "
+        if (asset in seen or film_ref not in " " + title_key(label) + " "
                 or not re.search(rf"©\s*{film['year']}\b", label)
                 or re.search(r"on (?:the )?set", label, re.I)
                 or not press_scene_candidate(asset, label)):

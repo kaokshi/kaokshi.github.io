@@ -12,7 +12,7 @@ from PIL import Image
 
 from src.editorial_cinema import CinemaAssets, SEARCHLIGHT_MEDIA_ROOT, fetch_still, has_usable_stills, registered_stills
 from src.editorial_cinema_catalogue import refresh_catalogue
-from src.editorial_cinema_press import parse_gallery
+from src.editorial_cinema_press import parse_gallery, searchlight_stills
 from src.editorial_cinema_sources import MAX_CANDIDATES, commons_stills, merge_library, wikidata_candidates
 from src.editorial_http import Blocked, ProviderError
 from src.editorial_images import decode_candidate
@@ -342,6 +342,73 @@ class CinemaSourcesTest(unittest.TestCase):
         with patch("src.editorial_cinema_sources.request", side_effect=AssertionError("remote")):
             result = executor(store).cinema_registry()
         self.assertEqual(len(result[ONE["qid"]]["stills"]), 7)
+
+    def test_both_still_sources_keep_original_script_and_never_just_a_sequel_number(self):
+        source = "https://press.searchlightpictures.com/test-film"
+        asset = "https://cdn.craft.cloud" + SEARCHLIGHT_MEDIA_ROOT + "test-film/frame.jpg"
+        for title, caption, valid in (("朝の海", "朝の海", True), ("朝の海", "夜の町", False),
+                                      ("朝の海 7", "夜の町 7", False), ("朝の海 7", "朝の海 70", False),
+                                      ("朝の海 7", "朝の海 ７", True), ("Été", "E\u0301te\u0301", True),
+                                      ("कला", "कला", True), ("कला", "कली", False),
+                                      ("Клён", "Клен", True), ("!!!", "!!!", False)):
+            with self.subTest(title=title, caption=caption):
+                row = film(ONE["qid"], title, 2024)
+                slide = (f'<img src="{asset}"><div class="swiper-lazy-preloader"></div></div>'
+                         f'<div class="caption swiper-no-swiping">Person in {caption}. © 2024</div>')
+                candidate = page(row, 1, description=f"Film still from {caption} (2024)")
+                downloads = []
+
+                def fetch(url, *args, **kwargs):
+                    self.assertNotEqual(title, "!!!", "no lookup for an empty title key")
+                    if url == source:
+                        return slide.encode()
+                    if urlsplit(url).hostname == "commons.wikimedia.org":
+                        return json.dumps({"query": {"pages": {"1": candidate}}}).encode()
+                    downloads.append(url)
+                    return jpg(1)
+
+                with patch("src.editorial_cinema_press.review_source_urls", return_value=[source]):
+                    press = searchlight_stills(row, fetch=fetch, decode=lambda _: None)
+                commons = list(commons_stills(row, fetch))
+                self.assertEqual((len(press), len(commons)), (int(valid), int(valid)))
+                self.assertEqual(downloads, [asset, candidate["imageinfo"][0]["url"]] if valid else [])
+                if valid:
+                    self.assertEqual(press[0]["original_title"], title)
+                    self.assertEqual(commons[0][0]["original_title"], title)
+
+    def test_only_the_matching_seven_frame_kit_can_reach_planning(self):
+        row = film(ONE["qid"], "朝の海 7", 2024)
+        for caption, valid in (("朝の海 7", True), ("夜の町 7", False)):
+            with self.subTest(caption=caption):
+                store = Store()
+                store.data["sources/cinema.json"] = json.dumps({row["qid"]: row}).encode()
+                session = executor(store, row["qid"])
+                spend = Mock(image_price=0)
+                spend.chat.side_effect = ReachedPlan()
+                downloads = []
+
+                def transport(url, *args, **kwargs):
+                    if urlsplit(url).hostname == "commons.wikimedia.org":
+                        pages = {i: page(row, i, description=f"Film still from {caption} (2024)") for i in range(7)}
+                        return json.dumps({"query": {"pages": pages}}).encode()
+                    downloads.append(url)
+                    return api(url, *args, **kwargs)
+
+                with patch("src.editorial_cinema_sources.request", side_effect=transport):
+                    if valid:
+                        with self.assertRaises(ReachedPlan):
+                            plan(session, spend)
+                        spend.chat.assert_called_once()
+                        self.assertEqual(len(downloads), 7)
+                        saved = json.loads(session.read("inputs/cinema-sources.json"))[row["qid"]]
+                        self.assertEqual(len(saved["stills"]), 7)
+                        self.assertEqual(saved["original_title"], row["original_title"])
+                    else:
+                        with self.assertRaisesRegex(UnsafeToTest, "cinema_verified_stills_unavailable"):
+                            plan(session, spend)
+                        spend.chat.assert_not_called()
+                        self.assertEqual(downloads, [])
+                        self.assertIsNone(session.read("inputs/cinema-sources.json"))
 
     def test_failed_or_repeated_downloads_consume_a_bounded_url_budget(self):
         for repeated in (True, False):
