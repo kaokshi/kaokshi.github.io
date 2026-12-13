@@ -508,9 +508,7 @@ def pinned_legends_shot_requirements(checkpoints):
             if saved == json_bytes({"version": version}):
                 return version
         raise UnsafeToTest("invalid_legends_shot_requirements_contract")
-    stage = "requests/editorial_and_image_plan"
-    if any(checkpoints.read(stage + suffix) is not None for suffix in
-           (".json", ".generation.json", ".claudy-before.json", "-length-retry.json")):
+    if has_request_marker(checkpoints, "editorial_and_image_plan"):
         return False
     checkpoints.save(key, json_bytes({"version": 2}))
     return 2

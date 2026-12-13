@@ -3,6 +3,7 @@ import json
 import re
 
 from .editorial_memory import digest, json_bytes
+from .editorial_plan_contract import has_request_marker
 from .editorial_zen_core import CoreBlocked
 
 RECOVERY_ARTICLE = "agent:b74de379-5366-4cee-bec4-e1de0edaf291/legends/1"
@@ -29,9 +30,7 @@ def pin_contract(checkpoints, policy):
             raise CoreBlocked("marker_cleanup_contract_invalid")
         return True
     # Never alter prompts or output normalization of already paid legacy work.
-    if any(checkpoints.read(f"requests/{stage}{suffix}") is not None
-           for stage in ("plan", "draft", "edit", "editorial_and_image_plan")
-           for suffix in (".json", ".generation.json", ".claudy-before.json")):
+    if has_request_marker(checkpoints):
         return False
     checkpoints.save(CONTRACT, CONTRACT_DATA)
     return True

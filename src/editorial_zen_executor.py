@@ -217,7 +217,7 @@ class MeteredRouter(Spend):
             if json.loads(saved) != {"reasoning": "off"}:
                 raise CoreBlocked("invalid_saved_reasoning_policy")
             return "off"
-        if self.session.read(f"requests/{stage}.json") is not None:
+        if has_request_marker(self.session, stage):
             return base_level
         self.session.save(policy, json_bytes({"reasoning": "off"}))
         return "off"

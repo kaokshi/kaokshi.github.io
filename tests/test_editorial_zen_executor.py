@@ -1138,6 +1138,53 @@ class ExecutorTest(unittest.TestCase):
         self.assertEqual(classify("image-05-attempt-3-qas-length-retry", "brain"),
                          ("images", "required_check", None))
 
+    def test_partial_restore_never_adds_new_text_image_or_reasoning_policies(self):
+        from src.editorial_marker_cleanup import pin_contract
+        from src.editorial_routerai_two_articles import pinned_legends_shot_requirements
+
+        before = dict(self.store.data)
+        visual = "editorial_and_image_plan"
+        review = "image-05-attempt-4-qas"
+        for stage in ("plan", "draft", "edit", visual, review):
+            for suffix in (".json", ".generation.json", ".claudy-before.json", ".claudy-after.json",
+                           ".claudy-settlement.json", "-length-retry.json", "-length-retry.generation.json"):
+                with self.subTest(stage=stage, suffix=suffix):
+                    self.store.data = dict(before)
+                    router = self.router()
+                    session = router.session
+                    session.save("requests/" + stage + suffix, b"")
+                    restored = dict(self.store.data)
+                    if stage == review:
+                        self.assertEqual(router.chat_reasoning(stage, "medium", True), "medium")
+                    else:
+                        self.assertFalse(pin_contract(session, "v3"))
+                        if stage == visual:
+                            self.assertFalse(pinned_legends_shot_requirements(session))
+                    self.assertEqual(self.store.data, restored)
+        self.assertEqual(self.calls, [])
+
+    def test_unrelated_receipts_still_allow_new_policies_and_saved_policies_take_priority(self):
+        from src.editorial_marker_cleanup import pin_contract
+        from src.editorial_routerai_two_articles import pinned_legends_shot_requirements
+
+        router = self.router()
+        session = router.session
+        stage = "image-05-attempt-4-qas"
+        session.save("requests/plan-extra.generation.json", b"unrelated")
+
+        def check_pins(current):
+            self.assertTrue(pin_contract(current.session, "v3"))
+            self.assertEqual(pinned_legends_shot_requirements(current.session), 2)
+            self.assertEqual(current.chat_reasoning(stage, "medium", True), "off")
+
+        check_pins(router)
+        session.save("requests/editorial_and_image_plan.claudy-after.json", b"after")
+        session.save("requests/" + stage + ".generation.json", b"generation")
+        saved = dict(self.store.data)
+        check_pins(self.router())
+        self.assertEqual(self.store.data, saved)
+        self.assertEqual(self.calls, [])
+
     def test_short_reasoning_override_persists_without_modifying_historical_payload(self):
         router = self.router()
         stage = "image-05-attempt-3-qas"
