@@ -20,7 +20,8 @@ from .editorial_claudy import (CLAUDY_PATH, EDITORIAL_LANE, RATES as CLAUDY_RATE
                                configured_claudy, counter_eligible, counter_settlement, editorial_request,
                                inspect_response, request_bound)
 from .editorial_cinema import (CINEMA_GALLERY_ROUNDS, CREATOR_STUDIO_GALLERY, CinemaAssets, archive_film_identity, archive_source_record, eligible_year, has_usable_stills,
-                               press_scene_candidate, registered_stills, verify_original_year)
+                               press_scene_candidate, registered_stills, validate_evidence_binding,
+                               verify_original_year)
 from .editorial_images import ImageIndex
 from .editorial_memory import digest
 from .editorial_length import DEFAULT_POLICY, length_policy
@@ -33,7 +34,7 @@ from .editorial_routerai_two_articles import (ARCHIVED_DIAGRAM_ROUND, ARCHIVED_P
                                               SCIENCE_SOURCE_REVIEW, SCIENCE_SOURCE_REVIEW_FINAL,
                                               SCIENCE_SOURCE_SECOND_OPINION, SEEDREAM_ASSIGNMENT,
                                               SYSTEM, ROUTERAI_LENGTH_RETRY_SUFFIX, Spend, chat_payload, cinema_key, evaluate_channel, json_bytes,
-                                              money, safe_reason, usage_details)
+                                              money, safe_reason, saved_cinema_evidence, usage_details)
 from .editorial_performance import measure, timed, profile_execution
 from .editorial_zen_cloud import CloudCore, GitHubStore
 from .editorial_zen_core import CONFIG, SEEDREAM_EDITOR_PLAN, SEEDREAM_EDITOR_ROUND, STAGES, CoreBlocked
@@ -825,9 +826,15 @@ class Session:
 
     def cinema_evidence(self, plan, registry, verify):
         name = "inputs/cinema-evidence.json"
-        raw = self.read(name)
-        result = json.loads(raw) if raw is not None else verify(plan, registry)
-        verify_original_year(plan["year"], result["film"])
+        raw = saved_cinema_evidence(self)
+        if raw is None:
+            result = verify(plan, registry)
+        else:
+            try:
+                result = json.loads(raw)
+            except (TypeError, ValueError) as exc:
+                raise Blocked("cinema_evidence_checkpoint_invalid") from exc
+        validate_evidence_binding(plan, result)
         identity = cinema_key(result["film"])
         self.register_topic(identity)
         if raw is None:

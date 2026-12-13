@@ -22,7 +22,7 @@ from .editorial_images import ImageIndex, commons_photos, decode_candidate, dupl
 from .editorial_cinema import (CINEMA_GALLERY_ROUNDS, CREATOR_RECOVERY_ARTICLE, CREATOR_STUDIO_GALLERY,
                                MIN_RELEASE_YEAR, PREFERRED_RELEASE_YEARS, eligible_year,
                                creator_studio_registry, evidence as film_evidence, fetch_still, has_usable_stills, registered_stills,
-                               still_candidates, still_routes)
+                               still_candidates, still_routes, validate_evidence_binding)
 from .editorial_layout import arrange
 from .editorial_memory import digest
 from .editorial_no_repeat import normalize, topic_duplicate_reason, words
@@ -2532,6 +2532,23 @@ CINEMA_SOURCE_REPLACEMENT = "inputs/cinema-source-replacement.json"
 CINEMA_SOURCE_BLOCKERS = {"cinema_review_source_depth_missing", "film_independent_source_unavailable"}
 
 
+def saved_cinema_evidence(checkpoints):
+    raw = checkpoints.read("inputs/cinema-evidence.json")
+    # Evidence is saved before passing plan. Never rebuild a missing input
+    # underneath an existing draft or an ambiguous provider dispatch.
+    if raw is None and (checkpoints.next_stage != "plan" or any(
+            checkpoints.read("requests/draft" + suffix) is not None
+            for suffix in (".json", ".generation.json", ".claudy-before.json"))):
+        raise Blocked("cinema_evidence_checkpoint_missing_after_plan")
+    return raw
+
+
+def _source_replacement_plan(option):
+    return {"film_title": option["title"], "original_title": option["original_title"],
+            "year": option["year"], "qid": option["qid"], "format": "review",
+            "spoilers": False, "sources": option.get("reviewSources", [])}
+
+
 def cinema_evidence_with_replacement(spend, checkpoints, plan, options, registry, verify,
                                      history_titles, reserve, *, enabled):
     """One source-verified alternative before drafting; never change a paid draft."""
@@ -2542,33 +2559,45 @@ def cinema_evidence_with_replacement(spend, checkpoints, plan, options, registry
             return plan, checkpoints.cinema_evidence(plan, registry, verify)
         except Blocked as exc:
             if (not enabled or str(exc) not in CINEMA_SOURCE_BLOCKERS
-                    or checkpoints.mode != "autonomous" or checkpoints.next_stage != "plan"
-                    or any(checkpoints.read(name) is not None for name in (
-                        "inputs/cinema-evidence.json", "requests/draft.json",
-                        "requests/draft.generation.json"))):
+                    or checkpoints.mode != "autonomous" or checkpoints.next_stage != "plan"):
+                raise
+            if saved_cinema_evidence(checkpoints) is not None:
                 raise
             candidates = checkpoints.cinema_unused_options([
                 option for option in options if option["qid"] != plan["qid"]])
             # Bound unpaid source lookups as well as paid correction attempts.
             for option in candidates[:3]:
-                candidate = {"film_title": option["title"], "original_title": option["original_title"],
-                             "year": option["year"], "qid": option["qid"], "format": "review",
-                             "spoilers": False, "sources": option.get("reviewSources", [])}
+                candidate = _source_replacement_plan(option)
                 try:
                     evidence = verify(candidate, registry)
                 except Blocked:
                     continue
+                validate_evidence_binding(candidate, evidence)
                 raw = json_bytes({"original": original, "reason": str(exc),
                                   "option": option, "evidence": evidence})
                 checkpoints.save(CINEMA_SOURCE_REPLACEMENT, raw)
                 break
             if raw is None:
                 raise
-    frozen = json.loads(raw)
-    if (frozen["original"] != original or frozen["reason"] not in CINEMA_SOURCE_BLOCKERS
-            or frozen["option"] not in options or frozen["option"]["qid"] == plan["qid"]):
-        raise UnsafeToTest("cinema_source_replacement_checkpoint_invalid")
-    option = frozen["option"]
+    pinned = saved_cinema_evidence(checkpoints)
+    try:
+        frozen = json.loads(raw)
+        option = frozen["option"]
+        if (frozen["original"] != original or frozen["reason"] not in CINEMA_SOURCE_BLOCKERS
+                or option not in options or option["qid"] == plan["qid"]):
+            raise ValueError
+        validate_evidence_binding(_source_replacement_plan(option), frozen["evidence"])
+        # JSON object order is immaterial here, but text, types and record
+        # order must agree before the correction can consume any budget.
+        if pinned is not None and (json.dumps(json.loads(pinned), sort_keys=True, allow_nan=False)
+                                   != json.dumps(frozen["evidence"], sort_keys=True, allow_nan=False)):
+            raise ValueError
+    except (Blocked, KeyError, TypeError, ValueError) as exc:
+        raise UnsafeToTest("cinema_source_replacement_checkpoint_invalid") from exc
+    # A final evidence pin is written only after a successful correction.
+    # A lost receipt is a reconciliation case, never a new paid request.
+    if pinned is not None and checkpoints.read("requests/film-source-plan-correction.json") is None:
+        raise UnsafeToTest("cinema_source_replacement_receipt_missing")
     correction = spend.chat("cinema", "film-source-plan-correction", "brain", (
         "Исходный фильм не прошёл проверку независимых источников. "
         "Составь новое редакционное задание только для указанного проверенного фильма. "
