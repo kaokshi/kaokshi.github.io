@@ -69,13 +69,31 @@ def fetch_json(endpoint, params):
             raise Blocked("Film source API unavailable: " + type(exc).__name__) from exc
 
 
+def _statements(entity, property_id):
+    claims = entity.get("claims") if isinstance(entity, dict) else None
+    rows = claims.get(property_id) if isinstance(claims, dict) else None
+    return rows if isinstance(rows, list) else []
+
+
+def _entity_id(snak):
+    if not isinstance(snak, dict) or snak.get("snaktype", "value") != "value":
+        return None
+    data = snak.get("datavalue")
+    value = data.get("value") if isinstance(data, dict) else None
+    qid = value.get("id") if isinstance(value, dict) else None
+    return qid if isinstance(qid, str) and re.fullmatch(r"Q[1-9][0-9]*", qid) else None
+
+
+def _active_id(statement):
+    # Older snapshots omit rank; an explicitly deprecated statement cannot
+    # establish film identity, a credit, or any of its attached characters.
+    if not isinstance(statement, dict) or statement.get("rank", "normal") not in ("normal", "preferred"):
+        return None
+    return _entity_id(statement.get("mainsnak"))
+
+
 def claim_ids(entity, property_id):
-    result = []
-    for claim in entity.get("claims", {}).get(property_id, []):
-        value = claim.get("mainsnak", {}).get("datavalue", {}).get("value", {})
-        if isinstance(value, dict) and re.fullmatch(r"Q[1-9][0-9]*", str(value.get("id", ""))):
-            result.append(value["id"])
-    return result
+    return [qid for row in _statements(entity, property_id) if (qid := _active_id(row))]
 
 
 def release_dates(entity):
@@ -202,17 +220,21 @@ def movie_sources(task, payload, *, get_json=fetch_json):
 def identity_lines(qid, movie, title, years, get_json):
     # P453 is a character-role qualifier of an individual cast (P161) claim,
     # not an actor name. Keep the mapping attached to its actual actor statement.
-    cast_claims = movie.get("claims", {}).get("P161", [])[:8]
+    director_ids = claim_ids(movie, "P57")[:3]
+    actor_ids = claim_ids(movie, "P161")[:8]
     character_pairs = []
-    for statement in cast_claims:
-        actor = statement.get("mainsnak", {}).get("datavalue", {}).get("value", {})
-        actor_id = actor.get("id") if isinstance(actor, dict) else None
-        for role in statement.get("qualifiers", {}).get("P453", [])[:2]:
-            character = role.get("datavalue", {}).get("value", {})
-            role_id = character.get("id") if isinstance(character, dict) else None
-            if actor_id in claim_ids(movie, "P161") and isinstance(role_id, str) and re.fullmatch(r"Q[1-9][0-9]*", role_id):
+    for statement in _statements(movie, "P161")[:8]:
+        actor_id = _active_id(statement)
+        if not actor_id:
+            continue
+        qualifiers = statement.get("qualifiers")
+        roles = qualifiers.get("P453") if isinstance(qualifiers, dict) else None
+        if not isinstance(roles, list):
+            continue
+        for role in roles[:2]:
+            if role_id := _entity_id(role):
                 character_pairs.append((actor_id, role_id))
-    linked = claim_ids(movie, "P57")[:3] + claim_ids(movie, "P161")[:8]
+    linked = director_ids + actor_ids
     linked += [role for _, role in character_pairs]
     people = {}
     if linked:
@@ -221,8 +243,8 @@ def identity_lines(qid, movie, title, years, get_json):
             "props": "labels", "languages": "ru|en", "format": "json",
         }).get("entities", {})
         people = {ident: label(names.get(ident, {})) for ident in linked if isinstance(names.get(ident), dict)}
-    directors = [people[q] for q in claim_ids(movie, "P57")[:3] if people.get(q)]
-    cast = [people[q] for q in claim_ids(movie, "P161")[:8] if people.get(q)]
+    directors = [people[q] for q in director_ids if people.get(q)]
+    cast = [people[q] for q in actor_ids if people.get(q)]
     cast_roles = [{"actor": people[actor], "character": people[role]}
                   for actor, role in character_pairs if people.get(actor) and people.get(role)]
     movie_name = label(movie) or title
