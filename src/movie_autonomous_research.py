@@ -25,16 +25,23 @@ def movie_identity(topic):
     """Extract a specific film name from the local autonomous planner's task."""
     if not isinstance(topic, str) or not topic.strip():
         raise Blocked("Cinema task has no film title")
-    year = re.search(r"\b(?:19|20)\d{2}\b", topic)
-    quoted = re.search(r"[«\"]([^»\"]{2,100})[»\"]", topic)
+    # The planner passes «title» (release year). A number inside the
+    # actual name (1917, Blade Runner 2049) is never the release field.
+    quoted = re.search(r'«([^«»]{2,100})»|"([^"]{2,100})"', topic)
     if quoted:
-        name = quoted.group(1).strip()
+        name = (quoted[1] or quoted[2]).strip()
+        outside = topic[:quoted.start()] + " " + topic[quoted.end():]
     else:
-        name = re.split(r"\s+[—–-]\s+|\s*\(\s*(?:19|20)\d{2}\s*\)", topic, maxsplit=1)[0]
-        name = re.sub(r"^(?:фильм|фильма|обзор фильма|пересказ фильма|рецензия на фильм)\s+", "", name.strip(), flags=re.I)
-    if not 2 <= len(name) <= 100:
+        raw = re.split(r"\s+[—–-]\s+|\s*\(\s*(?:19|20)\d{2}\s*\)", topic, maxsplit=1)[0]
+        outside = topic[len(raw):]
+        name = re.sub(r"^(?:фильм|фильма|обзор фильма|пересказ фильма|рецензия на фильм)\s+", "", raw.strip(), flags=re.I)
+    if not 2 <= len(name) <= 100 or re.search(r'[«»"]', outside if quoted else topic):
         raise Blocked("Cinema task has no unambiguous film title")
-    return name, int(year.group()) if year else None
+    years = sorted(set(re.findall(r"\b(?:19|20)\d{2}\b", outside)))
+    if len(years) > 1:
+        raise Blocked("Cinema task has no unambiguous release year")
+    return name, int(years[0]) if years else None
+
 
 
 def fetch_json(endpoint, params):
