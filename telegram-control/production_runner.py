@@ -464,18 +464,28 @@ def main():
         raise CoreBlocked("invalid_production_pilot_passes")
     delivery_job = pilot or os.getenv("ZEN_CORE_TELEGRAM_DOCX_JOB", "")
     documents = {"sent": 0, "unconfirmed": 0}
+    # A pilot can revisit the same immutable output on every pass. Remember
+    # only IDs within this invocation, never files, credentials or proof.
+    # A new invocation must check both receipts and the actual bytes again.
+    checked = set()
 
     def deliver(snapshot):
         job = next((job for job in snapshot["jobs"] if job["id"] == delivery_job), None)
-        if job:
-            articles = [a for a in job["articles"] if (channel is None or a["id"].split("/")[1] == channel)
-                        and (scope is None or a["id"] in scope)]
-            # DOCX and ZIP stay in the private storage; the owner receives
-            # one self-contained article instead of several separate files.
-            result = deliver_single_articles(core.store, articles, delivery_job,
-                                               os.getenv("TELEGRAM_BOT_TOKEN"), os.getenv("TELEGRAM_OWNER_ID"))
-            documents["sent"] += result["sent"]
-            documents["unconfirmed"] = result["unconfirmed"]
+        if not job:
+            return
+        for article in job["articles"]:
+            aid = article["id"]
+            if (aid in checked or (channel is not None and aid.split("/")[1] != channel)
+                    or (scope is not None and aid not in scope)):
+                continue
+            result = deliver_single_articles(core.store, [article], delivery_job,
+                                             os.getenv("TELEGRAM_BOT_TOKEN"), os.getenv("TELEGRAM_OWNER_ID"))
+            # A skipped (not yet ready) article stays eligible on later passes.
+            # An ambiguous send stays on hold and is counted once, not retried.
+            if result["sent"] or result["alreadySent"] or result["unconfirmed"]:
+                checked.add(aid)
+                documents["sent"] += result["sent"]
+                documents["unconfirmed"] += result["unconfirmed"]
 
     steps = dispatch_passes(core, endpoint, secret, os.environ["ROUTERAI_API_KEY"],
                             guard=configured_guard(), account=configured_account(), job_scope=pilot,

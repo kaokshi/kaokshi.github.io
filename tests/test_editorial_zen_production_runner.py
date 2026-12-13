@@ -164,6 +164,74 @@ class TestCycle(unittest.TestCase):
         self.assertEqual(second, {"attempted": 1, "receipts": 1})
         self.assertEqual(seen[-1], "agent:18/science/1")
 
+    def test_owner_delivery_is_once_per_ready_article_per_run_not_per_pilot_pass(self):
+        from contextlib import redirect_stdout
+        import io
+        from unittest.mock import Mock
+        from zipfile import ZipFile
+        from src.editorial_zen_core import STAGES
+
+        pilot = "agent:00000000-0000-4000-8000-000000000001"
+        passed = [{"id": stage, "status": "passed"} for stage in STAGES]
+        articles = [{"id": pilot + f"/legends/{n}", "stages": passed} for n in range(1, 5)]
+        job = {"id": pilot, "items": [{"channel": "legends", "count": 4}], "articles": articles}
+        snapshot = {"jobs": [job], "executionEnabled": True, "publicationAuthorized": False, "rssEnabled": False}
+        cloud = Mock(store=self.store)
+        cloud.access.return_value = snapshot
+        env = {"ZEN_CORE_INTAKE_ENDPOINT": runner.ENDPOINT, "ZEN_CORE_INTAKE_SECRET": "a" * 64,
+               "EDITORIAL_PRIVATE_TOKEN": "fixture", "ROUTERAI_API_KEY": "fixture",
+               "ZEN_CORE_PRODUCTION_ENABLED": "true", "ZEN_CORE_CHANNEL": "legends",
+               "ZEN_CORE_PILOT_JOB": pilot, "ZEN_CORE_PILOT_PASSES": "auto",
+               "ZEN_CORE_PILOT_ARTICLES": "legends/1,legends/2,legends/3",
+               "TELEGRAM_BOT_TOKEN": "123:fixture", "TELEGRAM_OWNER_ID": "123"}
+
+        def passes(*args, deliver, count, **kwargs):
+            self.assertEqual(count, 40)
+            for cycle in range(count):
+                # The second article isn't ready on the first pass.
+                articles[1]["stages"] = passed if cycle else passed[:-1]
+                deliver(snapshot)
+            return {}
+
+        docx = io.BytesIO()
+        with ZipFile(docx, "w") as archive:
+            archive.writestr("word/document.xml", b"<document/>")
+        word, html = docx.getvalue(), b"<!doctype html><html>fixture</html>"
+        keys = ["articles/" + digest(a["id"]) + "/delivery/" for a in articles]
+        for article, key in zip(articles, keys):
+            self.store.immutable(key + "article.docx", word)
+            self.store.immutable(key + "manifest.json", json.dumps({
+                "article": article["id"], "images": 7, "sha256": digest(word),
+                "publication_authorized": False}).encode())
+
+        transport = Mock(side_effect=[11, 12, TimeoutError("synthetic transport")])
+        original = runner.deliver_single_articles
+
+        def run():
+            output = io.StringIO()
+            with (patch.dict(os.environ, env, clear=True), redirect_stdout(output),
+                  patch.object(runner, "GitHubStore", return_value=self.store),
+                  patch.object(runner, "CloudCore", return_value=cloud),
+                  patch.object(runner, "owner_budget", return_value="125"),
+                  patch.object(runner, "configured_guard"), patch.object(runner, "configured_account"),
+                  patch.object(runner, "dispatch_passes", side_effect=passes),
+                  patch.object(runner, "deliver_single_articles", side_effect=lambda *a: original(*a, send=transport)),
+                  patch("dzen_transfer_delivery.single_article_html", return_value=html),
+                  patch.object(self.store, "read", wraps=self.store.read) as reads):
+                runner.main()
+            paths = [call.args[0] for call in reads.call_args_list]
+            self.assertFalse(any(path.startswith(keys[3]) for path in paths))
+            for key in keys[:3]:
+                self.assertEqual(paths.count(key + "article.docx"), 1)
+            return json.loads(output.getvalue().splitlines()[-1])["telegramDocuments"]
+
+        self.assertEqual(run(), {"sent": 2, "unconfirmed": 1})
+        self.assertEqual(transport.call_count, 3)
+        # A new invocation must check the actual files again, not a process-wide cache.
+        self.store.data[keys[0] + "article-v4/article.html"] += b"changed"
+        self.assertEqual(run(), {"sent": 0, "unconfirmed": 2})
+        self.assertEqual(transport.call_count, 3)
+
     def test_scoped_science_imports_only_the_confirmed_pilot(self):
         pilot = "agent:00000000-0000-4000-8000-000000000001"
         job = {"id": pilot, "items": [{"channel": "science", "count": 1}],
