@@ -5,7 +5,6 @@ from html.parser import HTMLParser
 from hashlib import sha256
 import json
 import re
-import shutil
 from pathlib import Path
 from datetime import datetime, timezone
 from email.utils import format_datetime
@@ -380,17 +379,37 @@ def image_widths(posts):
     result is keyed by the published path of the image, the same key the body
     of the item uses.
     """
-    widths = {}
+    return _site_images(posts)[0]
+
+
+def _site_images(posts, *, output=None):
+    """Measure and optionally stage one image at a time, never reopening it for copying."""
+    widths, lengths = {}, {}
     for post in posts:
-        for name in post.get("image_files") or []:
+        sources = post.get("image_sources")
+        for index, name in enumerate(post.get("image_files") or []):
             path = BASE / name
-            if not path.is_file():
+            if output is None and not path.is_file():
                 continue
-            size = dzen_feed.jpeg_size(path.read_bytes())
+            raw = path.read_bytes()
+            public = name.removeprefix("content/")
+            if output is not None:
+                # The input may have changed since article_assets_match().
+                # Bind the actual output bytes to the recorded proof, when
+                # present, before creating any page or RSS for this build.
+                if sources is not None and sha256(raw).hexdigest() != sources[index]["sha256"]:
+                    raise ValueError("publication_image_changed")
+                destination = output / public
+                destination.parent.mkdir(parents=True, exist_ok=True)
+                destination.write_bytes(raw)
+            lengths[name] = len(raw)
+            size = dzen_feed.jpeg_size(raw)
             if size:
-                widths["/" + name.replace("content/assets/", "assets/")] = size[0]
-    return widths
-def rss(channel_key, channel, posts, site_url, widths=None):
+                widths["/" + public] = size[0]
+    return widths, lengths
+
+
+def rss(channel_key, channel, posts, site_url, widths=None, *, lengths=None):
     """A Dzen-compatible RSS 2.0 feed for one channel.
 
     The item structure follows the Dzen specification: the publication method,
@@ -422,8 +441,11 @@ def rss(channel_key, channel, posts, site_url, widths=None):
         if post["image_files"]:
             cover_name = post["image_files"][0]
             cover = site_url + "/" + cover_name.replace("content/assets/", "assets/")
-            cover_file = BASE / cover_name
-            cover_length = cover_file.stat().st_size if cover_file.is_file() else None
+            if lengths is not None:
+                cover_length = lengths[cover_name]
+            else:
+                cover_file = BASE / cover_name
+                cover_length = cover_file.stat().st_size if cover_file.is_file() else None
         try:
             item = dzen_feed.build_item(
                 title=post["title"], link=site_url + post["path"],
@@ -444,7 +466,7 @@ def build(now=None):
     now=now or datetime.now(timezone.utc)
     _,url=config()
     posts=read_posts(now)
-    widths=image_widths(posts)
+    widths,lengths=_site_images(posts, output=OUT)
     OUT.mkdir(parents=True,exist_ok=True)
     write(OUT/"styles.css",CSS)
     cards=''.join(f'<a class="card" href="/{k}/"><div class="art {k}">{v[2]}</div><div class="info"><span class="chip">Направление</span><h2>{esc(v[0])}</h2><p>{esc(v[1])}</p></div></a>' for k,v in CHANNELS.items())
@@ -463,14 +485,14 @@ def build(now=None):
             credited_body = with_attribution(p["body_html"], p.get("image_sources"))
             body=f'<main class="container"><article class="article"><p class="date">{p["date"].strftime("%d.%m.%Y")}</p>{page_heading(p)}<div class="article-body">{credited_body}</div></article></main>'
             write(OUT/key/p["slug"]/"index.html",shell(p["title"],body,preview,url+p["path"],url))
-        feed=rss(key,ch,subset,url,widths)
+        feed=rss(key,ch,subset,url,widths,lengths=lengths)
         ET.fromstring(feed)
         write(OUT/"feeds"/(key+".xml"),feed)
     # Dzen wants at least ten materials in the first marked-up feed. The
     # channel feeds carry the material of one channel each, so a combined
     # feed carries the whole site and satisfies the requirement on its own.
     combined=rss("all",("Три истории мира","Кино, городские легенды и доступный научпоп.","✦","#50738e"),
-                 posts,url,widths)
+                 posts,url,widths,lengths=lengths)
     ET.fromstring(combined)
     write(OUT/"feeds"/"all.xml",combined)
     feed_links=''.join(f'<p><a class="rss" href="/feeds/{k}.xml">{esc(v[0])}</a></p>' for k,v in CHANNELS.items())
@@ -487,11 +509,6 @@ def build(now=None):
     feed_allows = "Allow: /feeds/all.xml\n" + "".join(f"Allow: /feeds/{key}.xml\n" for key in CHANNELS)
     write(OUT/"robots.txt",f"User-agent: *\nAllow: /\n{feed_allows}Sitemap: {url}/sitemap.xml\n")
     write(OUT/".nojekyll","")
-    for p in posts:
-        for f in p["image_files"]:
-            dest=OUT/f.replace("content/assets/","assets/")
-            dest.parent.mkdir(parents=True,exist_ok=True)
-            shutil.copy2(BASE/f,dest)
     print(json.dumps({"url":url,"published":len(posts),"feeds":[f"/feeds/{k}.xml" for k in CHANNELS]+["/feeds/all.xml"]},ensure_ascii=False))
 if __name__=="__main__":
     build()
