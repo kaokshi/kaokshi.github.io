@@ -1,13 +1,14 @@
 """Build a private catalogue from films linked to complete Wikimedia Commons videos."""
 import json
 from datetime import date
+from itertools import islice
 from pathlib import Path
 import re
 import subprocess
 from tempfile import TemporaryDirectory
 from urllib.parse import quote, unquote, urlencode, urlsplit
 
-from .editorial_http import Blocked, request
+from .editorial_http import Blocked, ProviderError, request
 from .editorial_cinema import (MIN_RELEASE_YEAR, archive_film_identity, archive_source_record, eligible_year,
                                verify_original_year)
 from .editorial_images import decode_candidate
@@ -18,28 +19,43 @@ UPLOAD = "upload.wikimedia.org"
 QUERY = "https://query.wikidata.org/sparql"
 MAX_VIDEO_BYTES = 160_000_000
 MAX_FILMS = 4
+MAX_LINKS = 80
 PRESS_PER_REFRESH = 10
 QUERY_TEXT = """
 SELECT ?film ?video ?release ?title ?ru WHERE {
   ?film wdt:P31 wd:Q11424; wdt:P10 ?video; wdt:P577 ?release; rdfs:label ?title.
   FILTER(LANG(?title) = "en" && YEAR(?release) >= MIN_YEAR && YEAR(?release) <= MAX_YEAR)
   OPTIONAL { ?film rdfs:label ?ru. FILTER(LANG(?ru) = "ru") }
-} ORDER BY DESC(?release) ?film LIMIT 80
+} ORDER BY DESC(?release) ?film LIMIT MAX_LINKS
 """
 
 
+def _field(row, name):
+    item = row.get(name)
+    value = item.get("value") if isinstance(item, dict) else None
+    return value if isinstance(value, str) and value.strip() else ""
+
+
 def linked_films(property_id):
-    query = QUERY_TEXT.replace("wdt:P10", "wdt:" + property_id)
+    query = QUERY_TEXT.replace("wdt:P10", "wdt:" + property_id).replace("MAX_LINKS", str(MAX_LINKS))
     query = query.replace("MIN_YEAR", str(MIN_RELEASE_YEAR)).replace("MAX_YEAR", str(date.today().year))
     raw = request(QUERY + "?" + urlencode({"format": "json", "query": query}),
                   ("query.wikidata.org",), limit=1_000_000)
-    for row in json.loads(raw)["results"]["bindings"]:
-        qid = row["film"]["value"].rsplit("/", 1)[-1]
-        if re.fullmatch(r"Q[1-9][0-9]*", qid):
-            yield qid, row["video"]["value"], {
-                "title": (row.get("ru") or row["title"])["value"],
-                "original_title": row["title"]["value"], "year": int(row["release"]["value"][:4]),
-            }
+    data = json.loads(raw)
+    result = data.get("results") if isinstance(data, dict) else None
+    bindings = result.get("bindings") if isinstance(result, dict) else None
+    if not isinstance(bindings, list):
+        return
+    for row in bindings[:MAX_LINKS]:
+        if not isinstance(row, dict):
+            continue
+        qid = _field(row, "film").rsplit("/", 1)[-1]
+        original, link = _field(row, "title"), _field(row, "video")
+        year = _field(row, "release")[:4]
+        if (re.fullmatch(r"Q[1-9][0-9]*", qid) and original and link
+                and re.fullmatch(r"[0-9]{4}", year) and eligible_year(int(year))):
+            yield qid, link, {"title": _field(row, "ru") or original,
+                              "original_title": original, "year": int(year)}
 
 
 def film_links():
@@ -93,7 +109,9 @@ def internet_archive_video(identifier):
         return None
     candidates = []
     for file in item.get("files", []):
-        name = file.get("name", "")
+        if not isinstance(file, dict) or not isinstance(file.get("name"), str):
+            continue
+        name = file["name"]
         size = str(file.get("size", ""))
         if (re.fullmatch(r"[^/\\]{1,230}\.mp4", name, re.I) and name not in {"..", "."}
                 and not re.search(r"(?:excerpt|trailer|preview|\bpart[ _][1-9]\b)", name, re.I)
@@ -150,6 +168,39 @@ def authorized_archives(qid, source, identity):
     archive_source_record(source["source_page"])
 
 
+# Only isolate errors while reading optional, external provider data. Local
+# storage, revision conflicts and immutable writes must never be swallowed.
+SOURCE_ERRORS = (Blocked, KeyError, ValueError, TypeError, IndexError, AttributeError, OSError)
+
+
+def _archive_candidates(discover):
+    rows, seen = [], set()
+    try:
+        for row in islice(discover(), MAX_LINKS):
+            if not isinstance(row, (tuple, list)) or len(row) != 3:
+                continue
+            qid, identifier, identity = row
+            if (not isinstance(qid, str) or not re.fullmatch(r"Q[1-9][0-9]*", qid)
+                    or not isinstance(identifier, str) or not identifier.strip()
+                    or not isinstance(identity, dict) or not eligible_year(identity.get("year"))
+                    or identity.get("qid", qid) != qid):
+                continue
+            original = identity.get("original_title")
+            title = identity.get("title", original)
+            if not all(isinstance(value, str) and value.strip() for value in (title, original)):
+                continue
+            key = qid, identifier, identity["year"], original, title
+            if key not in seen:
+                seen.add(key)
+                rows.append((qid, identifier, {**identity, "title": title}))
+    except ProviderError as exc:
+        if exc.stop:
+            raise  # Both archive lists use the same Wikidata endpoint.
+    except SOURCE_ERRORS:
+        pass  # Keep the valid prefix; every entry still needs full verification.
+    return rows
+
+
 def refresh_catalogue(store, *, sources=None, extract=video_frames, verify=authorized_archives, press=False):
     if sources is None:
         sources = (
@@ -158,7 +209,16 @@ def refresh_catalogue(store, *, sources=None, extract=video_frames, verify=autho
         )
     name = "sources/cinema.json"
     raw, rev = store.read(name)
-    rows = json.loads(raw) if raw else {}
+    try:
+        rows = json.loads(raw) if raw is not None else {}
+    except (TypeError, ValueError):
+        raise Blocked("cinema_source_registry_invalid") from None
+    if not isinstance(rows, dict) or any(
+            not re.fullmatch(r"Q[1-9][0-9]*", qid) or not isinstance(row, dict)
+            or type(row.get("year")) is not int
+            or (row.get("source_page") is not None and not isinstance(row["source_page"], str))
+            for qid, row in rows.items()):
+        raise Blocked("cinema_source_registry_invalid")
     eligible = {qid: row for qid, row in rows.items() if eligible_year(row.get("year"))}
     added = 0
     # Modern films from official press galleries first (owner decision 2026-11-29).
@@ -172,27 +232,40 @@ def refresh_catalogue(store, *, sources=None, extract=video_frames, verify=autho
                     continue
                 rows[qid] = eligible[qid] = entry
                 added += 1
-        except (Blocked, KeyError, ValueError, OSError):
+        except SOURCE_ERRORS:
             pass
     known = {entry.get("source_page") for entry in eligible.values()}
+    shared_stop = False
     for source_type, domains, discover, lookup in sources:
-        if len(eligible) >= MAX_FILMS:
+        if shared_stop or len(eligible) >= MAX_FILMS:
             break
         try:
-            candidates = list(discover())
-        except (Blocked, KeyError, ValueError, OSError):
-            continue
+            candidates = _archive_candidates(discover)
+        except ProviderError:
+            break
         for qid, identifier, identity in candidates:
-            if not eligible_year(identity.get("year")) or qid in eligible:
+            if qid in rows:
                 continue
             try:
                 origin = lookup(identifier)
                 if not origin or origin["source_page"] in known:
                     continue
-                verify(qid, origin, identity)
+                try:
+                    verify(qid, origin, identity)
+                except ProviderError as exc:
+                    # Identity checks may use a shared service. A refusal
+                    # here cannot safely be retried through another archive.
+                    if exc.stop:
+                        shared_stop = True
+                        break
+                    continue
                 video = request(origin["asset_url"], domains, timeout=55, limit=MAX_VIDEO_BYTES)
                 frames = extract(video)
-            except (Blocked, ValueError, KeyError, OSError, subprocess.SubprocessError):
+            except ProviderError as exc:
+                if exc.stop:
+                    break  # Only the independent archive may still be tried.
+                continue
+            except SOURCE_ERRORS + (subprocess.SubprocessError,):
                 continue
             if len(frames) < 12:
                 continue
