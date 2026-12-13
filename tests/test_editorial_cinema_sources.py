@@ -972,7 +972,15 @@ class CinemaSourcesTest(unittest.TestCase):
                                       ("朝の海 7", "夜の町 7", False), ("朝の海 7", "朝の海 70", False),
                                       ("朝の海 7", "朝の海 ７", True), ("Été", "E\u0301te\u0301", True),
                                       ("कला", "कला", True), ("कला", "कली", False),
-                                      ("Клён", "Клен", True), ("!!!", "!!!", False)):
+                                      ("Клён", "Клен", True), ("!!!", "!!!", False),
+                                      ("The North", "The North 2", False), ("The North", "The North II", False),
+                                      ("The North", "The North: Part Two", False),
+                                      ("The North", "The North: The Return", False),
+                                      ("The North", "The North (2001)", False),
+                                      ("朝の海", "朝の海 ７", False), ("Клён", "Клен: Часть вторая", False),
+                                      ("The North 2", "The North ２", True),
+                                      ("The North: Part Two", "The North: Part Two", True),
+                                      ("Moon 2049", "Moon 2049", True), ("A. B. C.", "A. B. C.", True)):
             with self.subTest(title=title, caption=caption):
                 row = film(ONE["qid"], title, 2024)
                 slide = (f'<img src="{asset}"><div class="swiper-lazy-preloader"></div></div>'
@@ -1327,6 +1335,39 @@ class CinemaSourcesTest(unittest.TestCase):
             result = refresh_catalogue(store, sources=(source,), press=True)
         self.assertEqual(result, {"added": 2, "available": 2})
         origin.assert_not_called()
+
+    def test_gallery_skips_an_explicitly_different_film_or_part_in_either_caption(self):
+        def slide(i, caption="Scene", alt="Scene"):
+            return (f'<li data-id="{i}" aria-label="Slide: {caption} © 2024">'
+                    f'<img src="https://lumiere-a.akamaihd.net/v1/images/{i}.jpg" alt="{alt}">')
+
+        valid = ("<h1>The North</h1>" + "".join(slide(i) for i in range(5))
+                 + slide(5, "Film still from The North | Photo by Fixture")
+                 + slide(6, alt="Кадр из фильма «The North» (2024)"))
+        expected = parse_gallery(valid)
+        self.assertEqual(len(expected["stills"]), 7)
+        for bad in ("Film still from Another Movie", "Film still from The North II",
+                    "Кадр из фильма «The North: Часть вторая»", "Frame from The North 3",
+                    "Movie still from The North (2001)", "Still of The North II (2024)",
+                    "The North II (2024), film still", "Кинокадр из фильма «The North 2» (2024)"):
+            with self.subTest(bad=bad):
+                self.assertEqual(parse_gallery(valid + slide(7, bad) + slide(8, alt=bad)), expected)
+                self.assertIsNone(parse_gallery(valid.replace("Film still from The North", bad)))
+
+    def test_explicit_cast_credit_accepts_the_full_title_before_credit_and_rejects_a_sequel(self):
+        from src.editorial_cinema import still_title_consistent
+
+        for name in ("North", "North II", "North: Part Two", "North 2024", "A Film in Paris"):
+            with self.subTest(name=name):
+                self.assertTrue(still_title_consistent(name, f"Person in {name}. Photo by Fixture. © 2024",
+                                                       2024, cast=True))
+                self.assertTrue(still_title_consistent(name, f"Film still from {name}, starring a cast member",
+                                                       2024))
+                self.assertFalse(still_title_consistent(name, f"Person in {name} 2. © 2024", 2024, cast=True))
+                self.assertFalse(still_title_consistent(name, f"Кадр из фильма «{name} 2» (2024)", 2024))
+        self.assertTrue(still_title_consistent("Été", "Scene on the beach © 2024", 2024))
+        self.assertTrue(still_title_consistent("The North", "Film still from the 2024 film The North", 2024))
+        self.assertTrue(still_title_consistent("The North", "The North (2024), film still", 2024))
 
     def test_press_gallery_rejects_mixed_years_and_non_scenes(self):
         html = "<h1>Test fixture Alpha</h1>" + "".join(

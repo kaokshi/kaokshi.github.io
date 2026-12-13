@@ -12,7 +12,8 @@ from urllib.parse import unquote, urlencode, urlsplit
 
 from . import editorial_commons_images as commons
 from .editorial_cinema import (COMMONS_DOMAINS, CinemaAssets, eligible_year, has_usable_stills, press_scene_candidate,
-                               recent_releases, registered_press_ids, registered_stills, reviewed_source)
+                               recent_releases, registered_press_ids, registered_stills, reviewed_source,
+                               still_title_consistent)
 from .editorial_cinema_press import searchlight_stills
 from .editorial_http import Blocked, ProviderError, check_url, request
 from .editorial_images import LICENSES, NONPHOTO, RESTRICTED, decode_candidate
@@ -124,6 +125,7 @@ def commons_stills(film, fetch):
         meta = " ".join((hit["title"], description, hit["categories"]))
         terms = hit["license_url"].replace("http://", "https://").removesuffix("/deed.en").rstrip("/") + "/"
         if (" " + title + " " not in " " + cinema_search_key(description) + " "
+                or not still_title_consistent(title, description, film["year"])
                 or not re.search(rf"\b{film['year']}\b", description)
                 or not MARKER.search(description) or EXCLUDE.search(meta) or NONPHOTO.search(meta)
                 or not press_scene_candidate(url, meta) or hit["restrictions"]
