@@ -1,4 +1,5 @@
 """Film identity, source sufficiency and source provenance for stills for the cinema channel."""
+from collections import OrderedDict
 from datetime import date, timedelta
 import json
 from pathlib import Path
@@ -163,6 +164,14 @@ def review_source_urls(film, registry=None):
     if entry.get("year") != film["year"] or entry.get("original_title") != film["original_title"]:
         return []
     return list(dict.fromkeys(entry["urls"]))
+
+
+def registered_press_ids():
+    """Known kits can also seed a new plan when the rolling catalogue is empty."""
+    registry = json.loads(_REVIEW_SOURCES.read_bytes())
+    return [qid for qid, row in registry.items()
+            if eligible_year(row["year"]) and any(urlsplit(url).hostname == SEARCHLIGHT_PRESS
+                                                 for url in row["urls"])]
 
 
 def review_sources(film, fetch=sources, *, registry=None):
@@ -373,6 +382,26 @@ def creator_studio_registry(film):
     return {film["qid"]: {"stills": stills}}
 
 
+class CinemaAssets:
+    """One session's bounded, in-memory press bytes. Never checkpoint this cache."""
+    MAX_BYTES = 96_000_000
+
+    def __init__(self, read, press=None):
+        self.read = read
+        self.press = OrderedDict() if press is None else press
+
+    def __call__(self, path):
+        return self.read(path)
+
+    def remember(self, url, sha, raw):
+        if len(raw) > self.MAX_BYTES or digest(raw) != sha:
+            return
+        self.press[url, sha] = raw
+        self.press.move_to_end((url, sha))
+        while sum(len(value) for value in self.press.values()) > self.MAX_BYTES:
+            self.press.popitem(last=False)
+
+
 def fetch_still(row, film, downloader=request, *, private_read=None):
     if (any(k in row and row[k] != film["qid"] for k in ("qid", "film_id"))
             or any(k in row and row[k] != film.get(k) for k in ("year", "original_title"))):
@@ -411,7 +440,14 @@ def fetch_still(row, film, downloader=request, *, private_read=None):
             check_url(row["source_page"], STUDIO_DOMAINS)
             domains = STUDIO_DOMAINS
         check_url(row["asset_url"], domains)
-        raw = downloader(row["asset_url"], domains, timeout=10)
+        # Domain and gallery checks still apply to every cache hit. Only the
+        # exact URL *and* content hash may reuse bytes from this article run.
+        cache = private_read if isinstance(private_read, CinemaAssets) else None
+        raw = cache.press.get((row["asset_url"], row["sha256"])) if cache is not None else None
+        if raw is None:
+            raw = downloader(row["asset_url"], domains, timeout=10)
+            if raw is not None and cache is not None:
+                cache.remember(row["asset_url"], row["sha256"], raw)
     if raw is None or digest(raw) != row["sha256"]:
         raise Blocked("film_still_sha_mismatch")
     metadata = {"kind": "photo", "film_id": film["qid"], "source": row["source_type"],

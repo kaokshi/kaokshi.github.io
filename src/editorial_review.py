@@ -249,6 +249,20 @@ def fact_evidence(text, audit, records):
     return fact_evidence_for_version(CURRENT_FACT_CHECKER, text, audit, records)
 
 
+def citable_evidence(row):
+    if (not isinstance(row, dict) or row.get("status") != "accessible"
+            or not isinstance(row.get("text"), str) or not row["text"].strip()
+            or not isinstance(row.get("url"), str) or any(c.isspace() for c in row["url"])):
+        return False
+    try:
+        location = urlsplit(row["url"])
+        return (location.scheme == "https" and bool(location.hostname)
+                and location.username is None and location.password is None
+                and location.port in (443, None))
+    except ValueError:
+        return False
+
+
 def fact_evidence_for_version(version, text, audit, records):
     if version not in (*LEGACY_FACT_CHECKERS, "v3"):
         raise ValueError("fact_checker_version_unknown")
@@ -259,7 +273,8 @@ def fact_evidence_for_version(version, text, audit, records):
     verified = []
     issues = []
     corpus = "\n".join(row["text"] for row in records if isinstance(row, dict)
-                       and row.get("status") == "accessible" and isinstance(row.get("text"), str))
+                       and row.get("status") == "accessible" and isinstance(row.get("text"), str)
+                       and (not cited_only or citable_evidence(row)))
     claims = audit.get("claims")
     if not isinstance(claims, list) or not claims:
         return [], ["fact_evidence_missing"]
@@ -268,6 +283,8 @@ def fact_evidence_for_version(version, text, audit, records):
             claim = row["claim"].strip()
             source = row["source"]
             evidence = records[int(re.fullmatch(r"S([1-5])", source)[1]) - 1]
+            if cited_only and not citable_evidence(evidence):
+                raise ValueError
             raw_quote = row["quote"]
             # A fact can span separate lines of a source (e.g. year and director in a
             # structured record): accept up to three verbatim excerpts of the same source.
@@ -289,8 +306,7 @@ def fact_evidence_for_version(version, text, audit, records):
             # A translated claim can use fields from its own source. Never
             # credit an unavailable or unrelated S1 merely because S2 has
             # the right names or digits. Keep old complaints for paid replay.
-            if cited_only and not short and (evidence["status"] != "accessible"
-                               or not all(normalize(item) for item in quotes)
+            if cited_only and not short and (not all(normalize(item) for item in quotes)
                                or not numbers(quote) <= numbers(evidence["text"])):
                 raise ValueError
             quoted = (not short and evidence["status"] == "accessible"
@@ -307,6 +323,10 @@ def fact_evidence_for_version(version, text, audit, records):
                            claim, evidence["text"] if cited_only else corpus))))
         except (KeyError, IndexError, TypeError, AttributeError, ValueError):
             claim, ok = str(row)[:100], False
+            if cited_only:
+                # Do not echo an entire malformed evidence object into the next prompt.
+                claim = row.get("claim") if isinstance(row, dict) else None
+                claim = claim.strip()[:240] if isinstance(claim, str) else "malformed_claim"
         if ok:
             verified.append({"claim": claim, "source": evidence["url"], "quote": quote})
         else:

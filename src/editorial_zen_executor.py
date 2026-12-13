@@ -19,7 +19,7 @@ from uuid import uuid4
 from .editorial_claudy import (CLAUDY_PATH, EDITORIAL_LANE, RATES as CLAUDY_RATES, ClaudyUnconfirmed,
                                configured_claudy, counter_eligible, counter_settlement, editorial_request,
                                inspect_response, request_bound)
-from .editorial_cinema import (CINEMA_GALLERY_ROUNDS, CREATOR_STUDIO_GALLERY, archive_film_identity, archive_source_record, eligible_year, has_usable_stills,
+from .editorial_cinema import (CINEMA_GALLERY_ROUNDS, CREATOR_STUDIO_GALLERY, CinemaAssets, archive_film_identity, archive_source_record, eligible_year, has_usable_stills,
                                press_scene_candidate, registered_stills, verify_original_year)
 from .editorial_images import ImageIndex
 from .editorial_memory import digest
@@ -549,7 +549,16 @@ class MeteredRouter(Spend):
 class Session:
     def __init__(self, core, article, *, target=None, guard=None, account=None):
         self.core, self.article, self.target = core, article, target
-        self._assets = {}
+        # Do not keep the session (and up to 96 MB of public media) alive
+        # through a reference cycle after the article run ends.
+        assets = self._assets = {}
+
+        def read_asset(path):
+            if path not in assets:
+                assets[path] = core.store.read(path)[0]
+            return assets[path]
+
+        self.shared_asset = CinemaAssets(read_asset)
         self._checkpoint_reads = {}
         # Experimental only in an explicitly profiled, scoped production run.
         self._reuse_local_checks = os.getenv("ZEN_CORE_PROFILE") == "true"
@@ -736,11 +745,6 @@ class Session:
         self.save(key, expected)
         return True
 
-    def shared_asset(self, path):
-        if path not in self._assets:
-            self._assets[path] = self.core.store.read(path)[0]
-        return self._assets[path]
-
     def cinema_registry(self):
         key = "inputs/cinema-sources.json"
         raw = self.read(key)
@@ -826,6 +830,7 @@ class Session:
 
     @timed("document_assembly")
     def document(self, title, article, checks, rows, image_folder):
+        from .editorial_manifest import SCHEMA, delivery_hashes
         from .editorial_package import dzen_upload_zip, package
         from .editorial_review import canonical
         from .editorial_subscription import approved_url, split_cta
@@ -834,8 +839,8 @@ class Session:
         if not split_cta(article["sections"][-1]["paragraphs"][-1], self.channel, url):
             raise CoreBlocked("article_subscription_link_missing")
         existing = self.read("delivery/article.docx")
+        normalized_hash = digest(canonical(article))
         if existing is None:
-            normalized_hash = digest(canonical(article))
             report = self.quality_report
             if report.get("text_sha256") != normalized_hash:
                 raise CoreBlocked("docx_quality_version_mismatch")
@@ -877,15 +882,21 @@ class Session:
             }))
         manifest = {
             "article": self.article, "sha256": digest(existing), "images": len(rows),
-            "text_sha256": checks["text_sha256"], "chars_without_spaces": checks["chars_without_spaces"],
+            "chars_without_spaces": checks["chars_without_spaces"],
             "editorial_attempts": checks["editorial_attempts"], "publication_authorized": False,
         }
         old = self.read("delivery/manifest.json")
         if old is not None:
             # QA may contain timestamps. Never change which successful review
             # a sealed package refers to, or rewrite paid legacy checkpoints.
-            previous = json.loads(old)
-            if any(previous.get(k) != v for k, v in manifest.items()):
+            try:
+                previous = json.loads(old)
+                source, visible = delivery_hashes(previous)
+            except ValueError:
+                raise CoreBlocked("delivery_manifest_conflict") from None
+            if (source != checks["text_sha256"] or visible not in (None, normalized_hash)
+                    or previous.get("title_sha256", digest(title)) != digest(title)
+                    or any(previous.get(k) != v for k, v in manifest.items())):
                 raise CoreBlocked("delivery_manifest_conflict")
             return
         report = self.quality_report
@@ -893,7 +904,11 @@ class Session:
                 or report.get("text_sha256") != digest(canonical(article))
                 or report.get("image_sha256") != [r["sha256"] for r in rows]):
             raise CoreBlocked("docx_quality_version_mismatch")
-        manifest.update(quality_sha256=digest(json_bytes(report)),
+        # Legacy manifests use text_sha256 for raw Markdown. New deliveries
+        # distinguish Markdown from the visible text shared by DOCX and QA.
+        manifest.update(schema=SCHEMA, text_sha256=normalized_hash,
+                        source_markdown_sha256=checks["text_sha256"],
+                        quality_sha256=digest(json_bytes(report)),
                         text_qa_sha256=digest(json_bytes(checks)), title_sha256=digest(title))
         self.save("delivery/manifest.json", json_bytes(manifest))
 

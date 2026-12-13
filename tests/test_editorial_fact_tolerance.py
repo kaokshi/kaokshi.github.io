@@ -45,6 +45,21 @@ class FactToleranceTest(unittest.TestCase):
         self.assertFalse(quote_found("year: 2031", "year: 20310"))
         self.assertFalse(quote_found("...", "Some record"))
 
+    def test_missing_or_unusable_cited_location_is_a_finding_not_an_exception(self):
+        claim = "Фильм вышел в 2031 году"
+        verdict = audit(claim, "Dates of first show: 2031, director")
+        for record in ({k: v for k, v in RECORD.items() if k != "url"},
+                       {**RECORD, "url": "http://example.org"},
+                       {**RECORD, "url": "https://user@example.org/path"},
+                       {**RECORD, "url": "https://example.org:8080/path"},
+                       {**RECORD, "url": "https://example.org unsafe"},
+                       {**RECORD, "url": ["malformed"]},
+                       {**RECORD, "text": None}):
+            verified, issues = fact_evidence(claim, verdict, [record])
+            self.assertEqual(verified, [])
+            self.assertIn("unsupported_claim: " + claim, issues)
+            self.assertTrue(any(i.startswith("unsupported_numeric_claim") for i in issues))
+
     def test_helpers(self):
         self.assertTrue(quote_found("Режиссёры: Иван Тестовый", RECORD["text"]))
         self.assertFalse(quote_found("Режиссёры: Иван Другой Человек Совсем", RECORD["text"]))

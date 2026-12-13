@@ -98,19 +98,34 @@ def article_assets_match(post):
     if used != [f.removeprefix("content") for f in images] or any(not (BASE / f).is_file() for f in images):
         return False
     origin = post.get("publish_source") or {}
-    if origin.get("version") == "publish-private-v2":
-        if (origin.get("body_sha256") != sha256(post["body_html"].encode()).hexdigest()
-                or not isinstance(origin.get("article"), str)
-                or images[0].split("/")[3] != sha256(origin["article"].encode()).hexdigest()):
+    if not isinstance(origin, dict):
+        return False
+    transfer = origin.get("version") == "private-transfer-v1"
+    if transfer or origin.get("version") == "publish-private-v2":
+        if (not isinstance(origin.get("article"), str)
+                or images[0].split("/")[3] != sha256(origin["article"].encode()).hexdigest()
+                or any(not isinstance(origin.get(key), str) or not re.fullmatch(r"[a-f0-9]{64}", origin[key])
+                       for key in ("package_sha256", "text_sha256"))):
+            return False
+        if transfer:
+            # Compact private-transfer-v1 sidecars omit redundant URL paths.
+            # Bind every slot to the article and the already checked HTML order.
+            if images != [directory + images[0].split("/")[3] + f"/image-{i:02d}.jpg"
+                          for i in range(len(images))]:
+                return False
+        elif origin.get("body_sha256") != sha256(post["body_html"].encode()).hexdigest():
             return False
     sources = post.get("image_sources")
     if sources is None:  # Older manually approved records predate provenance sidecars.
-        return post.get("release_mode") != "owner_approved_private_publication"
+        return not transfer and post.get("release_mode") != "owner_approved_private_publication"
     if not isinstance(sources, list) or len(sources) != len(images):
         return False
     seen = set()
     for name, path, source in zip(images, used, sources):
-        if not isinstance(source, dict) or source.get("file") != name or source.get("path") != path:
+        if not isinstance(source, dict) or source.get("file") != name:
+            return False
+        compact = transfer and set(source) == {"file", "sha256", "size"}
+        if not compact and source.get("path") != path:
             return False
         raw = (BASE / name).read_bytes()
         fingerprint = sha256(raw).hexdigest()
@@ -194,6 +209,21 @@ def read_posts(now):
         _, length_issue = check_article_length(post.get("body_html", ""), post.get("length_exception_reason"))
         if length_issue:
             continue
+        if post.get("release_mode") == "held_private_transfer":
+            continue
+        if post.get("release_mode") == "automatic_private_verified_v1":
+            # Never interpret a future auto-transfer as a legacy manual approval
+            # when the separate release bridge is absent from this checkout.
+            try:
+                if __package__:
+                    from .editorial_private_release_record import validate
+                else:
+                    from editorial_private_release_record import validate
+                policy = json.loads((BASE / "config/ai_revision_policy.json").read_text(encoding="utf-8"))
+            except (ImportError, OSError, ValueError):
+                continue
+            if not validate(post, BASE, settings, policy, now):
+                continue
         if not article_assets_match(post):
             continue
         date = parse_date(post["publish_at"])

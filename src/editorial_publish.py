@@ -39,6 +39,7 @@ from src.editorial_dzen_feed import MIN_IMAGE_WIDTH, jpeg_size
 from src.editorial_length import check_length
 from src.editorial_image_provenance import image_source, audit as provenance_audit, ProvenanceError
 from src.editorial_memory import digest
+from src.editorial_manifest import delivery_hashes
 from src.editorial_review import canonical, WORKING_HEADING
 from src.editorial_rss_preflight import preflight, PreflightBlocked
 
@@ -95,11 +96,10 @@ def verified_package(store, prefix, channel, manifest):
     count = manifest.get("images")
     if type(count) is not int or count not in (7, 8):
         raise PublishBlocked("article_images_invalid")
-    if len({"quality_sha256", "text_qa_sha256", "title_sha256"}.intersection(manifest)) not in (0, 3):
-        raise PublishBlocked("review_pin_invalid")
-    source_hash = manifest.get("text_sha256")
-    if not isinstance(source_hash, str) or not re.fullmatch(r"[a-f0-9]{64}", source_hash):
-        raise PublishBlocked("article_text_hash_invalid")
+    try:
+        source_hash, visible_hash = delivery_hashes(manifest)
+    except ValueError as exc:
+        raise PublishBlocked(str(exc)) from exc
     rows, images = [], []
     for i in range(count):
         raw, _ = store.read(prefix + f"accepted/{i}.json")
@@ -148,6 +148,8 @@ def verified_package(store, prefix, channel, manifest):
         break
     else:
         raise PublishBlocked(failure)
+    if visible_hash is not None and visible_hash != verified["text_sha256"]:
+        raise PublishBlocked("article_text_hash_mismatch")
     rebuilt = verified["rss"]
     if cached is not None and any(feed.get(k) != v for k, v in rebuilt.items()):
         raise PublishBlocked("feed_body_mismatch")

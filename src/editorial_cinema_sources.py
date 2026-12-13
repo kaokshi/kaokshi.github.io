@@ -11,8 +11,8 @@ from time import monotonic
 from urllib.parse import urlencode
 
 from . import editorial_commons_images as commons
-from .editorial_cinema import (COMMONS_DOMAINS, eligible_year, has_usable_stills, press_scene_candidate,
-                               recent_releases, registered_stills, reviewed_source)
+from .editorial_cinema import (COMMONS_DOMAINS, CinemaAssets, eligible_year, has_usable_stills, press_scene_candidate,
+                               recent_releases, registered_press_ids, registered_stills, reviewed_source)
 from .editorial_cinema_press import searchlight_stills
 from .editorial_http import Blocked, check_url, request
 from .editorial_images import LICENSES, NONPHOTO, RESTRICTED, decode_candidate
@@ -153,9 +153,22 @@ def supplement(session, registry, pending, *, fetch=None):
     choices = unused(pending)
     if not choices and not remaining and unused(registry):
         return
+    exhausted = not remaining and not choices
+    press_ids = []
+    if exhausted:
+        # Seed verified public IDs from the existing press-kit register as
+        # well as fresh releases: most modern films have no Commons stills.
+        # Neither the local record nor a search hit bypasses Wikidata identity.
+        try:
+            press_ids = registered_press_ids()
+        except failures:
+            pass
+        remaining = list(press_ids)
+        try:
+            remaining.extend(r["qid"] for r in recent_releases(fetch=bounded)["films"])
+        except failures:
+            pass
     try:
-        if not remaining and not choices:
-            remaining = [r["qid"] for r in recent_releases(fetch=bounded)["films"]]
         for qid, entry in wikidata_candidates(remaining, bounded).items():
             if qid not in registry:
                 pending.setdefault(qid, entry)
@@ -163,7 +176,7 @@ def supplement(session, registry, pending, *, fetch=None):
         pass  # The existing private and press candidates remain usable.
     if remaining:
         choices = unused(pending)
-    choices.sort(key=lambda r: (r["qid"] not in requested, -r["year"]))
+    choices.sort(key=lambda r: (r["qid"] not in requested, r["qid"] not in press_ids, -r["year"]))
     for film in choices[:MAX_FILMS_PER_PLAN]:
         if monotonic() >= deadline:
             break
@@ -174,12 +187,15 @@ def supplement(session, registry, pending, *, fetch=None):
         def read(path):
             return staged[path] if path in staged else session.shared_asset(path)
 
+        assets = CinemaAssets(read, session.shared_asset.press)
+
         def usable():
-            return has_usable_stills(film, {qid: entry}, private_read=read, minimum=MINIMUM,
+            return has_usable_stills(film, {qid: entry}, private_read=assets, minimum=MINIMUM,
                                      downloader=bounded)
 
         try:
-            entry["stills"].extend(searchlight_stills(film, fetch=bounded))
+            entry["stills"].extend(searchlight_stills(film, fetch=bounded, capture=assets.remember,
+                                                      limit=MAX_CANDIDATES))
         except failures:
             pass
         if not usable():
@@ -195,3 +211,5 @@ def supplement(session, registry, pending, *, fetch=None):
             session.core.store.immutable(path, raw)
             session._assets[path] = raw
         registry[qid] = entry
+        if exhausted:
+            break  # One verified fallback is enough; do not download another gallery.

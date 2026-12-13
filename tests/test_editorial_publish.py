@@ -4,6 +4,7 @@ import json
 import sys
 import unittest
 from functools import lru_cache
+from importlib.util import find_spec
 import tempfile
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -50,7 +51,7 @@ PREFIX = "articles/" + publish.digest(ARTICLE) + "/"
 
 
 @lru_cache(maxsize=12)
-def packaged(images=7, width=1440, chars=4200, reason=None):
+def packaged(images=7, width=1440, chars=4200, reason=None, *, original_graphics=False):
     """Use the actual private DOCX/RSS assembly and content-addressed paths."""
     headings = ["Место и порядок", "Первая подмена", "Правила, выведенные опытным путём",
                 "Цена любопытства", "Объяснение изнутри мира", "Утренний рейс", "Последняя смена"]
@@ -66,7 +67,7 @@ def packaged(images=7, width=1440, chars=4200, reason=None):
               "grammar": {"status": "completed"}, "model_a": {"status": "completed"},
               "editorial": {"status": "completed", "issues": []},
               "facts": {"status": "not_applicable", "issues": [], "evidence": []},
-              "contact_sheet": {"reviewed_set_matches": True, "advisory_passed": False},
+              "contact_sheet": {"reviewed_set_matches": True, "advisory_passed": original_graphics},
               "detectors": {**{k: {"status": "completed", "data": {"score_percent": 12}}
                                 for k in ("modernbert", "lightgbm", "transformer")},
                             "ai_accent_detector": {"status": "completed", "data": {"ai_accent_score": 0.1}}}}
@@ -81,6 +82,8 @@ def packaged(images=7, width=1440, chars=4200, reason=None):
             row = {"file": name, "sha256": publish.digest(raw), "size": [width, 810],
                    "kind": "illustration", "source": "fixture", "section": max(i, 1),
                    "cover_score": int(i == 0), "ai_generated": True, "rights_status": "rights_review_pending"}
+            if original_graphics:
+                row.update(ai_generated=False, rights_status="original_programmatic_graphic")
             rows.append(row)
             (Path(folder) / name).write_bytes(raw)
             session.save("legends/images/" + name, raw)
@@ -109,12 +112,35 @@ def artifacts(images=7, width=1440, chars=4200, reason=None, detectors=True):
 def unpin(data):
     key = PREFIX + "delivery/manifest.json"
     manifest = json.loads(data[key])
+    # A true pre-v2 manifest identifies the raw Markdown, not visible prose.
+    manifest.pop("schema")
+    manifest["text_sha256"] = manifest.pop("source_markdown_sha256")
     for pin in ("quality_sha256", "text_qa_sha256", "title_sha256"):
         del manifest[pin]
     data[key] = json_bytes(manifest)
 
 
 class PublishTest(unittest.TestCase):
+    def test_distinct_source_and_visible_digests_are_both_required_and_rechecked(self):
+        from src.editorial_manifest import delivery_hashes
+        from src.editorial_rss_preflight import inspect_private, PreflightBlocked
+        data = artifacts()
+        key = PREFIX + "delivery/manifest.json"
+        manifest = json.loads(data[key])
+        source, visible = delivery_hashes(manifest)
+        self.assertNotEqual(source, visible)
+        qa_pin = manifest["quality_sha256"]
+        result = inspect_private(Store(data), ARTICLE, qa_pin)
+        self.assertEqual((result["source_markdown_sha256"], result["text_sha256"]), (source, visible))
+        self.assertEqual(result["qa_link_status"], "delivery_manifest_pinned")
+        for mutation in ({"schema": "unknown"}, {"text_sha256": source}, {"source_markdown_sha256": visible},
+                         {"title_sha256": None}, {"quality_sha256": None}, {"text_qa_sha256": None}):
+            broken = {**data, key: json_bytes({**manifest, **mutation})}
+            with self.subTest(mutation=mutation), self.assertRaises(publish.PublishBlocked):
+                publish.public_article(Store(broken), ARTICLE, owner_approved=True)
+            with self.assertRaises(PreflightBlocked):
+                inspect_private(Store(broken), ARTICLE, qa_pin)
+
     def test_legacy_nested_reports_and_missing_rss_use_the_exact_docx(self):
         data = artifacts(images=8)
         unpin(data)
@@ -229,6 +255,101 @@ class PublishTest(unittest.TestCase):
                     issue(11)
                 self.assertEqual(image.read_bytes(), b"other")
                 self.assertEqual(path.read_bytes(), before)
+
+    def test_compact_transfer_without_url_requires_the_exact_files_and_a_separate_release_gate(self):
+        from datetime import datetime, timezone
+        from src import build
+        from copy import deepcopy
+        record = publish.public_article(Store(artifacts()), ARTICLE, owner_approved=True)
+        record["publish_source"]["version"] = "private-transfer-v1"
+        record["image_sources"] = [{k: source[k] for k in ("file", "sha256", "size")}
+                                   for source in record["image_sources"]]
+        data = artifacts()
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            (root / "content/articles").mkdir(parents=True)
+            (root / "config").mkdir()
+            (root / "config/site.json").write_text(json.dumps({
+                "publication_enabled": True, "site_url": "https://example.invalid"}))
+            for name in record["image_files"]:
+                file = root / name
+                file.parent.mkdir(parents=True, exist_ok=True)
+                file.write_bytes(data[PREFIX + "legends/images/" + file.name])
+            with patch.multiple(build, BASE=root, ARTICLES=root / "content/articles"):
+                self.assertTrue(build.article_assets_match(record))
+                for key, value in (("path", "/wrong"), ("path", None), ("source", "not-compact"),
+                                   ("size", [1, 1]), ("sha256", "a" * 64)):
+                    changed = deepcopy(record)
+                    changed["image_sources"][1][key] = value
+                    self.assertFalse(build.article_assets_match(changed))
+                for field in ("article", "version"):
+                    changed = deepcopy(record)
+                    changed["publish_source"][field] = "other"
+                    self.assertFalse(build.article_assets_match(changed))
+                self.assertFalse(build.article_assets_match({**record, "image_sources": None}))
+                for mode in ("held_private_transfer", "automatic_private_verified_v1"):
+                    (root / "content/articles/test.json").write_text(json.dumps({**record, "release_mode": mode}))
+                    self.assertEqual(build.read_posts(datetime.now(timezone.utc)), [])
+
+    @unittest.skipUnless(find_spec("src.editorial_private_release"), "optional private release bridge not present")
+    def test_combined_bridge_uses_the_real_executor_docx_and_ledger_without_publication(self):
+        from datetime import datetime, timezone
+        from src import build, editorial_private_release as release, editorial_release_preflight as gate
+        from src.editorial_zen_core import Core, STAGES
+        now = datetime(2026, 12, 9, 12, tzinfo=timezone.utc)
+        data = dict(packaged(original_graphics=True))
+        site = {"site_url": "https://example.invalid", "publication_enabled": True,
+                "auto_release_enabled": True, "auto_release_active_channels": ["legends"]}
+        policy = {"future_rss_delivery": {
+            "project_launched": True, "currently_active": True,
+            "automatic_rss_delivery_after_launch": True, "owner_launch_at": "2026-12-08T12:00:00Z"}}
+        core = Core(":memory:", clock=lambda: now)
+        self.addCleanup(core.db.close)
+        core.submit({"id": ARTICLE.split("/")[0], "mode": "autonomous", "plan": {
+            "items": [{"channel": "legends", "count": 1}], "day": None, "instructions": ""}})
+        for stage in STAGES:
+            if stage == "images":
+                for slot in range(7):
+                    row = json.loads(data[PREFIX + f"accepted/{slot}.json"])
+                    core.register_image(ARTICLE, slot, {
+                        **row, "original_sha256": row["sha256"], "match_model": "fixture",
+                        "perceptual_hash": row["sha256"][:16], "image_embedding": []})
+            checks = dict.fromkeys(gate.REQUIRED_QA, "passed") if stage == "qa" else {}
+            core.stage_result(ARTICLE, stage, {"status": "passed", "checks": checks})
+        stages, images = gate.ledger_evidence(core, ARTICLE)
+        plan, pending = core.article_work(ARTICLE)
+        self.assertIsNone(pending)
+        verified = gate.audit(Store(data), ARTICLE, stages, images)
+        self.assertFalse(verified["publication_authorized"])
+        self.assertEqual(verified["quality_report_sha256"],
+                         [json.loads(data[PREFIX + "delivery/manifest.json"])["quality_sha256"]])
+        proposal = release.plan_release(Store(data), ARTICLE, plan, stages, images, site, policy, [], now=now)
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            release.stage_checkout(proposal, root)
+            (root / "config").mkdir()
+            (root / "config/site.json").write_text(json.dumps(site))
+            (root / "config/ai_revision_policy.json").write_text(json.dumps(policy))
+            with patch.multiple(build, BASE=root, ARTICLES=root / "content/articles", OUT=root / "site"):
+                build.build(now=now)
+                proof = release.verify_built_release(proposal, root, site, policy, now)
+                self.assertEqual(proof["status"], "local_build_verified")
+                self.assertFalse(proof["publication_authorized"])
+        self.assertEqual(core.db.execute("SELECT COUNT(*) FROM spend").fetchone()[0], 0)
+
+    def test_revision_lanes_never_charge_a_sixth_agent_edit(self):
+        from src.editorial_zen_executor import classify
+        from src.editorial_zen_core import CoreBlocked
+        for step in ("edit-correction-6", "audit-correction-6", "assistant-semantic-recheck-1"):
+            with self.assertRaises(CoreBlocked):
+                classify(step, "edit")
+        self.assertEqual(classify("audit-correction-5", "edit"), ("visual_plan", "required_correction", None))
+        if find_spec("src.editorial_semantic_handoff") is not None:
+            self.assertEqual(classify("assistant-semantic-recheck-1", "brain"),
+                             ("visual_plan", "required_check", None))
+        else:
+            with self.assertRaises(CoreBlocked):
+                classify("assistant-semantic-recheck-1", "brain")
 
     def test_release_is_not_written_on_partial_image_upload(self):
         with tempfile.TemporaryDirectory() as folder:

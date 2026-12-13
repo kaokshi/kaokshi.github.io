@@ -30,7 +30,7 @@ MAX_GALLERIES = 400
 MAX_STILL_BYTES = 8_000_000
 
 
-def searchlight_stills(film, fetch=request, decode=None):
+def searchlight_stills(film, fetch=request, decode=None, *, capture=None, limit=None):
     """Captioned in-film photos from the registered title's official press kit."""
     url = next((url for url in review_source_urls(film) if urlsplit(url).hostname == SEARCHLIGHT_PRESS), None)
     if url is None:
@@ -40,9 +40,11 @@ def searchlight_stills(film, fetch=request, decode=None):
     body = fetch(url, (SEARCHLIGHT_PRESS,), timeout=15, limit=2_500_000).decode("utf-8", "replace")
     slides = re.findall(r'<img[^>]*\bsrc="([^"]+)"[^>]*>\s*<div class="swiper-lazy-preloader[^>]*>'
                         r'.*?</div>\s*</div>\s*<div class="caption swiper-no-swiping">(.*?)</div>', body, re.S)
-    result, seen = [], set()
+    result, seen, captured = [], set(), set()
     film_ref = " in " + normalize(film["original_title"]) + " "
     for asset, label in slides[:70]:
+        if limit is not None and (len(result) >= limit or len(seen) >= limit * 2):
+            break
         asset = unescape(asset)
         label = " ".join(unescape(re.sub(r"<[^>]+>", "", label)).split())
         if (asset in seen or film_ref not in " " + normalize(label) + " "
@@ -57,9 +59,15 @@ def searchlight_stills(film, fetch=request, decode=None):
             decode(raw)
         except (Blocked, TypeError, ValueError, OSError):
             continue
+        sha = digest(raw)
+        if capture is not None:
+            if sha in captured:
+                continue
+            captured.add(sha)
+            capture(asset, sha, raw)
         result.append({"source_page": url, "asset_url": asset, "year": film["year"], "qid": film["qid"],
                        "original_title": film["original_title"], "source_type": "official_press",
-                       "scene": label.split(". Photo by", 1)[0][:300], "sha256": digest(raw),
+                       "scene": label.split(". Photo by", 1)[0][:300], "sha256": sha,
                        "attribution": "Searchlight Pictures", "license_url": url})
     return result
 

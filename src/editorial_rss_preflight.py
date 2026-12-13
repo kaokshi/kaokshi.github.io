@@ -8,6 +8,7 @@ from urllib.parse import urlsplit
 from .editorial_ai_check import threshold_review
 from .editorial_dzen_transfer import transfer_zip
 from .editorial_memory import digest
+from .editorial_manifest import delivery_hashes
 from .editorial_review import canonical, working_heading_issues, CTA
 from .editorial_subscription import approved_url, split_cta
 from .editorial_rss_body import rss_article
@@ -158,11 +159,8 @@ def inspect_private(store, article_id, quality_sha256):
             raise PreflightBlocked("image_filename_invalid")
         images = [read(f"{channel}/images/{name}") for name in names]
         result = preflight(article_id, word, report, rows, images)
-        # The legacy manifest hashes raw source markdown, whereas the QA report
-        # hashes canonical visible prose. These are different representations.
-        # Never claim they match or use the manifest as a QA authorization.
-        source_hash = manifest.get("text_sha256")
-        if not isinstance(source_hash, str) or not re.fullmatch(r"[0-9a-f]{64}", source_hash):
+        source_hash, visible = delivery_hashes(manifest)
+        if visible is not None and visible != result["text_sha256"]:
             raise PreflightBlocked("private_manifest_mismatch")
         result["source_markdown_sha256"] = source_hash
         if "quality_sha256" in manifest:

@@ -10,7 +10,7 @@ from urllib.parse import parse_qs, urlsplit
 
 from PIL import Image
 
-from src.editorial_cinema import fetch_still, has_usable_stills, registered_stills
+from src.editorial_cinema import CinemaAssets, SEARCHLIGHT_MEDIA_ROOT, fetch_still, has_usable_stills, registered_stills
 from src.editorial_cinema_catalogue import refresh_catalogue
 from src.editorial_cinema_press import parse_gallery
 from src.editorial_cinema_sources import merge_library, wikidata_candidates
@@ -192,9 +192,78 @@ class CinemaSourcesTest(unittest.TestCase):
         session = executor(store)
         with patch("src.editorial_cinema_sources.request", side_effect=Blocked("unavailable")) as transport:
             self.assertEqual(session.cinema_registry(), {})
-            transport.assert_called_once()
-            self.assertEqual(urlsplit(transport.call_args.args[0]).hostname, "query.wikidata.org")
-            self.assertLessEqual(transport.call_args.kwargs["timeout"], 12)
+            self.assertEqual([urlsplit(call.args[0]).hostname for call in transport.call_args_list],
+                             ["query.wikidata.org", "www.wikidata.org"])
+            self.assertTrue(all(call.kwargs["timeout"] <= 12 for call in transport.call_args_list))
+
+    def test_press_kit_fallback_reaches_planner_once_per_image_and_never_persists_press_bytes(self):
+        from src.editorial_routerai_two_articles import cached_still
+        from collections import Counter
+        source = "https://press.searchlightpictures.com/test-film"
+        root = "https://cdn.craft.cloud" + SEARCHLIGHT_MEDIA_ROOT + "test-film/"
+        qid, title = TWO["qid"], TWO["original_title"]
+        config = {qid: {"original_title": title, "year": TWO["year"], "urls": [source]}}
+        slides = "".join(
+            f'<img src="{root}{i}.jpg"><div class="swiper-lazy-preloader"></div></div>'
+            f'<div class="caption swiper-no-swiping">Fixture in {title}. © {TWO["year"]}</div>'
+            for i in range(30))
+        requested = Counter()
+        def transport(url, *_, **kwargs):
+            requested[url] += 1
+            if urlsplit(url).hostname == "query.wikidata.org":
+                return b'{"results":{"bindings":[]}}'
+            if urlsplit(url).hostname == "www.wikidata.org":
+                self.assertEqual(parse_qs(urlsplit(url).query)["ids"], [qid])
+                def claim(value):
+                    return {"mainsnak": {"datavalue": {"value": value}}}
+                return json.dumps({"entities": {qid: {"id": qid, "labels": {"en": {"value": title}},
+                    "claims": {"P31": [claim({"id": "Q11424"})], "P577": [
+                        claim({"precision": 11, "time": "+2025-01-15T00:00:00Z"})]}}}}).encode()
+            if url == source:
+                return slides.encode()
+            self.assertTrue(url.startswith(root))
+            number = int(url[len(root):-4])
+            if number == 0:
+                raise Blocked("oversize_response")
+            return jpg(number)
+
+        store = Store()
+        store.data["sources/cinema.json"] = b"{}"
+        session = executor(store)
+        spend = Mock(image_price=0)
+        spend.chat.side_effect = ReachedPlan()
+        with patch("src.editorial_cinema._REVIEW_SOURCES") as kits, \
+             patch("src.editorial_cinema_sources.request", side_effect=transport):
+            kits.read_bytes.return_value = json.dumps(config).encode()
+            with self.assertRaises(ReachedPlan):
+                plan(session, spend)
+        self.assertIn(qid, spend.chat.call_args.args[3])
+        self.assertEqual(sum(v for k, v in requested.items() if k.startswith(root)), 13)
+        self.assertEqual(max(requested.values()), 1)
+        self.assertFalse(any(k.startswith("sources/cinema/") for k in store.data))
+        self.assertFalse(any(v.startswith(b"\xff\xd8") for v in store.data.values()))
+        row = json.loads(session.read("inputs/cinema-sources.json"))[qid]["stills"][0]
+        self.assertEqual(cached_still({}, TWO, row, session.shared_asset)[0], jpg(1))
+        guard = Mock(return_value=b"changed")
+        with self.assertRaisesRegex(Blocked, "sha_mismatch"):
+            fetch_still({**row, "sha256": "a" * 64}, TWO, guard, private_read=session.shared_asset)
+        guard.assert_called_once()
+        with self.assertRaisesRegex(Blocked, "outside_gallery"):
+            fetch_still({**row, "asset_url": root.replace("test-film/", "wrong/") + "1.jpg"},
+                        TWO, guard, private_read=session.shared_asset)
+        # Another session must independently obtain and reverify the source.
+        again = CinemaAssets(lambda _: None)
+        with self.assertRaisesRegex(Blocked, "sha_mismatch"):
+            fetch_still(row, TWO, guard, private_read=again)
+        self.assertEqual(guard.call_count, 2)
+
+    def test_press_cache_evicts_by_bytes_and_refuses_a_false_digest(self):
+        cache = CinemaAssets(lambda _: None)
+        cache.MAX_BYTES = 5
+        cache.remember("A", digest(b"aa"), b"aa")
+        cache.remember("B", digest(b"bbbb"), b"bbbb")
+        cache.remember("C", digest(b"z"), b"y")
+        self.assertEqual(list(cache.press.values()), [b"bbbb"])
 
     def test_press_entries_count_and_dont_get_overwritten_by_the_archive(self):
         store = Store()
