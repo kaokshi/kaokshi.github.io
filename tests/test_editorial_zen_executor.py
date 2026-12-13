@@ -959,6 +959,30 @@ class ExecutorTest(unittest.TestCase):
         self.assertEqual([e[0] for e in events], ["claim", "close", "close"])
         self.assertEqual(events[0][1], self.article + "/plan")
 
+    def test_racing_registration_wins_before_the_reservation_compare_and_swap(self):
+        session = Session(self.cloud, self.article)
+        for stage in ("plan", "draft", "edit", "visual_plan"):
+            session.pass_stage(stage)
+        other = CloudCore(self.store)
+        evidence = {"sha256": "a" * 64, "original_sha256": "b" * 64, "match_model": "fixture",
+                    "perceptual_hash": "1" * 16, "image_embedding": []}
+        write = self.store.write
+        winner = []
+
+        def register_first(path, data, revision):
+            if path == STATE and not winner:
+                winner.append(True)
+                other.access(lambda c: c.register_image(self.article, 3, evidence), change=True)
+            write(path, data, revision)
+
+        with patch.object(self.store, "write", side_effect=register_first), \
+                self.assertRaisesRegex(CoreBlocked, "image_slot_already_passed"):
+            self.cloud.access(lambda c: c.reserve_call("late", self.article, "images", "missing_image",
+                                                       "1", slot=3), change=True)
+        self.assertEqual(winner, [True])
+        self.assertIn(3, Session(other, self.article).registered_images)
+        self.assertEqual(other.access(lambda c: c.db.execute("SELECT COUNT(*) FROM spend").fetchone()[0]), 0)
+
     def test_cloud_conflict_retries_reservation_but_response_replays_once(self):
         self.store.conflict = True
         first = self.plan(self.router())
@@ -1076,6 +1100,28 @@ class ExecutorTest(unittest.TestCase):
         writer.save("legends/images/image-00.json", json.dumps(row).encode())
         writer.accept_image(0, row, raw)
         return reader, row, raw
+
+    def test_stale_worker_cannot_generate_an_already_registered_image_before_stage_completion(self):
+        from unittest.mock import Mock
+
+        reader, _, _ = self._concurrent_image()
+        self.assertNotIn(0, reader.registered_images)
+        reader.account = Mock(side_effect=AssertionError("unexpected hold"))
+
+        def transport(path, token, *args, **kwargs):
+            if path == "/models":
+                return self.transport(path, token)
+            if path.endswith("/endpoints"):
+                return {"data": {"endpoints": [{"tag": "seed", "country": "sg", "provider_name": "OpenAI"}]}}
+            raise AssertionError("unexpected generation")
+
+        router = MeteredRouter(reader, "fixture", transport=transport, balance=lambda _: 100)
+        before = dict(self.store.data)
+        with self.assertRaisesRegex(CoreBlocked, "image_slot_already_passed"):
+            router.generate("legends", "image-00-attempt-1", "fixture", 0, self.calls.append)
+        reader.account.assert_not_called()
+        self.assertEqual(self.calls, [])
+        self.assertEqual(self.store.data, before)
 
     def test_parallel_image_registration_refreshes_once_even_after_accepted_marker_was_written(self):
         reader, row, raw = self._concurrent_image()
