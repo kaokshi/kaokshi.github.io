@@ -1,12 +1,199 @@
 """Offline fixtures for privately registering and retrieving archive footage."""
 import json
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from src.editorial_cinema import fetch_still
 from src.editorial_cinema_catalogue import refresh_catalogue
-from src.editorial_http import Blocked
+from src import editorial_cinema_catalogue as catalogue
+from src.editorial_http import Blocked, ProviderError
 from tests.test_editorial_zen_executor import Store
+
+
+class ArchiveSourceRecoveryTests(unittest.TestCase):
+    @staticmethod
+    def binding(n):
+        return {"film": {"value": f"http://www.wikidata.org/entity/Q{n}"},
+                "video": {"value": f"Fixture{n}.webm"}, "title": {"value": f"Fixture {n}"},
+                "release": {"value": "2024-01-02T00:00:00Z"}}
+
+    @staticmethod
+    def candidate(n):
+        return f"Q{n}", f"Fixture{n}.webm", {"original_title": f"Fixture {n}", "year": 2024,
+                                              "title": f"Fixture {n}"}
+
+    @staticmethod
+    def lookup(name):
+        return {"asset_url": f"https://upload.wikimedia.org/{name}",
+                "source_page": f"https://commons.wikimedia.org/wiki/File:{name}",
+                "license": "Public domain"}
+
+    @staticmethod
+    def frames(data):
+        return [(100 + n, str(n), data + bytes([n])) for n in range(12)]
+
+    def test_partial_wikidata_rows_leave_both_healthy_films_available(self):
+        first, second = self.binding(11), self.binding(12)
+        second["ru"] = {"value": "Пример 12"}
+        bad = [None, {}, {"film": {"value": None}}, {**first, "release": {"value": "invalid"}},
+               {**first, "title": {"value": []}}, {**first, "video": {"value": None}}]
+        rows = [first, *bad, second]
+        store = Store()
+
+        def feed(url, domains, **kwargs):
+            if url.startswith(catalogue.QUERY):
+                return json.dumps({"results": {"bindings": rows}}).encode()
+            self.assertEqual(domains, (catalogue.UPLOAD,))
+            return url.encode()
+
+        source = ("commons_film", (catalogue.UPLOAD,), catalogue.film_links, self.lookup)
+        verify = Mock()
+        with patch.object(catalogue, "request", side_effect=feed) as fetch:
+            result = refresh_catalogue(store, sources=(source,), extract=self.frames, verify=verify)
+        self.assertEqual(result, {"added": 2, "available": 2})
+        self.assertEqual(fetch.call_count, 3)
+        self.assertEqual([x.args[0] for x in verify.call_args_list], ["Q11", "Q12"])
+        saved = json.loads(store.read("sources/cinema.json")[0])
+        self.assertEqual(saved["Q12"]["title"], "Пример 12")
+        self.assertEqual(saved["Q12"]["original_title"], "Fixture 12")
+        self.assertEqual([len(x["stills"]) for x in saved.values()], [12, 12])
+
+    def test_bad_lookup_and_interrupted_listing_do_not_hide_verified_results(self):
+        store = Store()
+        older = {"Q10": {"year": 1998, "title": "Historical", "stills": []}}
+        store.data["sources/cinema.json"] = json.dumps(older).encode()
+
+        def discover():
+            yield self.candidate(10)
+            yield None
+            yield ("Q11", "bad", [])
+            yield self.candidate(11)
+            yield self.candidate(12)
+            yield self.candidate(13)
+            raise ValueError("provider interrupted")
+
+        def lookup(name):
+            if name == "Fixture11.webm":
+                raise IndexError("missing imageinfo")
+            return self.lookup(name)
+
+        def verify(qid, *args):
+            if qid == "Q12":
+                raise Blocked("film_archive_identity_conflict")
+
+        source = ("commons_film", (catalogue.UPLOAD,), discover, lookup)
+        with patch.object(catalogue, "request", return_value=b"synthetic-video") as download:
+            result = refresh_catalogue(store, sources=(source,), extract=self.frames, verify=verify)
+        self.assertEqual(result, {"added": 1, "available": 1})
+        self.assertEqual([x.args[0] for x in download.call_args_list],
+                         ["https://upload.wikimedia.org/Fixture13.webm"])
+        saved = json.loads(store.read("sources/cinema.json")[0])
+        self.assertEqual(set(saved), {"Q10", "Q13"})
+        self.assertEqual(saved["Q10"], older["Q10"])
+
+    def test_provider_stop_is_not_replayed_for_the_remaining_79_results(self):
+        refused = Mock(side_effect=ProviderError("http_429_quota_or_rate_limit", stop=True))
+        first = ("commons_film", (catalogue.UPLOAD,), lambda: [self.candidate(i) for i in range(1, 81)], refused)
+        alternate = ("internet_archive_film", ("archive.org",), lambda: [self.candidate(81)],
+                     lambda _: {"asset_url": "https://archive.org/download/fixture/movie.mp4",
+                                "source_page": "https://archive.org/details/fixture"})
+        with patch.object(catalogue, "request", return_value=b"video") as download:
+            result = refresh_catalogue(Store(), sources=(first, alternate), extract=self.frames, verify=Mock())
+        refused.assert_called_once()
+        download.assert_called_once()
+        self.assertEqual(download.call_args.args[1], ("archive.org",))
+        self.assertEqual(result["added"], 1)
+
+    def test_exact_duplicates_do_not_consume_more_lookups_and_the_list_is_bounded(self):
+        same = self.candidate(12)
+        items = [same, same, (same[0], same[1], {**same[2], "qid": "Q13"})]
+        items.extend(self.candidate(i) for i in range(100, 200))
+        lookup = Mock(return_value=None)
+        source = ("commons_film", (catalogue.UPLOAD,), lambda: items, lookup)
+        self.assertEqual(refresh_catalogue(Store(), sources=(source,))["added"], 0)
+        self.assertEqual(lookup.call_count, catalogue.MAX_LINKS - 2)
+        self.assertEqual(lookup.call_args_list[0].args[0], "Fixture12.webm")
+        self.assertEqual(lookup.call_args_list[-1].args[0], "Fixture176.webm")
+
+    def test_shared_verification_stop_does_not_authorize_another_archive_or_any_download(self):
+        source = ("commons_film", (catalogue.UPLOAD,),
+                  lambda: [self.candidate(11), self.candidate(12)], self.lookup)
+        alternate = Mock(return_value=[])
+        store = Store()
+        with patch.object(catalogue, "archive_film_identity", side_effect=ProviderError("stop", stop=True)) as verify, \
+                patch.object(catalogue, "request", side_effect=AssertionError("unverified download")):
+            result = refresh_catalogue(store, sources=(source, ("other", (), alternate, self.lookup)))
+        self.assertEqual(result["added"], 0)
+        verify.assert_called_once()
+        alternate.assert_not_called()
+        self.assertEqual(store.data, {})
+
+    def test_real_year_gate_still_precedes_video_and_shared_store_writes(self):
+        source = ("commons_film", (catalogue.UPLOAD,),
+                  lambda: [self.candidate(11), self.candidate(12)], self.lookup)
+        store = Store()
+        with patch.object(catalogue, "archive_film_identity", side_effect=[
+                {"film": {"years": [1998, 2024]}}, {"film": {"years": [2024]}}]), \
+                patch.object(catalogue, "archive_source_record") as record, \
+                patch.object(catalogue, "request", return_value=b"synthetic-video") as download:
+            result = refresh_catalogue(store, sources=(source,), extract=self.frames)
+        self.assertEqual(result["added"], 1)
+        record.assert_called_once_with("https://commons.wikimedia.org/wiki/File:Fixture12.webm")
+        download.assert_called_once()
+        self.assertEqual(set(json.loads(store.data["sources/cinema.json"])), {"Q12"})
+        self.assertFalse(any(key.startswith("sources/cinema/Q11/") for key in store.data))
+
+    def test_a_shared_discovery_refusal_stops_both_archive_queries(self):
+        store = Store()
+        with patch.object(catalogue, "request", side_effect=ProviderError("quota", stop=True)) as fetch:
+            self.assertEqual(refresh_catalogue(store), {"added": 0, "available": 0})
+        fetch.assert_called_once()
+        self.assertEqual(store.data, {})
+
+    def test_late_catalogue_revision_conflict_is_not_silently_overwritten(self):
+        from src.editorial_zen_cloud import Conflict
+
+        store = Store()
+        source = ("commons_film", (catalogue.UPLOAD,), lambda: [self.candidate(12)], self.lookup)
+        key = "sources/cinema.json"
+        existing = {"Q10": {"year": 1998, "source_page": None}}
+        store.data[key] = json.dumps(existing).encode()
+        concurrent = json.dumps({**existing, "Q13": {"year": 2024}}).encode()
+
+        def extract(raw):
+            store.data[key] = concurrent
+            return self.frames(raw)
+
+        with patch.object(catalogue, "request", return_value=b"synthetic-video"):
+            with self.assertRaises(Conflict):
+                refresh_catalogue(store, sources=(source,), extract=extract, verify=Mock())
+        self.assertEqual(store.data[key], concurrent)
+
+    def test_synthetic_archive_metadata_keeps_the_eligible_file_after_broken_entries(self):
+        meta = {"metadata": {"identifier": "fixture", "mediatype": "movies",
+                            "licenseurl": "https://creativecommons.org/publicdomain/zero/1.0/"},
+                "files": [None, {"name": {}}, {"name": "Trailer.mp4", "size": "15000"},
+                          {"name": "Fixture.mp4", "size": "11000"}]}
+        with patch.object(catalogue, "request", return_value=json.dumps(meta).encode()):
+            result = catalogue.internet_archive_video("fixture")
+        self.assertEqual(result["asset_url"], "https://archive.org/download/fixture/Fixture.mp4")
+
+    def test_private_catalogue_or_storage_failure_is_not_treated_as_an_empty_provider(self):
+        store = Store()
+        key = "sources/cinema.json"
+        source = ("commons_film", (catalogue.UPLOAD,), lambda: [self.candidate(12)], self.lookup)
+        with patch.object(catalogue, "request", return_value=b"video") as download:
+            for raw in (b"", b"[]", b'{"Q10":null}', b'{"Q11":{"year":2024,"source_page":[]}}', b"invalid"):
+                store.data[key] = raw
+                with self.assertRaisesRegex(Blocked, "cinema_source_registry_invalid"):
+                    refresh_catalogue(store, sources=(source,), extract=self.frames, verify=Mock())
+                self.assertEqual(store.data, {key: raw})
+            download.assert_not_called()
+            store.data[key] = b"{}"
+            with patch.object(store, "immutable", side_effect=OSError("storage failure")):
+                with self.assertRaisesRegex(OSError, "storage failure"):
+                    refresh_catalogue(store, sources=(source,), extract=self.frames, verify=Mock())
+            self.assertEqual(store.data, {key: b"{}"})
 
 
 class CatalogueTests(unittest.TestCase):
