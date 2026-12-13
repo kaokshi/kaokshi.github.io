@@ -516,6 +516,118 @@ class SubscriptionPreflightTests(unittest.TestCase):
         self._exercise_cta_stop("valid")
 
 
+class ScienceSourceCheckpointTests(unittest.TestCase):
+    def setUp(self):
+        self.store = Store()
+        self.cloud = CloudCore(self.store)
+        self.article = "fixture/science/1"
+        self.cloud.access(lambda c: c.submit({
+            "id": "fixture", "mode": "autonomous", "plan": {
+                "items": [{"channel": "science", "count": 1}], "day": None, "instructions": ""}}), change=True)
+        self.urls = ["https://www.usgs.gov/synthetic-a", "https://www.usgs.gov/synthetic-b"]
+        self.domains = ["www.usgs.gov"]
+        self.good = [{"url": url, "status": "accessible", "text": "Test source. " * 40,
+                      "body_sha256": str(i + 1) * 64} for i, url in enumerate(self.urls)]
+        self.failed = [self.good[0], {"url": self.urls[1], "status": "unavailable", "reason": "temporary"}]
+
+    def session(self):
+        return Session(self.cloud, self.article, target="plan")
+
+    def test_science_plan_outage_then_success_and_replay_never_dispatch_a_draft(self):
+        from unittest.mock import Mock
+        from src import editorial_routerai_two_articles as pipeline
+        from src.editorial_length import length_policy
+        from src.editorial_memory import digest
+        from src.editorial_routerai import UnsafeToTest
+
+        catalogue = [{"title": "Fixture", "angle": "Synthetic", "sources": self.urls}]
+        resume = {"plan": json.dumps({"title": "Synthetic article", "assignment": "Synthetic assignment",
+                                      "source_topic": "Fixture"})}
+        spend = Mock(image_price=0)
+        spend.chat.side_effect = AssertionError("paid dispatch")
+        failed = pipeline.json_bytes(self.failed)
+        report = f"reports/{digest(failed)}/science/sources.json"
+        with tempfile.TemporaryDirectory() as td, length_policy("v3"), \
+             patch("src.editorial_zen_executor.sources", side_effect=[self.failed, self.good]) as fetch:
+            for attempt in range(3):
+                session = self.session()
+                with self.assertRaisesRegex(Pause if attempt else UnsafeToTest,
+                                            "requested_stage_completed" if attempt else "science_primary_sources_unavailable"):
+                    pipeline.evaluate_channel("science", spend, session.evidence, {"articles": {}}, None,
+                                              Path(td), catalogue, ([], []), resume, checkpoints=session)
+                expected = pipeline.json_bytes(self.good) if attempt else None
+                self.assertEqual(fetch.call_count, min(2, attempt + 1))
+                self.assertEqual(session.read("inputs/sources.json"), expected)
+                self.assertEqual(session.read("science/sources.json"), expected)
+                self.assertEqual(session.read(report), failed)
+        spend.chat.assert_not_called()
+        spend.generate.assert_not_called()
+
+    def test_legacy_failure_survives_recovery_before_and_after_a_stuck_input_write(self):
+        from src.editorial_memory import digest
+        from src.editorial_routerai_two_articles import json_bytes
+
+        prior = json.dumps(self.failed).encode()
+        good = json_bytes(self.good)
+        session = self.session()
+        session.save("science/sources.json", prior)
+        session.save("requests/plan.json", b"{}")
+        for attempt in range(2):
+            with patch("src.editorial_zen_executor.sources", return_value=self.good) as fetch:
+                session = self.session()
+                self.assertEqual(session.source_records(self.urls, self.domains), self.good)
+                self.assertEqual(fetch.call_count, 1 - attempt)
+                self.assertEqual(session.read("inputs/sources.json"), good)
+                self.assertEqual(session.read("science/sources.json"), prior)
+                self.assertEqual(session.read(f"reports/{digest(good)}/science/sources.json"), good)
+
+    def test_lost_inputs_after_paid_work_or_a_valid_mirror_never_refetch(self):
+        with patch("src.editorial_zen_executor.sources", side_effect=AssertionError("refetch")):
+            before = self.store.data.copy()
+            for marker in ("draft.generation.json", "draft-length-retry.claudy-settlement.json",
+                           "edit.claudy-before.json", "editorial_and_image_plan.json", "mirror", "passed"):
+                with self.subTest(marker=marker):
+                    self.store.data = before.copy()
+                    if marker == "passed":
+                        with self.assertRaises(Pause):
+                            self.session().pass_stage("plan")
+                    elif marker == "mirror":
+                        self.session().save("science/sources.json", json.dumps(self.good).encode())
+                    else:
+                        self.session().save("requests/" + marker, b"{}")
+                    saved = self.store.data.copy()
+                    with self.assertRaisesRegex(CoreBlocked, "science_source_snapshot_missing"):
+                        self.session().source_records(self.urls, self.domains)
+                    self.assertEqual(self.store.data, saved)
+
+    def test_conflicting_or_malformed_source_evidence_stays_blocked_without_mutation(self):
+        good = json.dumps(self.good).encode()
+        changed = [self.good[0], dict(self.good[1], text="Different source")]
+        before = self.store.data.copy()
+        with patch("src.editorial_zen_executor.sources", side_effect=AssertionError("refetch")):
+            for primary, mirror in ((good, json.dumps(changed).encode()), (b"{", good),
+                                    (good, json.dumps(self.failed[::-1]).encode()),
+                                    (json.dumps(self.failed).encode(), good),
+                                    (json.dumps([self.good[0], dict(self.good[1], text="")]).encode(), good)):
+                self.store.data = before.copy()
+                self.session().save("inputs/sources.json", primary)
+                self.session().save("science/sources.json", mirror)
+                saved = self.store.data.copy()
+                with self.assertRaisesRegex(CoreBlocked, "source_checkpoint_input_changed"):
+                    self.session().source_records(self.urls, self.domains)
+                self.assertEqual(self.store.data, saved)
+
+    def test_paid_legacy_sources_keep_their_exact_bytes(self):
+        rows = [dict(url=url, status="accessible", text="Original source") for url in self.urls]
+        self.session().save("inputs/sources.json", json.dumps(rows, indent=4).encode())
+        self.session().save("science/sources.json", json.dumps(rows).encode())
+        self.session().save("requests/draft.json", b"{}")
+        saved = self.store.data.copy()
+        with patch("src.editorial_zen_executor.sources", side_effect=AssertionError("refetch")):
+            self.assertEqual(self.session().source_records(self.urls, self.domains), rows)
+        self.assertEqual(self.store.data, saved)
+
+
 class ExecutorTest(unittest.TestCase):
     def setUp(self):
         self.store = Store()
