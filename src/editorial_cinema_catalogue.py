@@ -9,8 +9,8 @@ from tempfile import TemporaryDirectory
 from urllib.parse import quote, unquote, urlencode, urlsplit
 
 from .editorial_http import Blocked, ProviderError, request
-from .editorial_cinema import (MIN_RELEASE_YEAR, archive_film_identity, archive_source_record, eligible_year,
-                               verify_original_year, wikidata_entity_id)
+from .editorial_cinema import (MIN_RELEASE_YEAR, archive_film_identity, archive_source_record, distinct_still_indices,
+                               eligible_year, verify_original_year, wikidata_entity_id)
 from .editorial_images import decode_candidate
 from .editorial_memory import digest
 
@@ -18,6 +18,7 @@ COMMONS = "commons.wikimedia.org"
 UPLOAD = "upload.wikimedia.org"
 QUERY = "https://query.wikidata.org/sparql"
 MAX_VIDEO_BYTES = 160_000_000
+MIN_ARCHIVE_FRAMES = 12
 MAX_FILMS = 4
 MAX_LINKS = 80
 PRESS_PER_REFRESH = 10
@@ -149,7 +150,7 @@ def video_frames(video, run=subprocess.run):
         if (len(streams) != 1 or not 300 <= duration <= 14400
                 or not 300 <= streams[0]["width"] <= 2400 or not 220 <= streams[0]["height"] <= 1600):
             return []
-        frames, seen = [], []
+        frames, seen, decoded = [], [], []
         for fraction in range(6, 95, 4):
             timestamp = round(duration * fraction / 100, 2)
             output = run(["ffmpeg", "-v", "error", "-nostdin", "-protocol_whitelist", "file,pipe",
@@ -162,10 +163,19 @@ def video_frames(video, run=subprocess.run):
             except (ValueError, OSError):
                 continue
             signature = phash(image)
+            frame = (timestamp, str(signature), output)
+            if len(frames) < MIN_ARCHIVE_FRAMES:
+                decoded.append(frame)
             if any(signature - previous <= 6 for previous in seen):
                 continue
             seen.append(signature)
-            frames.append((timestamp, str(signature), output))
+            frames.append(frame)
+        if len(frames) < MIN_ARCHIVE_FRAMES:
+            # Reuse the same 23 probes. A rejected neighbour may be part
+            # of a complete set even when an early frame blocks it.
+            selected = distinct_still_indices([item[1] for item in decoded], MIN_ARCHIVE_FRAMES)
+            if selected:
+                return [decoded[i] for i in selected]
         return frames
 
 
@@ -277,7 +287,7 @@ def refresh_catalogue(store, *, sources=None, extract=video_frames, verify=autho
                 continue
             except SOURCE_ERRORS + (subprocess.SubprocessError,):
                 continue
-            if len(frames) < 12:
+            if len(frames) < MIN_ARCHIVE_FRAMES:
                 continue
             stills = []
             for timestamp, signature, data in frames:
