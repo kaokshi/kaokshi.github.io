@@ -162,6 +162,19 @@ class ReleaseSafetyTest(unittest.TestCase):
         self.assertNotIn("draft",self.c.check_stage(self.article,"draft"))
         self.assertEqual(self.c.article_work(self.article)[1],"draft")
 
+    def test_photo_dependency_blocker_requires_owner_recheck_and_keeps_completed_text(self):
+        for stage in ("plan", "draft", "edit"):
+            self.c.stage_result(self.article, stage, {"status": "passed"})
+        for reason in ("photo_search_unavailable", "photo_matcher_unavailable"):
+            self.c.stage_result(self.article, "visual_plan", {"status": "blocked", "reason": reason})
+            state = recovery_status(self.c, self.article)
+            self.assertEqual((state["status"], state["reason"]), ("recheck_required", reason))
+            self.assertFalse(retry_window(self.c, self.article, "visual_plan", reason, 10**15))
+            with self.assertRaises(CoreBlocked):
+                release_blocked_stage(self.c, self.article, "visual_plan", reason)
+            release_blocked_stage(self.c, self.article, "visual_plan", reason, confirm=True)
+            self.assertEqual(self.c.article_work(self.article)[1], "visual_plan")
+
     def test_checkpoint_and_connection_blockers_need_owner_release_never_auto_retry(self):
         for reason in ("paid_checkpoint_input_changed","routerai_connection_failed"):
             self.c.stage_result(self.article,"plan",{"status":"passed"})

@@ -319,6 +319,43 @@ class CommonsResponseTests(unittest.TestCase):
                 self.assertEqual(private_photo_provenance({**row, "sha256": digest(image)}), not verified)
                 assets.assert_called_once()
 
+    def test_a_failing_download_can_yield_to_another_candidate_but_not_to_paid_repair(self):
+        from src import editorial_routerai_two_articles as pipeline
+
+        scene = {"kind": "photo", "query": "glacier", "subject": "glacier"}
+        cases = (([ProviderError("connection_failed"), jpg(1)], 2, True),
+                 ([ProviderError("http_429", stop=True), jpg(1)], 1, False),
+                 ([ProviderError("connection_failed")] * 2, 2, False))
+        for replies, count, ok in cases:
+            raw = self.results(page(ONE, 0), page(ONE, 1))
+            with self.subTest(count=count, ok=ok), patch("src.editorial_images.request", return_value=raw) as api, \
+                    patch.object(pipeline, "request", side_effect=replies) as assets, \
+                    patch.object(pipeline, "compare_pixels", return_value=([0.8, 0.1], None)):
+                cache = {}
+                if ok:
+                    result = pipeline.available_photo_pool(scene, cache, True)
+                    self.assertEqual([body for body, _ in result], [jpg(1)])
+                else:
+                    with self.assertRaisesRegex(Blocked, "photo_search_unavailable"):
+                        pipeline.available_photo_pool(scene, cache, True)
+                    self.assertNotIn(("pool", "glacier", "glacier"), cache)
+                self.assertEqual(assets.call_count, count)
+                api.assert_called_once()
+
+    def test_unavailable_visual_matcher_does_not_reject_the_scene(self):
+        from src import editorial_routerai_two_articles as pipeline
+
+        scene = {"kind": "photo", "query": "glacier", "subject": "glacier"}
+        for failure in (Blocked("siglip_unavailable"), ImportError("torch"), RuntimeError("model"),
+                        ([0.7], None), ([float("nan"), 0.1], None)):
+            with self.subTest(failure=type(failure).__name__), \
+                    patch("src.editorial_images.request", return_value=self.results(page(ONE, 0))), \
+                    patch.object(pipeline, "request", return_value=jpg(0)), \
+                    patch.object(pipeline, "compare_pixels", side_effect=[failure]) as matcher:
+                with self.assertRaisesRegex(Blocked, "photo_matcher_unavailable"):
+                    pipeline.require_findable_photos([scene], {}, private_review=True)
+                matcher.assert_called_once()
+
     def test_invalid_envelopes_fail_as_unavailable_before_image_evaluation(self):
         from src import editorial_routerai_two_articles as pipeline
 
@@ -328,7 +365,7 @@ class CommonsResponseTests(unittest.TestCase):
         for raw in bad:
             with self.subTest(raw=raw), patch("src.editorial_images.request", return_value=raw), \
                     patch.object(pipeline, "request", side_effect=AssertionError("unexpected download")):
-                with self.assertRaisesRegex(UnsafeToTest, "image_plan_photo_unavailable") as exc:
+                with self.assertRaisesRegex(Blocked, "photo_search_unavailable") as exc:
                     pipeline.require_findable_photos([scene], {}, private_review=True)
                 self.assertEqual(exc.exception.slots, [0])
 

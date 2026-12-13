@@ -7,6 +7,7 @@ from functools import partial
 import hashlib
 import io
 import json
+import math
 import os
 from pathlib import Path
 import re
@@ -595,6 +596,18 @@ PHOTO_POOL = 6
 UNRELATED = "an unrelated image with no connection to the scene"
 
 
+def _photo_match_scores(image, subject):
+    try:
+        scores, _ = compare_pixels("siglip", image, [subject, UNRELATED])
+        if len(scores) != 2 or not all(math.isfinite(x) for x in scores):
+            raise ValueError("invalid_scores")
+        return scores
+    except (ImportError, OSError, RuntimeError, TypeError, ValueError):
+        # Unavailable local weights or incomplete scores are not a rejection
+        # of the visual plan, even when every candidate is affected.
+        raise Blocked("photo_matcher_unavailable") from None
+
+
 def ranked_photo_pool(scene, cache, *, pending=False):
     """Free pre-selection for policy v2: download a few rights-verified Commons candidates,
     drop the ones SigLIP finds unrelated to the scene and order the rest best first, so
@@ -603,8 +616,11 @@ def ranked_photo_pool(scene, cache, *, pending=False):
     if key in cache:
         return cache[key]
     seen, pool = set(), []
+    incomplete = False
     try:
         for query in photo_queries(scene["query"]):
+            if len(seen) >= PHOTO_POOL:
+                break
             query_key = ("pending", query) if pending else query
             if query_key not in cache:
                 options = commons_photos(query, private_review=True) if pending else commons_photos(query)
@@ -618,19 +634,33 @@ def ranked_photo_pool(scene, cache, *, pending=False):
                 seen.add(row["asset_url"])
                 try:
                     raw = request(row["asset_url"], row["domains"], timeout=10)
-                    image, _ = decode_candidate(raw)
-                    scores, _ = compare_pixels("siglip", image, [scene["subject"], UNRELATED])
                 except ProviderError as exc:
                     if exc.stop:
                         raise
+                    # A missing or oversized file says nothing about other
+                    # candidates. An outage cannot prove the query was bad.
+                    if str(exc) not in {"http_404_request_failed", "http_410_request_failed", "oversize_response"}:
+                        incomplete = True
                     continue
-                except (Blocked, OSError, ValueError):
+                except (Blocked, OSError):
+                    incomplete = True
                     continue
+                try:
+                    image, _ = decode_candidate(raw)
+                except (OSError, ValueError):
+                    continue
+                scores = _photo_match_scores(image, scene["subject"])
                 if scores[0] > scores[1]:
                     metadata = {k: v for k, v in row.items() if k != "domains"}
                     pool.append((scores[0] - scores[1], raw, {**metadata, "label": "Фотография", "ai_generated": False}))
-    except ProviderError:
-        pass
+    except ProviderError as exc:
+        # Never pass a refused or inconclusive search to the pending pool
+        # or the paid visual-plan correction as a genuine empty result.
+        if exc.stop:
+            raise Blocked("photo_search_unavailable") from None
+        incomplete = True
+    if incomplete and not pool:
+        raise Blocked("photo_search_unavailable")
     pool.sort(key=lambda item: -item[0])
     cache[key] = [(raw, metadata) for _, raw, metadata in pool]
     return cache[key]
@@ -645,9 +675,16 @@ def available_photo_pool(scene, cache, private_review):
 
 def require_findable_photos(scenes, cache, *, private_review=False):
     """Look for a source-backed candidate before paying to evaluate the plan."""
-    missing = [slot for slot, scene in enumerate(scenes)
-               if scene["kind"] == "photo" and "query" in scene
-               and not available_photo_pool(scene, cache, private_review)]
+    missing = []
+    for slot, scene in enumerate(scenes):
+        if scene["kind"] != "photo" or "query" not in scene:
+            continue
+        try:
+            if not available_photo_pool(scene, cache, private_review):
+                missing.append(slot)
+        except Blocked as exc:
+            exc.slots = [slot]
+            raise
     if missing:
         error = UnsafeToTest("image_plan_photo_unavailable")
         error.slots = missing
