@@ -24,6 +24,50 @@ class QualityTests(unittest.TestCase):
                 "image_sources": [{"source_page": "https://example.org/image"}]}), encoding="utf-8")
             self.assertIn("science_sources_not_recorded", q.inspect_article(path)["warnings"])
 
+    def test_external_media_and_photo_credits_do_not_replace_scientific_sources(self):
+        image = "https://example.org/image.jpg"
+        credit = "https://example.org/photo-credit"
+        study = "https://example.org/source"
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "fixture.json"
+            for body, expected in (
+                (f'<img src="{image}">', False),
+                (f'<a href="{credit}"><img src="{image}"></a>', False),
+                (f'<p><a href="{credit}">Test</a></p>', False),
+                (f'<p><a href="{image}">Test</a></p>', False),
+                (f'<figure><figcaption><a href="{study}">Test</a></figcaption></figure>', False),
+                ('<a href="https://m.dzen.ru/sciencebox">Test</a>', False),
+                (f'<p><a href="{study}"><strong>Test</strong></a></p>', True),
+                (f'<p>{study}.</p>', True)):
+                with self.subTest(body=body):
+                    record = {"channel": "science", "body_html": body,
+                              "image_sources": [{"source_page": credit}]}
+                    path.write_text(json.dumps(record), encoding="utf-8")
+                    report = q.inspect_article(path)
+                    self.assertEqual("science_sources_not_recorded" not in report["warnings"], expected)
+                    self.assertIn(credit, report["urls"])  # Link inventory stays independent.
+
+    def test_invalid_source_fields_neither_crash_a_batch_nor_verify_evidence(self):
+        study = "https://example.org/source"
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "fixture.json"
+            for invalid in ("https://[bad", "https://example.org:bad", "https://a@b.org/test",
+                            "https://", "https://bad title", 42, [], None):
+                with self.subTest(invalid=invalid):
+                    record = {"channel": "science", "body_html": "", "sources": [{"url": invalid}]}
+                    path.write_text(json.dumps(record), encoding="utf-8")
+                    report = q.inspect_article(path)
+                    self.assertIn("science_sources_not_recorded", report["warnings"])
+                    self.assertEqual(report["urls"], [])
+            record.update(sources=42, image_sources=42)
+            path.write_text(json.dumps(record), encoding="utf-8")
+            self.assertIn("science_sources_not_recorded", q.inspect_article(path)["warnings"])
+            record["sources"] = [{"url": study}, {"source_page": study}, study, {"url": 42}]
+            path.write_text(json.dumps(record), encoding="utf-8")
+            report = q.inspect_article(path)
+            self.assertNotIn("science_sources_not_recorded", report["warnings"])
+            self.assertEqual(report["urls"], [study])
+
     def test_science_needs_sources(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "science.json"

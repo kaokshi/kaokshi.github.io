@@ -9,6 +9,7 @@ from collections import Counter
 from datetime import datetime, timezone
 from difflib import SequenceMatcher
 import hashlib
+from html.parser import HTMLParser
 import json
 import re
 from pathlib import Path
@@ -89,21 +90,84 @@ def _razdel_available():
         return False
 
 
-def article_urls(article):
-    urls = []
-    for x in re.findall(r'https?://[^\s"<>]+', article.get("body_html", "")):
-        urls.append(x.rstrip(".,);"))
-    for item in article.get("image_sources", []):
-        if isinstance(item, dict) and item.get("source_page"):
-            urls.append(item["source_page"])
-    for item in article.get("sources", []):
+URL_TEXT = re.compile(r"""https?://[^\s"'<>]+""", re.I)
+MEDIA = re.compile(r"\.(?:jpe?g|png|gif|webp|svg|bmp|tiff?|avif|mp4|webm)$", re.I)
+
+
+def web_link(value, *, factual=False):
+    """Filter broken records without aborting the rest of the advisory batch."""
+    if not isinstance(value, str) or re.search(r"[\s\x00-\x1f\x7f]", value):
+        return False
+    try:
+        location = urlparse(value)
+        host = (location.hostname or "").rstrip(".")
+        if (not host or location.username is not None or location.password is not None
+                or location.scheme not in {"https", "http"}
+                or location.port not in (None, 443 if location.scheme == "https" else 80)):
+            return False
+    except ValueError:
+        return False
+    return not factual or (location.scheme == "https" and host != "dzen.ru"
+                           and not host.endswith(".dzen.ru") and not MEDIA.search(location.path))
+
+
+class ProseLinks(HTMLParser):
+    """Only links in visible prose can supplement the explicit bibliography."""
+
+    SKIP = {"figure", "figcaption", "video", "audio", "script", "style", "template"}
+
+    def __init__(self):
+        super().__init__()
+        self.urls = set()
+        self.depth = 0
+        self.href = None
+
+    def handle_starttag(self, tag, attrs):
+        if tag in self.SKIP:
+            self.depth += 1
+        if tag == "a":
+            self.href = dict(attrs).get("href")
+        elif tag == "img":
+            self.href = None
+
+    def handle_endtag(self, tag):
+        if tag in self.SKIP:
+            self.depth = max(0, self.depth - 1)
+        if tag == "a":
+            self.href = None
+
+    def handle_data(self, data):
+        if not self.depth and data.strip():
+            if self.href:
+                self.urls.add(self.href)
+            else:
+                self.urls.update(x.rstrip(".,);") for x in URL_TEXT.findall(data))
+
+
+def source_items(article, key):
+    rows = article.get(key)
+    return rows if isinstance(rows, list) else []
+
+
+def article_urls(article, *, factual=False):
+    body = article.get("body_html") or ""
+    images = [row for row in source_items(article, "image_sources") if isinstance(row, dict)]
+    if factual:
+        photos = {row[k] for row in images for k in ("source_page", "asset_url", "license_url")
+                  if isinstance(row.get(k), str)}
+        parser = ProseLinks()
+        parser.feed(body)
+        parser.close()
+        urls = list(parser.urls - photos)
+    else:
+        urls = [x.rstrip(".,);") for x in URL_TEXT.findall(body)]
+        urls.extend(row.get("source_page") for row in images)
+    for item in source_items(article, "sources"):
         if isinstance(item, dict):
-            for key in ("url", "source_page"):
-                if item.get(key):
-                    urls.append(item[key])
-        elif isinstance(item, str) and item.startswith("http"):
+            urls.extend(item.get(key) for key in ("url", "source_page"))
+        elif isinstance(item, str):
             urls.append(item)
-    return sorted(set(x for x in urls if urlparse(x).scheme in ("https", "http")))
+    return sorted({x for x in urls if web_link(x, factual=factual)})
 
 
 def inspect_article(path):
@@ -112,7 +176,7 @@ def inspect_article(path):
     text = extract_text(article.get("body_html", ""))
     chars, length_issue = check_article_length(article.get("body_html", ""), article.get("length_exception_reason"))
     imgs = article.get("image_files") or []
-    sources = article.get("image_sources") or []
+    sources = source_items(article, "image_sources")
     photo_refs = [item.get("file") for item in sources if isinstance(item, dict)]
     problems = []
     if channel not in CHANNELS:
@@ -136,9 +200,7 @@ def inspect_article(path):
             problems.append("film_still_rights_unverified")
     elif channel in SCIENCE_CHANNELS:
         # A channel subscription or a photo credit is not a factual source.
-        factual_urls = article_urls({**article, "image_sources": []})
-        if not any((host := urlparse(url).hostname) and host not in ("dzen.ru", "www.dzen.ru")
-                   for url in factual_urls):
+        if not article_urls(article, factual=True):
             problems.append("science_sources_not_recorded")
     elif channel in LEGENDS_CHANNELS:
         if re.search(r"\b(основано на реальных событиях|подлинная история)\b", text.lower()):
