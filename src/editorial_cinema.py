@@ -67,6 +67,27 @@ def verify_original_year(year, film):
     return original
 
 
+def verify_fresh_release(year, film):
+    """Apply the article's release gate before archive download or new planning, never to paid replays."""
+    today = date.today()
+    if year > today.year:
+        raise Blocked("film_release_not_confirmed")
+    if year == today.year:
+        dates = film.get("release_dates")
+        for raw in dates if isinstance(dates, list) else ():
+            if not isinstance(raw, str) or not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", raw):
+                continue
+            try:
+                released = date.fromisoformat(raw)
+            except ValueError:
+                continue
+            if released.year == year and released <= today:
+                break
+        else:
+            raise Blocked("film_release_not_confirmed")
+    return verify_original_year(year, film)
+
+
 def interest_signals(today=None):
     """Public audience-interest signal. Identity verification follows selection."""
     previous = (today or date.today()) - timedelta(days=2)
@@ -413,11 +434,7 @@ def evidence(plan, rights_registry, resolver=movie_sources, fetch=sources, *, re
     initial = (archive_film_identity(qid, archive_row) if archive_row.get("source_page") else
                resolver("discover", {"topic": f"«{film_title}» ({year})"}))
     identity = initial["film"]
-    today = date.today()
-    dated = [value for value in identity.get("release_dates", []) if value[:4] == str(year)]
-    if year > today.year or (dated and min(dated) > today.isoformat()) or (year == today.year and not dated):
-        raise Blocked("film_release_not_confirmed")
-    verify_original_year(year, identity)
+    verify_fresh_release(year, identity)
     if not identity["directors"] or not identity["cast"]:
         raise Blocked("film_metadata_incomplete")
     if plan.get("qid") and plan["qid"] != identity["qid"]:

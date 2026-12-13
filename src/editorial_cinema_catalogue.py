@@ -12,7 +12,7 @@ from .editorial_commons_images import asset_url_ok
 from .editorial_http import Blocked, ProviderError, request
 from .editorial_cinema import (MAX_VIDEO_BYTES, MIN_RELEASE_YEAR, archive_film_identity, archive_movie_files,
                                archive_source_record, commons_video_rights, distinct_still_indices, eligible_year,
-                               internet_archive_rights, verify_original_year, wikidata_entity_id)
+                               internet_archive_rights, verify_fresh_release, wikidata_entity_id)
 from .editorial_images import decode_candidate
 from .editorial_memory import digest
 
@@ -214,7 +214,7 @@ def video_frames(video, run=subprocess.run):
 def authorized_archives(qid, source, identity):
     checked = {**identity, "source_page": source["source_page"]}
     film = archive_film_identity(qid, checked)["film"]
-    verify_original_year(identity["year"], film)
+    verify_fresh_release(identity["year"], film)
     archive_source_record(source["source_page"], expected_rights=(source,))
 
 
