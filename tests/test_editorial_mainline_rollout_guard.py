@@ -64,6 +64,21 @@ class DefaultBranchTriggerTests(unittest.TestCase):
         push = offline.split("pull_request:")[0]
         self.assertIn("branches: [main,", push)
 
+    def test_private_delivery_steps_require_a_manual_dispatch(self):
+        """A push checks layout and transfer code without sending owner files."""
+        for name, script in (("layout-repair", "layout_repair"), ("dzen-transfer", "dzen_transfer_delivery")):
+            with self.subTest(workflow=name):
+                path = ROOT / f".github/workflows/zen-core-{name}.yml"
+                workflow = path.read_text(encoding="utf-8")
+                self.assertIn("  workflow_dispatch:", workflow)
+                self.assertIn("  push:", workflow)
+                self.assertIn("python -m unittest", workflow)
+                command = f"python -u telegram-control/{script}.py"
+                steps = [step for step in workflow.split("\n      - ") if command in step or "secrets." in step]
+                self.assertEqual(len(steps), 1)
+                self.assertIn(command, steps[0])
+                self.assertIn("        if: github.event_name == 'workflow_dispatch'", steps[0].splitlines())
+
     def test_studio_preflight_runs_on_the_default_branch(self):
         studio = (ROOT / ".github/workflows/zen-studio-deploy.yml").read_text(encoding="utf-8")
         push = studio.split("workflow_dispatch:")[0]
