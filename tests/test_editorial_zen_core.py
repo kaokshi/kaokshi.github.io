@@ -64,6 +64,44 @@ class CoreTest(unittest.TestCase):
         with self.assertRaisesRegex(CoreBlocked, "already_passed"):
             self.core.reserve_call("approved", article, "images", "missing_image", "2", slot=5)
 
+    def test_other_worker_cannot_reserve_a_correction_once_the_slot_is_registered(self):
+        article = self.started()
+        other = Core(self.path, clock=lambda: self.now)
+        self.addCleanup(other.db.close)
+        self.core.reserve_call("initial", article, "images", "missing_image", "2", slot=4)
+        self.core.settle("initial", "1.25")
+        row = {"sha256": "a" * 64, "original_sha256": "b" * 64,
+               "perceptual_hash": "1" * 16, "match_model": "fixture", "image_embedding": []}
+        self.core.register_image(article, 4, row)
+        before = other.snapshot()["budget"]
+        with self.assertRaisesRegex(CoreBlocked, "image_slot_already_passed"):
+            other.reserve_call("late", article, "images", "image_correction", "2", slot=4)
+        self.assertEqual(other.snapshot()["budget"], before)
+        self.assertIsNone(other.db.execute("SELECT id FROM spend WHERE id='late'").fetchone())
+        other.reserve_call("review", article, "images", "required_check", "1")
+        other.settle("review", "0.5")
+        other.reserve_call("other", article, "images", "missing_image", "2", slot=5)
+        other.settle("other", "1.25")
+
+    def test_parallel_allowance_never_includes_the_same_pending_image_slot(self):
+        article = self.started()
+        self.core.reserve_call("first", article, "images", "missing_image", "1", slot=0)
+        self.core.reserve_call("second", article, "images", "missing_image", "1", slot=1,
+                               parallel_requests=("first",))
+        before = self.core.snapshot()["budget"]
+        for slot in (0, 1):
+            with self.assertRaisesRegex(CoreBlocked, "unsettled_request"):
+                self.core.reserve_call(f"early-{slot}", article, "images", "image_correction", "1", slot=slot,
+                                       parallel_requests=("first", "second"))
+        self.assertEqual(self.core.snapshot()["budget"], before)
+        self.core.reserve_call("third", article, "images", "missing_image", "1", slot=2,
+                               parallel_requests=("first", "second"))
+        for key in ("first", "second", "third"):
+            self.core.settle(key, "0.5")
+        self.core.reserve_call("retry", article, "images", "image_correction", "1", slot=0)
+        self.core.settle("retry", "0.5")
+        self.assertEqual(self.core.snapshot()["budget"]["meteredRub"], "2.0")
+
     def test_owner_approved_seedream_round_preserves_retry_limits_for_other_calls(self):
         article = self.started()
         raw = self.core.db.execute("SELECT intent FROM jobs WHERE id='test'").fetchone()[0]

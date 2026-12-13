@@ -494,10 +494,13 @@ class Core:
                 if stage != "images" or len(parallel_requests) > 2:
                     raise CoreBlocked("invalid_image_batch")
                 pending = self.db.execute(
-                    "SELECT id,article FROM spend WHERE actual IS NULL AND id NOT IN "
+                    "SELECT id,article,slot FROM spend WHERE actual IS NULL AND id NOT IN "
                     "(SELECT request FROM bounded_uncertain_charges)").fetchall()
+                # A batch allows distinct images in flight, not a simultaneous
+                # correction of an image whose first charge is still pending.
                 if any(row["article"].split("/")[1] == article.split("/")[1]
-                       and (row["article"] != article or row["id"] not in parallel_requests) for row in pending):
+                       and (row["article"] != article or row["id"] not in parallel_requests
+                            or (slot is not None and row["slot"] == slot)) for row in pending):
                     raise CoreBlocked("unsettled_request")
             elif self.unsettled_in(article.split("/")[1]):
                 raise CoreBlocked("unsettled_request")
@@ -507,7 +510,10 @@ class Core:
                 if type(slot) is not int or not 0 <= slot <= 7:
                     raise CoreBlocked("invalid_image_slot")
                 previous = json.loads(results.get(stage, "{}")).get("checks", {})
-                if previous.get(f"slot_{slot}") == "passed":
+                # Registration can precede both the accepted marker and the
+                # stage result. Check it in the reservation transaction itself.
+                if previous.get(f"slot_{slot}") == "passed" or self.db.execute(
+                        "SELECT 1 FROM images WHERE article=? AND slot=?", (article, slot)).fetchone():
                     raise CoreBlocked("image_slot_already_passed")
                 prior = self.db.execute("SELECT count(*) FROM spend WHERE article=? AND stage='images' AND slot=?",
                                         (article, slot)).fetchone()[0]
@@ -519,8 +525,6 @@ class Core:
                     if (slot not in SEEDREAM_EDITOR_SLOTS.get(article, ()) or extra or prior != attempt_limit
                             or request_id != f"{article}/image-{slot:02d}-{SEEDREAM_EDITOR_ROUND}-attempt-1"):
                         raise CoreBlocked("seedream_editor_attempt_not_approved")
-                    if self.db.execute("SELECT 1 FROM images WHERE article=? AND slot=?", (article, slot)).fetchone():
-                        raise CoreBlocked("image_slot_already_passed")
                     attempt_limit += 1
                 if prior >= attempt_limit:
                     raise CoreBlocked("image_retry_limit")
