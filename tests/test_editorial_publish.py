@@ -51,14 +51,15 @@ PREFIX = "articles/" + publish.digest(ARTICLE) + "/"
 
 
 @lru_cache(maxsize=12)
-def packaged(images=7, width=1440, chars=4200, reason=None, *, original_graphics=False, first_heading="Место и порядок"):
+def packaged(images=7, width=1440, chars=4200, reason=None, *, original_graphics=False,
+             first_heading="Место и порядок", final_paragraph=None):
     """Use the actual private DOCX/RSS assembly and content-addressed paths."""
     headings = [first_heading, "Первая подмена", "Правила, выведенные опытным путём",
                 "Цена любопытства", "Объяснение изнутри мира", "Утренний рейс", "Последняя смена"]
     article = {"intro": [], "sections": [
         {"heading": h, "paragraphs": [f"Тестовый абзац {i}."]}
         for i, h in enumerate(headings[:images - 1])], "length_exception_reason": reason}
-    article["sections"][-1]["paragraphs"].append("Подпишитесь на «" + CHANNELS["legends"] + "».")
+    article["sections"][-1]["paragraphs"].append(final_paragraph or "Подпишитесь на «" + CHANNELS["legends"] + "».")
     article["intro"].append("а" * (chars - len("".join(canonical(article).split()))))
     checks = {"text_sha256": publish.digest("raw markdown" + canonical(article)), "issues": [],
               "chars_without_spaces": chars, "editorial_attempts": 1, "length_exception_reason": reason}
@@ -201,6 +202,37 @@ class PublishTest(unittest.TestCase):
             with self.assertRaisesRegex(publish.PublishBlocked, "publish_at_invalid"):
                 publish.public_article(store, ARTICLE, owner_approved=True, publish_at=invalid)
         self.assertEqual(store.reads, [])
+
+    def test_cta_links_the_same_occurrence_in_word_transfer_and_rss_not_just_the_same_label(self):
+        from src.editorial_dzen_transfer import single_article_html
+        from src.editorial_subscription import approved_url
+        from html import escape
+
+        name = CHANNELS["legends"]
+        before = f"Вы читаете «{name}». Подпишитесь на «"
+        after = "», чтобы не пропустить продолжение."
+        final = before + name + after
+        target = approved_url("legends")
+        expected = f'<p>{escape(before)}<a href="{target}">{name}</a>{escape(after)}</p>'
+        good = packaged(final_paragraph=final)
+        result = publish.public_article(Store(good), ARTICLE, owner_approved=True)
+        self.assertIn(expected, result["body_html"])
+        single = single_article_html(good[PREFIX + "delivery/article.docx"], 7, channel="legends")
+        self.assertIn(expected, single.decode("utf-8"))
+
+        # Both packages have matching pins, the same visible text and the
+        # same destination. Only the linked occurrence in the DOCX changed.
+        with patch("src.editorial_package.split_cta", return_value=final.partition(name)):
+            misplaced = packaged.__wrapped__(final_paragraph=final)
+        for cached in (True, False):
+            data = dict(misplaced)
+            if not cached:
+                del data[PREFIX + "delivery/rss-article.json"]
+            snapshot = dict(data)
+            with self.subTest(cached=cached):
+                with self.assertRaisesRegex(publish.PublishBlocked, "subscription_link_invalid"):
+                    publish.public_article(Store(data), ARTICLE, owner_approved=True)
+                self.assertEqual(data, snapshot)
 
     def test_the_draft_cta_must_still_point_to_the_chosen_channel(self):
         with patch("src.editorial_rss_preflight.approved_url", return_value="https://dzen.ru/sciencebox"):
