@@ -365,13 +365,17 @@ class ArchiveDescriptionBindingTests(unittest.TestCase):
             page = {"ns": 6, "title": "File:Film One.webm", "imageinfo": [{"extmetadata": meta}]}
             with self.subTest(delta=delta), self.assertRaisesRegex(Blocked, "film_archive_rights_conflict"):
                 self.read(self.commons, {"query": {"pages": [page]}})
-        approved = {"license": "Public Domain Mark", "license_url": "https://creativecommons.org/publicdomain/mark/1.0/"}
+        approved = {"license": "Public Domain Mark", "license_url": "https://creativecommons.org/publicdomain/mark/1.0/",
+                    "asset_url": "https://archive.org/download/film-one/Full.mp4"}
+        files = [{"name": "Full.mp4", "size": "1700"}]
         data = {"identifier": "film-one", "title": "Film One", "mediatype": "movies", "description": self.description}
         for url in (None, "https://creativecommons.org/licenses/by/4.0/", "https://creativecommons.org/publicdomain/zero/1.0/"):
             with self.subTest(url=url), self.assertRaisesRegex(Blocked, "film_archive_rights_conflict"):
-                self.read(self.archive, {"metadata": {**data, "licenseurl": url}}, expected_rights=(approved,))
+                payload = {"metadata": {**data, "licenseurl": url}, "files": files}
+                self.read(self.archive, payload, expected_rights=(approved,))
         data["licenseurl"] = approved["license_url"]
-        self.assertIn(self.description, self.read(self.archive, {"metadata": data}, expected_rights=(approved,))["text"])
+        result = self.read(self.archive, {"metadata": data, "files": files}, expected_rights=(approved,))
+        self.assertIn(self.description, result["text"])
 
     def test_unstated_or_retired_link_cannot_bind_a_film_to_either_archive(self):
         from src.editorial_cinema import archive_film_identity

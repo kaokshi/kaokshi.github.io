@@ -6,7 +6,7 @@ import json
 from pathlib import Path
 import re
 import unicodedata
-from urllib.parse import unquote, urlencode, urlsplit
+from urllib.parse import quote, unquote, urlencode, urlsplit
 
 from .editorial_commons_images import PlainText
 from .editorial_memory import digest, read_json
@@ -30,6 +30,7 @@ SEARCHLIGHT_IMAGE_CDN = "cdn.craft.cloud"
 SEARCHLIGHT_MEDIA_ROOT = "/019dbb1d-e294-7306-bc26-5fd6f719e05c/assets/film/"
 COMMONS_DOMAINS = ("commons.wikimedia.org", "upload.wikimedia.org")
 ARCHIVE_DOMAINS = ("archive.org",)
+MAX_VIDEO_BYTES = 160_000_000
 WIFI = "https://wikimedia.org/api/rest_v1/metrics/pageviews/top/ru.wikipedia/all-access/"
 
 
@@ -185,8 +186,39 @@ def commons_video_rights(metadata):
     return {"license": label, "license_url": license_url}
 
 
+def archive_access_allowed(record):
+    if not isinstance(record, dict):
+        return False
+    for key in ("access-restricted-item", "is_dark", "private"):
+        if key in record and str(record[key]).strip().casefold() not in ("false", "0", "no"):
+            return False
+    return True
+
+
+def archive_movie_files(item, identifier):
+    """Eligible MP4s only. Two contradictory entries must not name the same download."""
+    files = item.get("files") if archive_access_allowed(item) else None
+    if not isinstance(files, list):
+        return []
+    sizes = {}
+    for entry in files:
+        name = entry.get("name") if isinstance(entry, dict) else None
+        if not isinstance(name, str) or not re.fullmatch(r"[^/\\\x00-\x1f]{1,230}\.mp4", name, re.I):
+            continue
+        if re.search(r"(?:excerpt|trailer|preview|\bpart 0*[1-9][0-9]*\b)", re.sub(r"[\s_.-]+", " ", name), re.I):
+            continue
+        digits = str(entry.get("size", "")).lstrip("0")
+        size = (int(digits) if 0 < len(digits) <= len(str(MAX_VIDEO_BYTES))
+                and digits.isascii() and digits.isdecimal() else 0)
+        if not archive_access_allowed(entry) or size > MAX_VIDEO_BYTES or sizes.get(name, size) != size:
+            size = 0
+        sizes[name] = size
+    return [(size, name, f"https://archive.org/download/{identifier}/{quote(name, safe='')}")
+            for name, size in sizes.items() if size]
+
+
 def internet_archive_rights(meta):
-    if not isinstance(meta, dict) or not isinstance(meta.get("licenseurl"), str):
+    if not archive_access_allowed(meta) or not isinstance(meta.get("licenseurl"), str):
         return None
     license_url = meta["licenseurl"].replace("http://", "https://").rstrip("/") + "/"
     labels = {"https://creativecommons.org/publicdomain/mark/1.0/": "Public Domain Mark",
@@ -236,8 +268,13 @@ def archive_source_record(url, *, expected_rights=()):
                 or metadata.get("mediatype") != "movies"):
             raise Blocked("film_archive_identity_conflict")
         rights = internet_archive_rights(metadata)
-        if not rights:
+        if not rights or not archive_access_allowed(data):
             raise Blocked("film_archive_rights_conflict")
+        if expected_rights:
+            allowed = {url for _, _, url in archive_movie_files(data, identifier)}
+            if any(not isinstance(row, dict) or not isinstance(row.get("asset_url"), str)
+                   or row["asset_url"] not in allowed for row in expected_rights):
+                raise Blocked("film_archive_asset_unavailable")
         title = metadata.get("title")
         if not isinstance(title, str) or not title.strip():
             raise Blocked("film_archive_description_missing")
