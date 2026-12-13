@@ -134,6 +134,8 @@ class _Sanitizer(HTMLParser):
 
     # -- HTMLParser interface ----------------------------------------
     def handle_starttag(self, tag, attrs):
+        if tag == "h1":
+            self.headings.append("open")
         if tag in VOID_TAGS:
             if tag == "img":
                 self._open(tag, attrs)
@@ -146,6 +148,8 @@ class _Sanitizer(HTMLParser):
         self.handle_starttag(tag, attrs)
 
     def handle_endtag(self, tag):
+        if tag == "h1":
+            self.headings.append("close")
         self._close(tag)
 
     def handle_data(self, data):
@@ -159,17 +163,18 @@ class _Sanitizer(HTMLParser):
         return "".join(self.parts)
 
 
-def sanitize_body(body_html):
-    """Return the body with only the elements Dzen renders.
-
-    Unsupported elements lose their tag but keep their text; the headline of
-    the article is returned separately so the caller can place it as an ``h1``.
-    """
+def _parse_body(body_html):
     if not isinstance(body_html, str) or not body_html.strip():
         raise FeedContractError("body_empty")
     parser = _Sanitizer()
     parser.feed(body_html)
     parser.close()
+    return parser
+
+
+def sanitize_body(body_html):
+    """Return the rendered body and image references in display order."""
+    parser = _parse_body(body_html)
     return parser.result(), parser.images
 
 
@@ -245,15 +250,15 @@ def headline_problem(title, body):
     return None
 
 
-def item_body(title, body_html):
-    """The `content:encoded` body of one item.
-
-    The headline is the first element of the body, because Dzen ignores the
-    `title` element of the item during conversion.
-    """
+def split_source_headline(title, body_html):
+    """Return whether the page already carries its title and the sanitized RSS remainder."""
     if not isinstance(title, str) or not title.strip():
         raise FeedContractError("title_missing")
-    sanitized, _ = sanitize_body(body_html)
+    parser = _parse_body(body_html)
+    # Auto-closing the sanitized feed must not disguise a broken source page.
+    if parser.headings not in ([], ["open", "close"]):
+        raise FeedContractError("headline_count_invalid")
+    sanitized = parser.result()
     # Legacy bodies have no embedded headline. Remove a leading one only
     # when its visible text agrees and no image, link or target would vanish.
     sanitized = sanitized.strip()
@@ -267,6 +272,16 @@ def item_body(title, body_html):
             raise FeedContractError("headline_anchor_referenced")
     if re.search(r"<h1(?=[\s/>])", sanitized):
         raise FeedContractError("headline_count_invalid")
+    return bool(heading), sanitized
+
+
+def item_body(title, body_html):
+    """The `content:encoded` body of one item.
+
+    The headline is the first element of the body, because Dzen ignores the
+    `title` element of the item during conversion.
+    """
+    _, sanitized = split_source_headline(title, body_html)
     sanitized, _ = add_contents_anchors(sanitized)
     if not sanitized:
         raise FeedContractError("body_empty")

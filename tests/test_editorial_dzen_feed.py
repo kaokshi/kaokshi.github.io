@@ -87,6 +87,8 @@ class DzenItemTest(unittest.TestCase):
 
     def test_a_conflicting_or_additional_source_heading_is_not_silently_deleted(self):
         for raw in ("<h1>Другой заголовок</h1><p>Текст</p>", "<p>Иное начало</p><h1>Заголовок статьи</h1>",
+                    "</h1><p>Лишнее закрытие.</p>", "<h1/> <p>Пустой заголовок.</p>",
+                    "<h1>Заголовок статьи</h1></h1><p>Текст</p>",
                     '<h1>Заголовок статьи<img src="/fixture.jpg" alt=""></h1><p>Текст</p>',
                     '<h1 id="head">Заголовок статьи</h1><p><a href="#head">Наверх</a></p>',
                     '<h1>Заголовок статьи</h1><h1 id="extra">Другая статья</h1><p>Текст</p>'):

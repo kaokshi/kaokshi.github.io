@@ -31,7 +31,10 @@ class WebsiteTest(unittest.TestCase):
         title = 'Fixture & "title"'
         text = "<p>Unique synthetic paragraph.</p>"
         for heading in ("", "<h1>Fixture &amp; &quot;title&quot;</h1>",
-                        '  <H1 id="embedded">Fixture &amp; <em>"title"</em></H1>'):
+                        '  <H1 id="embedded">Fixture &amp; <em>"title"</em></H1>',
+                        '<h1><b>F</b>ixture &amp; "t<i>it</i>le"</h1>',
+                        '<!-- lead --><h1>Fixture &amp; "title"</h1>',
+                        '<section><h1>Fixture &amp; "title"</h1></section>'):
             original = heading + text
             record = {"channel": "science", "slug": "fixture",
                       "title": title, "date": now, "path": "/science/fixture/",
@@ -45,6 +48,33 @@ class WebsiteTest(unittest.TestCase):
                 self.assertIn(heading or "<h1>Fixture &amp; &quot;title&quot;</h1>", page)
                 self.assertIn('<div class="article-body">' + original + '</div>', page)
                 self.assertEqual(record["body_html"], original)
+
+    def test_conflicting_headlines_do_not_drop_a_valid_sibling_or_mutate_its_body(self):
+        import json
+        import tempfile
+        from unittest.mock import patch
+
+        now = datetime(2100, 1, 1, tzinfo=timezone.utc)
+        common = {"channel": "science", "title": "Лёд", "status": "approved",
+                  "publication_authorized": True, "release_hold": False,
+                  "editorial_reviewed": True, "rights_reviewed": True,
+                  "publish_at": "2099-01-01T00:00:00+03:00", "ai_reviewed": True,
+                  "ai_checks": [{"provider": provider, "status": "completed", "report_ref": "fixture"}
+                                for provider in ("modernbert", "lightgbm", "transformer", "ai_accent_detector")]}
+        good = "<h1><strong>Л</strong>ёд</h1>" + body(3100)
+        examples = {"good-item": good, "legacy-item": body(3100),
+                    "wrong-item": "<h1>Снег</h1>" + body(3100),
+                    "extra-item": "<h1>Лёд</h1>" + good,
+                    "broken-item": "</h1>" + body(3100)}
+        with tempfile.TemporaryDirectory() as directory:
+            folder = Path(directory)
+            for slug, raw in examples.items():
+                (folder / (slug + ".json")).write_text(json.dumps({**common, "slug": slug, "body_html": raw}))
+            with patch.object(build, "ARTICLES", folder), patch.object(build, "article_assets_match", return_value=True), \
+                    patch.object(build, "config", return_value=({"publication_enabled": True}, "https://example.com")):
+                posts = build.read_posts(now)
+        self.assertEqual({p["slug"]: p["body_html"] for p in posts},
+                         {"good-item": good, "legacy-item": examples["legacy-item"]})
 
     def test_listing_and_meta_use_the_same_real_intro_without_title_contents_or_credit(self):
         import tempfile
