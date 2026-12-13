@@ -155,7 +155,8 @@ def supplement(session, registry, pending, *, fetch=None):
     transport = fetch or request
     failures = (Blocked, KeyError, TypeError, AttributeError, IndexError, ValueError, OSError)
 
-    stopped = set()
+    shared = getattr(session, "shared_asset", None)
+    stopped = shared.stopped if isinstance(shared, CinemaAssets) else set()
 
     def bounded(url, domains, **kwargs):
         left = deadline - monotonic()
@@ -232,7 +233,7 @@ def supplement(session, registry, pending, *, fetch=None):
         def read(path):
             return staged[path] if path in staged else session.shared_asset(path)
 
-        assets = CinemaAssets(read, session.shared_asset.press)
+        assets = CinemaAssets(read, session.shared_asset.press, stopped=stopped)
 
         def usable():
             return has_usable_stills(film, {qid: entry}, private_read=assets, minimum=MINIMUM,

@@ -21,7 +21,8 @@ from .editorial_routerai_diagrams import (ASTEROID_SOURCE, CAVE_SOURCE, COMET_SO
 from .editorial_images import ImageIndex, commons_photos, decode_candidate, duplicate_reason, warm_visual_matcher
 from .editorial_cinema import (CINEMA_GALLERY_ROUNDS, CREATOR_RECOVERY_ARTICLE, CREATOR_STUDIO_GALLERY,
                                MIN_RELEASE_YEAR, PREFERRED_RELEASE_YEARS, eligible_year,
-                               creator_studio_registry, evidence as film_evidence, fetch_still, has_usable_stills, registered_stills, still_candidates)
+                               creator_studio_registry, evidence as film_evidence, fetch_still, has_usable_stills, registered_stills,
+                               still_candidates, still_routes)
 from .editorial_layout import arrange
 from .editorial_memory import digest
 from .editorial_no_repeat import normalize, topic_duplicate_reason, words
@@ -740,8 +741,21 @@ def unique_stills(rows):
     return result
 
 
+def gallery_pool(rows):
+    """Preserve the 24-record budget; alternatives never displace a distinct frame."""
+    primary = unique_stills(rows)[:24]
+    if len(primary) == 24:
+        return primary
+    groups = still_routes(rows)
+    alternatives = [row for routes in groups.values() for row in routes[1:]]
+    return primary + alternatives[:24 - len(primary)]
+
+
 def cached_still(cache, film, row, private_read):
-    key = ("still", film["qid"], film["year"], row["sha256"])
+    # Reuse pixels and scores by SHA, but never proof or a failure across
+    # registrations. An alternate must pass fetch_still on its own merits.
+    proof = digest(json.dumps([film.get("original_title"), row], sort_keys=True))
+    key = ("still", film["qid"], film["year"], row["sha256"], proof)
     if key not in cache:
         try:
             cache[key] = fetch_still(row, film, private_read=private_read)
@@ -750,15 +764,23 @@ def cached_still(cache, film, row, private_read):
     return cache[key]
 
 
+def first_available_still(cache, film, routes, private_read):
+    for row in routes:
+        fetched = cached_still(cache, film, row, private_read)
+        if fetched is not None:
+            return fetched
+    return None
+
+
 def ranked_film_stills(cache, film, rows, subject, private_read):
     ranked = []
-    for row in unique_stills(rows):
-        fetched = cached_still(cache, film, row, private_read)
+    for sha, routes in still_routes(rows).items():
+        fetched = first_available_still(cache, film, routes, private_read)
         if fetched is None:
             continue
         raw, meta = fetched
-        key = ("score", film["qid"], film["year"], row["sha256"], subject)
-        image_key = ("decoded", film["qid"], film["year"], row["sha256"])
+        key = ("score", film["qid"], film["year"], sha, subject)
+        image_key = ("decoded", film["qid"], film["year"], sha)
         if key not in cache:
             try:
                 if image_key not in cache:
@@ -775,17 +797,16 @@ def warm_gallery_scores(cache, film, pools, private_read):
     """Score each verified image against all its missing subjects in one forward pass."""
     candidates = {}
     for subject, rows in pools:
-        for row in unique_stills(rows):
-            sha = row["sha256"]
-            entry = candidates.setdefault(sha, (row, []))
+        for sha, routes in still_routes(rows).items():
+            entry = candidates.setdefault(sha, (routes, []))
             key = ("score", film["qid"], film["year"], sha, subject)
             if key not in cache and subject not in entry[1]:
                 entry[1].append(subject)
-    for sha, (row, subjects) in candidates.items():
+    for sha, (routes, subjects) in candidates.items():
         # A single label gains nothing from batching; the ordinary ranker handles it.
         if len(subjects) < 2:
             continue
-        fetched = cached_still(cache, film, row, private_read)
+        fetched = first_available_still(cache, film, routes, private_read)
         if fetched is None:
             continue
         image_key = ("decoded", film["qid"], film["year"], sha)
@@ -1179,7 +1200,7 @@ def cinema_gallery_recovery(spend, checkpoints, article, title, film, registry, 
                             "heading": section.get("heading", title)})
             pool = [row for row in still_candidates(scenes[slot], film, registry)
                     if row["sha256"] not in accepted]
-            pools.append((scenes[slot]["subject"], unique_stills(pool)[:24]))
+            pools.append((scenes[slot]["subject"], gallery_pool(pool)))
         # Only new galleries are batched. Frozen galleries and their paid inputs
         # continue to replay exactly as recorded.
         warm_gallery_scores(cache, film, pools, checkpoints.shared_asset)
@@ -1811,11 +1832,12 @@ def illustrate(spend, save, report, channel, article, title, visual, scenes, ind
         unused_stills = ([row for row in still_candidates(scene, film, film_registry)
                           if row["sha256"] not in {image["original_sha256"] for image in previous_images}]
                          if film else [])
-        unused_stills = unique_stills(unused_stills) if film else []
         if gallery_stills is not None:
+            # The frozen gallery pins pixels, never permission to substitute
+            # another frame. Only registered paths to that exact SHA survive.
             chosen = gallery_stills[slot]
-            unused_stills = [chosen] if chosen["sha256"] not in {
-                image["original_sha256"] for image in previous_images} else []
+            unused_stills = [row for row in unused_stills if row["sha256"] == chosen["sha256"]]
+            unused_stills.sort(key=lambda row: row != chosen)
         film_candidates = None
         diagram_alternative = (scene_diagram_replacement(scene, records)
                                if scene["kind"] == "diagram" and assigned_assets is None else None)
