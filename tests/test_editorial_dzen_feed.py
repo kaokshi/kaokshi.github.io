@@ -199,6 +199,71 @@ class DzenItemTest(unittest.TestCase):
 
 
 class SiteFeedTest(unittest.TestCase):
+    def checked_post(self, folder):
+        from hashlib import sha256
+        files = [f"content/assets/science/{NS}/image-{n:02d}.jpg" for n in range(7)]
+        sources = []
+        for n, name in enumerate(files):
+            raw = _jpeg(1440 + n, 810)
+            target = folder / name
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(raw)
+            sources.append({"file": name, "path": name.removeprefix("content"),
+                            "size": [1440 + n, 810], "sha256": sha256(raw).hexdigest()})
+        post = {"channel": "science", "slug": "fixture", "path": "/science/fixture/",
+                "date": datetime(2026, 12, 7, tzinfo=timezone.utc), "title": "Заголовок статьи",
+                "body_html": body(), "image_files": files, "image_sources": sources}
+        self.assertTrue(build.article_assets_match(post))
+        return post
+
+    def test_same_size_image_change_after_approval_stops_before_pages_or_feeds(self):
+        import tempfile
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory() as directory:
+            folder, output = Path(directory), Path(directory) / "site"
+            with patch.object(build, "BASE", folder), patch.object(build, "OUT", output), \
+                    patch.object(build, "config", return_value=({}, "https://example.com")):
+                post = self.checked_post(folder)
+                path = folder / post["image_files"][3]
+                raw = path.read_bytes()
+                changed = raw[:-5] + bytes([raw[-5] ^ 1]) + raw[-4:]
+                self.assertEqual(feed.jpeg_size(changed), feed.jpeg_size(raw))
+                path.write_bytes(changed)
+                with patch.object(build, "read_posts", return_value=[post]), \
+                        self.assertRaisesRegex(ValueError, "publication_image_changed"):
+                    build.build(now=post["date"])
+                self.assertFalse((output / "index.html").exists())
+                self.assertFalse((output / "feeds").exists())
+                self.assertFalse((output / post["image_files"][3].removeprefix("content/")).exists())
+
+    def test_both_rss_cover_lengths_and_staged_file_use_the_same_verified_bytes(self):
+        import tempfile
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory() as directory:
+            folder, output = Path(directory), Path(directory) / "site"
+            with patch.object(build, "BASE", folder), patch.object(build, "OUT", output), \
+                    patch.object(build, "config", return_value=({}, "https://example.com")):
+                post = self.checked_post(folder)
+                cover = post["image_files"][0]
+                before = (folder / cover).read_bytes()
+                write = build.write
+
+                def change_after_measurement(path, data):
+                    if path.name == "styles.css":
+                        (folder / cover).write_bytes(before + b"changed")
+                    write(path, data)
+
+                self.assertEqual(build.image_widths([post])["/" + cover.removeprefix("content/")], 1440)
+                self.assertFalse(output.exists())
+                with patch.object(build, "read_posts", return_value=[post]), \
+                        patch.object(build, "write", side_effect=change_after_measurement):
+                    build.build(now=post["date"])
+                self.assertNotEqual((folder / cover).read_bytes(), before)
+                self.assertEqual((output / cover.removeprefix("content/")).read_bytes(), before)
+                for key in ("science", "all"):
+                    item = ET.parse(output / "feeds" / f"{key}.xml").find("channel/item")
+                    self.assertEqual(item.find("enclosure").get("length"), str(len(before)))
+
     def test_the_built_feed_carries_the_dzen_elements(self):
         import json
         import tempfile
