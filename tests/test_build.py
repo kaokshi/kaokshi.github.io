@@ -127,8 +127,24 @@ class WebsiteTest(unittest.TestCase):
         post = {"body_html": ignored, "title": "title-canary", "description": "metadata-canary",
                 "markdown": "# private-canary", "caption": "caption-canary", "source": "source-canary"}
         self.assertEqual(build.web_preview(post), "")
+        self.assertEqual(build.description_of(post), "")
         post["body_html"] += '<p>Public <strong>intro</strong><span hidden>secret-canary</span>.</p>'
         self.assertEqual(build.web_preview(post), "Public intro.")
+        self.assertEqual(build.description_of(post), "Public intro.")
+
+    def test_feed_intro_keeps_the_section_and_paragraphs_not_the_contents_or_credit(self):
+        for contents in ('<h2 class="toc">Оглавление</h2><p>TOC</p>',
+                         '<h2><strong>Оглавление</strong></h2><ol><li>TOC</li></ol>',
+                         '<h2>Оглавление</h2><ul><li><a href="#intro">TOC</a></li></ul>'):
+            original = ('<H1 id="embedded">Название</H1>' + contents
+                        + '<figure><img alt="Alt"><figcaption>Подпись</figcaption></figure>'
+                        + '<h2 id="intro">Раздел</h2><p>Ц<em>е</em>лое &amp; часть.</p><p>Далее.</p>')
+            post = {"body_html": original}
+            with self.subTest(contents=contents):
+                self.assertEqual(build.description_of(post), "Раздел Целое & часть. Далее.")
+                self.assertEqual(build.web_preview(post), "Целое & часть.")
+                self.assertEqual(post["body_html"], original)
+        self.assertEqual(build.description_of({"body_html": "<p>" + "я" * 330 + "</p>"}), "я" * 320)
 
     def test_build_produces_three_valid_rss(self):
         build.build(datetime(2026,11,19,tzinfo=timezone.utc))
