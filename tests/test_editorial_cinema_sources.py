@@ -1064,7 +1064,9 @@ class FreshArchiveQueueTests(unittest.TestCase):
                        license="Public domain", license_url="https://commons.wikimedia.org/wiki/Commons:Licensing#Public_domain")
         meta = {"ImageDescription": {"value": "Synthetic description of the separate second film."},
                 "LicenseShortName": {"value": "Public domain"}}
-        commons_doc = {"query": {"pages": [{"ns": 6, "title": "File:Second.webm", "imageinfo": [{"extmetadata": meta}]}]}}
+        info = {"url": commons["stills"][0]["asset_url"], "descriptionurl": commons["source_page"],
+                "size": 5000, "mime": "video/webm", "extmetadata": meta}
+        commons_doc = {"query": {"pages": [{"ns": 6, "title": "File:Second.webm", "imageinfo": [info]}]}}
         docs = {"commons.wikimedia.org": commons_doc, "archive.org": archive_doc}
         for refused, available in ((archive, commons), (commons, archive)):
             host = urlsplit(refused["source_page"]).hostname

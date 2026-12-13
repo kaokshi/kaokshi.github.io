@@ -8,7 +8,7 @@ import re
 import unicodedata
 from urllib.parse import quote, unquote, urlencode, urlsplit
 
-from .editorial_commons_images import PlainText
+from .editorial_commons_images import PlainText, asset_url_ok
 from .editorial_memory import digest, read_json
 from .editorial_no_repeat import cinema_search_key, normalize
 from .editorial_http import Blocked, ProviderError, check_url, request
@@ -29,6 +29,7 @@ SEARCHLIGHT_PRESS = "press.searchlightpictures.com"
 SEARCHLIGHT_IMAGE_CDN = "cdn.craft.cloud"
 SEARCHLIGHT_MEDIA_ROOT = "/019dbb1d-e294-7306-bc26-5fd6f719e05c/assets/film/"
 COMMONS_DOMAINS = ("commons.wikimedia.org", "upload.wikimedia.org")
+COMMONS_MOVIE_FIELDS = "url|size|mime|extmetadata"
 ARCHIVE_DOMAINS = ("archive.org",)
 MAX_VIDEO_BYTES = 160_000_000
 WIFI = "https://wikimedia.org/api/rest_v1/metrics/pageviews/top/ru.wikipedia/all-access/"
@@ -181,6 +182,38 @@ def archive_film_identity(qid, film, get_json=fetch_json):
                                                "text": text, "kind": "structured_catalogue"}]}
 
 
+def _commons_movie_path(url, host):
+    if not asset_url_ok(url):
+        return ""
+    link = urlsplit(url)
+    if link.hostname != host or link.query or link.fragment:
+        return ""
+    try:
+        return unquote(link.path, errors="strict").replace(" ", "_")
+    except ValueError:
+        return ""
+
+
+def matching_commons_movie(filename, page, item, *, expected_rights=()):
+    """Bind the title, file page and exact original upload, including a re-read of a selected video."""
+    expected = filename.replace(" ", "_")
+    title = page.get("title")
+    types = {"webm": ("video/webm",), "ogv": ("video/ogg", "application/ogg"), "mp4": ("video/mp4",)}
+    if (page.get("ns") != 6 or "missing" in page or "invalid" in page or not isinstance(title, str)
+            or title.replace(" ", "_") != "File:" + expected
+            or item.get("mime") not in types.get(filename.rsplit(".", 1)[-1].lower(), ())
+            or type(item.get("size")) is not int or not 0 < item["size"] <= MAX_VIDEO_BYTES):
+        return False
+    commons, upload = COMMONS_DOMAINS
+    page_path = _commons_movie_path(item.get("descriptionurl"), commons)
+    upload_path = _commons_movie_path(item.get("url"), upload)
+    match = re.fullmatch(r"/wikipedia/commons/[0-9a-f]/[0-9a-f]{2}/([^/]+)", upload_path, re.I)
+    if not match or match[1] != expected or page_path != "/wiki/File:" + expected:
+        return False
+    return all(isinstance(row, dict) and _commons_movie_path(row.get("asset_url"), upload) == upload_path
+               for row in expected_rights)
+
+
 def commons_video_rights(metadata):
     fields = ("LicenseShortName", "LicenseUrl", "Restrictions", "AttributionRequired")
     if not isinstance(metadata, dict) or any(
@@ -264,7 +297,8 @@ def archive_source_record(url, *, expected_rights=()):
     property_id, identifier = _archive_reference(url)
     if property_id == "P10":
         params = urlencode({"action": "query", "titles": "File:" + identifier,
-                            "prop": "imageinfo", "iiprop": "extmetadata", "formatversion": 2, "format": "json"})
+                            "prop": "imageinfo", "iiprop": COMMONS_MOVIE_FIELDS if expected_rights else "extmetadata",
+                            "formatversion": 2, "format": "json"})
         raw, data = _archive_response("https://commons.wikimedia.org/w/api.php?" + params, COMMONS_DOMAINS, 1_000_000)
         query = data.get("query")
         pages = query.get("pages") if isinstance(query, dict) else None
@@ -276,6 +310,8 @@ def archive_source_record(url, *, expected_rights=()):
                 or title.replace("_", " ") != "File:" + identifier.replace("_", " ")
                 or not isinstance(info, list) or len(info) != 1 or not isinstance(info[0], dict)):
             raise Blocked("film_archive_identity_conflict")
+        if expected_rights and not matching_commons_movie(identifier, entry, info[0], expected_rights=expected_rights):
+            raise Blocked("film_archive_asset_unavailable")
         metadata = info[0].get("extmetadata")
         rights = commons_video_rights(metadata)
         if not rights:

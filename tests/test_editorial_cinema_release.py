@@ -348,6 +348,24 @@ class ArchiveDescriptionBindingTests(unittest.TestCase):
             with self.subTest(pages=pages), self.assertRaisesRegex(Blocked, "film_archive_identity_conflict"):
                 self.read(self.commons, {"query": {"pages": pages}})
 
+    def test_selected_commons_frames_must_all_point_to_the_rechecked_original(self):
+        asset = "https://upload.wikimedia.org/wikipedia/commons/a/a1/Film_One.webm"
+        info = {"url": asset, "descriptionurl": self.commons, "size": 1200, "mime": "video/webm",
+                "extmetadata": {"ImageDescription": {"value": self.description},
+                                "LicenseShortName": {"value": "Public domain"}}}
+        page = {"ns": 6, "title": "File:Film One.webm", "imageinfo": [info]}
+        payload = {"query": {"pages": [page]}}
+        row = {"license": "Public domain", "asset_url": asset,
+               "license_url": "https://commons.wikimedia.org/wiki/Commons:Licensing#Public_domain"}
+        equivalent = {**row, "asset_url": asset.replace("_", "%20")}
+        result = self.read(self.commons, payload, expected_rights=[row, equivalent])
+        self.assertIn(self.description, result["text"])
+        for bad in (None, asset.replace("One", "Two"), asset.replace("/a/a1/", "/b/b2/"),
+                    asset.replace("upload.", "commons."), asset + "?preview=1", asset + "#other"):
+            with self.subTest(bad=bad), self.assertRaisesRegex(Blocked, "film_archive_asset_unavailable"):
+                rows = [row] * 6 + [{**row, "asset_url": bad}]
+                self.read(self.commons, payload, expected_rights=rows)
+
     def test_archive_description_requires_matching_movie_identifier(self):
         data = {"identifier": "film-one", "title": "Film One", "mediatype": "movies",
                 "licenseurl": "https://creativecommons.org/publicdomain/mark/1.0/",
