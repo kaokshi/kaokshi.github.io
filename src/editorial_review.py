@@ -227,6 +227,20 @@ def sources(urls, domains, *, text_limit=15_000, reader=None):
     return records
 
 
+def distinct_science_bodies(records):
+    """Two URLs for the exact same response do not corroborate each other.
+
+    Only count documents actually in the writer's three-source window. This
+    checks response identity, not editorial independence or factual accuracy.
+    """
+    hashes = set()
+    for row in records[:3]:
+        sha = row.get("body_sha256")
+        if row.get("status") == "accessible" and isinstance(sha, str) and re.fullmatch(r"[a-fA-F0-9]{64}", sha):
+            hashes.add(sha.lower())
+    return len(hashes) >= 2
+
+
 def source_context(records):
     available = [(i, row) for i, row in enumerate(records, 1) if row["status"] == "accessible"][:3]
     return "\n\n".join(f"S{i} {row['url']}\n{row['text'][:2000]}" for i, row in available)

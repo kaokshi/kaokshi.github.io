@@ -23,7 +23,7 @@ from .editorial_commons_images import asset_url_ok
 from .editorial_http import Blocked, ProviderError, request
 from .editorial_images import commons_photos
 from .editorial_memory import digest
-from .editorial_review import ExtractSource, source_reader, sources
+from .editorial_review import ExtractSource, distinct_science_bodies, source_reader, sources
 from .editorial_routerai_two_articles import photo_queries
 
 DOMAINS = "config/editorial_production.json"
@@ -159,7 +159,7 @@ def fetch(url, domains):
 def candidate_records(urls, domains, *, reader=None):
     """Verify the primary sources exactly the way an article would."""
     records = sources(urls, domains, reader=reader)
-    if len(records) < 2 or any(row["status"] != "accessible" for row in records):
+    if any(row["status"] != "accessible" for row in records) or not distinct_science_bodies(records):
         raise ValueError("science_primary_sources_unavailable")
     return records
 
@@ -226,7 +226,7 @@ def build_candidates(domains, source_list=SOURCES, photos=photo_candidates, fetc
         # unanswered source through.
         if (not isinstance(records, list) or len(records) != len(urls)
                 or any(not isinstance(row, dict) or row.get("status") != "accessible" for row in records)
-                or [row.get("url") for row in records] != urls):
+                or [row.get("url") for row in records] != urls or not distinct_science_bodies(records)):
             continue
         try:
             raw = reader(entry["url"]) if reader else fetch_page(entry["url"], domains)
