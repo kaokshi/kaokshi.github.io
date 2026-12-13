@@ -134,6 +134,16 @@ def internet_archive_video(identifier):
             "license_url": license_url}
 
 
+def _archive_selection(frames, decoded):
+    if len(frames) < MIN_ARCHIVE_FRAMES:
+        # A rejected neighbour may be part of a complete set even when
+        # an early frame blocks it. Reuse only already decoded frames.
+        selected = distinct_still_indices([item[1] for item in decoded], MIN_ARCHIVE_FRAMES)
+        if selected:
+            return [decoded[i] for i in selected]
+    return frames
+
+
 def video_frames(video, run=subprocess.run):
     from imagehash import phash
 
@@ -153,11 +163,22 @@ def video_frames(video, run=subprocess.run):
         frames, seen, decoded = [], [], []
         for fraction in range(6, 95, 4):
             timestamp = round(duration * fraction / 100, 2)
-            output = run(["ffmpeg", "-v", "error", "-nostdin", "-protocol_whitelist", "file,pipe",
-                          "-threads", "1", "-ss", str(timestamp), "-i", str(source), "-map", "0:v:0",
-                          "-frames:v", "1", "-vf", "scale=960:-2:force_original_aspect_ratio=decrease",
-                          "-threads", "1", "-f", "image2pipe", "-c:v", "mjpeg", "pipe:1"],
-                         check=True, capture_output=True, timeout=10).stdout
+            try:
+                output = run(["ffmpeg", "-v", "error", "-nostdin", "-protocol_whitelist", "file,pipe",
+                              "-threads", "1", "-ss", str(timestamp), "-i", str(source), "-map", "0:v:0",
+                              "-frames:v", "1", "-vf", "scale=960:-2:force_original_aspect_ratio=decrease",
+                              "-threads", "1", "-f", "image2pipe", "-c:v", "mjpeg", "pipe:1"],
+                             check=True, capture_output=True, timeout=10).stdout
+            except subprocess.CalledProcessError as exc:
+                # A later frame can be unreadable even when a complete set
+                # was already decoded. Stop here: no retry, no failed output.
+                # Timeouts, signals and unexpected exit codes still fail closed.
+                if exc.returncode != 1 or len(decoded) < MIN_ARCHIVE_FRAMES:
+                    raise
+                selected = _archive_selection(frames, decoded)
+                if len(selected) < MIN_ARCHIVE_FRAMES:
+                    raise
+                return selected
             try:
                 image, _ = decode_candidate(output)
             except (ValueError, OSError):
@@ -170,13 +191,7 @@ def video_frames(video, run=subprocess.run):
                 continue
             seen.append(signature)
             frames.append(frame)
-        if len(frames) < MIN_ARCHIVE_FRAMES:
-            # Reuse the same 23 probes. A rejected neighbour may be part
-            # of a complete set even when an early frame blocks it.
-            selected = distinct_still_indices([item[1] for item in decoded], MIN_ARCHIVE_FRAMES)
-            if selected:
-                return [decoded[i] for i in selected]
-        return frames
+        return _archive_selection(frames, decoded)
 
 
 def authorized_archives(qid, source, identity):

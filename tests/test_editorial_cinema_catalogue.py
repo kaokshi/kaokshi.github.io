@@ -1,5 +1,6 @@
 """Offline fixtures for privately registering and retrieving archive footage."""
 import json
+import subprocess
 from random import Random
 from types import SimpleNamespace
 import unittest
@@ -34,7 +35,7 @@ class ArchiveSourceRecoveryTests(unittest.TestCase):
     def frames(data):
         return [(100 + n, str(n), data + bytes([n])) for n in range(12)]
 
-    def extract_probes(self, hashes):
+    def extract_probes(self, hashes, *, stop_after=None, error=None):
         # Exercise the actual probe loop in the standard-library-only CI job.
         class Signature(int):
             def __sub__(self, other):
@@ -51,14 +52,42 @@ class ArchiveSourceRecoveryTests(unittest.TestCase):
 
         self.assertEqual(len(hashes), 23)
         video = {"streams": [{"width": 960, "height": 540}], "format": {"duration": "300"}}
-        run = Mock(side_effect=[SimpleNamespace(stdout=json.dumps(video).encode())] +
-                   [SimpleNamespace(stdout=bytes([i])) for i in range(len(hashes))])
-        with patch.dict("sys.modules", {"imagehash": SimpleNamespace(phash=lambda image: image)}), \
-                patch.object(catalogue, "decode_candidate", side_effect=decode) as decoder:
-            result = catalogue.video_frames(b"fixture", run=run)
-        self.assertEqual(run.call_count, 24)
-        self.assertEqual(decoder.call_count, 23)
-        return result
+        probes = [SimpleNamespace(stdout=bytes([i])) for i in range(len(hashes))]
+        if error is not None:
+            probes[stop_after] = error
+        run = Mock(side_effect=[SimpleNamespace(stdout=json.dumps(video).encode()), *probes])
+        with (patch.dict("sys.modules", {"imagehash": SimpleNamespace(phash=lambda image: image)}),
+              patch.object(catalogue, "decode_candidate", side_effect=decode) as decoder):
+            try:
+                return catalogue.video_frames(b"fixture", run=run)
+            finally:
+                self.assertEqual(run.call_count, 24 if error is None else stop_after + 2)
+                self.assertEqual(decoder.call_count, 23 if error is None else stop_after)
+
+    def test_late_probe_failure_keeps_a_complete_verified_prefix_without_retry(self):
+        random = Random(401)
+        independent = [random.getrandbits(64) for _ in range(23)]
+        alternative = [0, 0x0F, 0x3F0] + independent[:20]
+        for hashes, good, start in ((independent, 12, 0), (independent, 17, 0), (alternative, 13, 1)):
+            with self.subTest(good=good):
+                failure = subprocess.CalledProcessError(1, "ffmpeg", output=b"untrusted partial image")
+                frames = self.extract_probes(hashes, stop_after=good, error=failure)
+                self.assertEqual(frames, [(18 + 12 * i, f"{hashes[i]:016x}", bytes([i]))
+                                          for i in range(start, good)])
+
+    def test_short_or_duplicate_prefix_and_abnormal_termination_still_abort(self):
+        random = Random(402)
+        independent = [random.getrandbits(64) for _ in range(23)]
+        for hashes, good, error in (
+                (independent, 11, subprocess.CalledProcessError(1, "ffmpeg")),
+                (independent[:11] + [None] * 12, 20, subprocess.CalledProcessError(1, "ffmpeg")),
+                (independent[:11] + [independent[0] ^ 0x3F] * 12, 21, subprocess.CalledProcessError(1, "ffmpeg")),
+                (independent, 16, subprocess.CalledProcessError(-9, "ffmpeg")),
+                (independent, 16, subprocess.CalledProcessError(2, "ffmpeg")),
+                (independent, 16, subprocess.TimeoutExpired("ffmpeg", 10))):
+            with self.subTest(good=good, error=error), self.assertRaises(type(error)) as raised:
+                self.extract_probes(hashes, stop_after=good, error=error)
+            self.assertIs(raised.exception, error)
 
     def test_archive_rescues_twelve_compatible_frames_and_keeps_timestamp_hash_and_pixels_bound(self):
         random = Random(400)
