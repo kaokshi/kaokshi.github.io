@@ -138,3 +138,39 @@ jobs:
           TELEGRAM_OWNER_ID: ${{ github.ref == 'refs/heads/main' && secrets.TELEGRAM_OWNER_ID || '' }}
           HF_HUB_DISABLE_XET: '1'
         run: python -u telegram-control/production_runner.py
+
+
+  release-due:
+    # Reuse the existing 15-minute tick. This job is independent of paid
+    # production, so a failed provider call cannot prevent a ready release.
+    if: github.repository == 'kaokshi/kaokshi.github.io' && github.ref == 'refs/heads/main' && github.event_name == 'schedule' && vars.ZEN_CORE_INTAKE_SCHEDULE_ENABLED == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Check explicit owner launch flags
+        id: release
+        run: |
+          python - <<'PY' >> "$GITHUB_OUTPUT"
+          import json
+          from pathlib import Path
+          from datetime import datetime, timezone
+          from src.editorial_release_schedule import active_channels
+          site = json.loads(Path("config/site.json").read_bytes())
+          policy = json.loads(Path("config/ai_revision_policy.json").read_bytes())
+          enabled = bool(active_channels(site, policy, datetime.now(timezone.utc)))
+          print("enabled=" + ("true" if enabled else "false"))
+          PY
+      - name: Request one bounded release batch
+        if: steps.release.outputs.enabled == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow run zen-core-auto-rss-release.yml --ref main
