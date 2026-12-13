@@ -27,8 +27,6 @@ def due_articles(snapshot, site, policy, existing, *, now=None):
     if not channels:
         return []
     boundary = gate.parse_timestamp(policy["future_rss_delivery"]["owner_launch_at"])
-    earliest = int(boundary.timestamp() * 1000)
-    latest = int(now.timestamp() * 1000)
     transferred = {row.get("publish_source", {}).get("article") for row in existing}
     candidates = {}
     for job in snapshot.get("jobs", []):
@@ -40,7 +38,7 @@ def due_articles(snapshot, site, policy, existing, *, now=None):
             due = gate.parse_timestamp(job.get("releaseAt"))
         except gate.PreflightBlocked:
             continue
-        if due > now:
+        if not boundary <= due <= now:
             continue
         for article in job.get("articles", []):
             ident = article.get("id")
@@ -53,8 +51,11 @@ def due_articles(snapshot, site, policy, existing, *, now=None):
                    or any(v != "passed" for v in stages.get(name, {}).get("checks", {}).values())
                    for name in gate.STAGES):
                 continue
-            completed = stages["package"].get("firstRecordedAt")
-            if type(completed) is int and earliest <= completed <= latest:
+            try:
+                completed = gate.completion_time(stages["package"].get("firstRecordedAt"))
+            except gate.PreflightBlocked:
+                continue
+            if boundary <= completed <= now:
                 candidates[ident] = (due, completed, ident)
     # Failed evidence candidates are left unchanged; later candidates are
     # still inspected. No paid or production attempt is made by this loop.

@@ -9,7 +9,8 @@ import hashlib
 import json
 import re
 from pathlib import Path
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
+from zoneinfo import ZoneInfo
 
 REQUIRED_DETECTORS = frozenset({"modernbert", "lightgbm", "transformer", "ai_accent_detector"})
 REQUIRED_QA = frozenset({"model_a", "language_tool", "editorial", "facts", "image_review", "rights"})
@@ -80,17 +81,23 @@ def document_text_hash(word):
     return sha(text.encode("utf-8"))
 
 
-def quality_evidence(store, prefix, channel, wanted):
+def quality_evidence(store, prefix, channel, wanted, *, pin=None):
     """Only content-addressed QA for the exact canonical text counts."""
     from .editorial_channels import genre
     kind = genre(channel)
     if kind not in {"science", "legends", "cinema"}:
         raise PreflightBlocked("channel_unknown")
-    listing = getattr(store, "list", None)
-    if not callable(listing):
-        raise PreflightBlocked("quality_evidence_missing")
+    if pin is not None:
+        if not isinstance(pin, str) or not HEX.fullmatch(pin):
+            raise PreflightBlocked("review_pin_invalid")
+        paths = [prefix + "quality/" + pin + ".json"]
+    else:
+        listing = getattr(store, "list", None)
+        if not callable(listing):
+            raise PreflightBlocked("quality_evidence_missing")
+        paths = sorted(listing(prefix + "quality/"))
     valid = []
-    for path in sorted(listing(prefix + "quality/")):
+    for path in paths:
         if not re.fullmatch(re.escape(prefix + "quality/") + r"[0-9a-f]{64}\.json", path):
             continue
         raw = read_bytes(store, path, "quality_evidence_missing")
@@ -133,8 +140,31 @@ def parse_timestamp(value):
         if dt.tzinfo is None:
             raise ValueError("timezone_required")
         return dt.astimezone(timezone.utc)
-    except ValueError as exc:
+    except (ValueError, OverflowError) as exc:
         raise PreflightBlocked("launch_boundary_invalid") from exc
+
+
+def scheduled_time(article):
+    """UTC instant encoded by the Moscow scheduler; one item per slot."""
+    match = re.fullmatch(r"scheduled:(science|legends|cinema):"
+                         r"(\d{4}-\d{2}-\d{2}:\d{2}:\d{2}):prepare/\1/1", article)
+    if match:
+        try:
+            slot = datetime.strptime(match[2], "%Y-%m-%d:%H:%M")
+            return slot.replace(tzinfo=ZoneInfo("Europe/Moscow")).astimezone(timezone.utc)
+        except (ValueError, OverflowError):
+            pass
+    raise PreflightBlocked("scheduled_article_invalid")
+
+
+def completion_time(value):
+    """Compare millisecond evidence to the exact launch instant, never a float."""
+    if type(value) is not int:
+        raise PreflightBlocked("package_completion_time_missing")
+    try:
+        return datetime(1970, 1, 1, tzinfo=timezone.utc) + timedelta(milliseconds=value)
+    except OverflowError as exc:
+        raise PreflightBlocked("package_completion_time_invalid") from exc
 
 
 def candidate_status(site, policy, channel, audit_result, stages, existing_records, *, now=None):
@@ -147,12 +177,10 @@ def candidate_status(site, policy, channel, audit_result, stages, existing_recor
     current = now or datetime.now(timezone.utc)
     if boundary > current:
         raise PreflightBlocked("launch_boundary_in_future")
-    recorded = stages.get("package", {}).get("firstRecordedAt")
-    if type(recorded) is not int:
-        raise PreflightBlocked("package_completion_time_missing")
-    if recorded < int(boundary.timestamp() * 1000):
+    recorded = completion_time(stages.get("package", {}).get("firstRecordedAt"))
+    if recorded < boundary:
         return "archive_requires_owner_approval"
-    if recorded > int(current.timestamp() * 1000):
+    if recorded > current:
         raise PreflightBlocked("package_completion_in_future")
     matched = False
     for record in existing_records:
@@ -175,12 +203,7 @@ def candidate_status(site, policy, channel, audit_result, stages, existing_recor
     return "already_transferred" if matched else "candidate_only"
 
 
-def audit(store, article, stages, images, *, render=None, text_hash=None):
-    """Verify completed stages, exact text QA and all ledger-bound images.
-
-    Rebuild the feed from the exact verified DOCX, never trust cached HTML.
-    Missing legacy evidence is a blocker, not permission to repair it.
-    """
+def require_stages(article, stages):
     match = ARTICLE.fullmatch(article or "")
     if not match:
         raise PreflightBlocked("article_id_invalid")
@@ -189,6 +212,19 @@ def audit(store, article, stages, images, *, render=None, text_hash=None):
            or any(value != "passed" for value in stages.get(name, {}).get("checks", {}).values())
            for name in STAGES):
         raise PreflightBlocked("production_stage_incomplete")
+    qa = stages["qa"].get("checks", {})
+    if not REQUIRED_QA <= {key for key, value in qa.items() if value == "passed"}:
+        raise PreflightBlocked("required_release_checks_missing")
+    return channel
+
+
+def audit(store, article, stages, images, *, render=None, text_hash=None):
+    """Verify completed stages, exact text QA and all ledger-bound images.
+
+    Rebuild the feed from the exact verified DOCX, never trust cached HTML.
+    Missing legacy evidence is a blocker, not permission to repair it.
+    """
+    channel = require_stages(article, stages)
     prefix = "articles/" + sha(article.encode()) + "/"
     manifest = read_object(store, prefix + "delivery/manifest.json", "manifest_missing")
     if (manifest.get("article") != article
@@ -201,9 +237,6 @@ def audit(store, article, stages, images, *, render=None, text_hash=None):
     count = manifest["images"]
     if set(images) != set(range(count)):
         raise PreflightBlocked("ledger_image_slots_incomplete")
-    qa = stages["qa"].get("checks", {})
-    if not REQUIRED_QA <= {key for key, value in qa.items() if value == "passed"}:
-        raise PreflightBlocked("required_release_checks_missing")
     word = read_bytes(store, prefix + "delivery/article.docx", "package_missing")
     if sha(word) != manifest.get("sha256"):
         raise PreflightBlocked("package_digest_mismatch")
@@ -213,7 +246,7 @@ def audit(store, article, stages, images, *, render=None, text_hash=None):
         raise PreflightBlocked("package_text_unreadable") from exc
     if actual_text != manifest["text_sha256"]:
         raise PreflightBlocked("package_text_digest_mismatch")
-    reports = quality_evidence(store, prefix, channel, actual_text)
+    reports = quality_evidence(store, prefix, channel, actual_text, pin=manifest.get("quality_sha256"))
     rows = []
     hashes = set()
     for slot in range(count):

@@ -36,6 +36,17 @@ class ReleaseScheduleTest(unittest.TestCase):
         self.assertEqual(schedule.due_articles(snapshot, SITE, POLICY, [], now=NOW),
                          [good["articles"][0]["id"]])
 
+    def test_prelaunch_due_and_fractional_completion_stay_manual(self):
+        rows = [job(1, due="2026-12-07T11:59:59Z"), job(2, completed=0), job(3, completed=True),
+                job(4, completed=10**100), job(5, completed=int(NOW.timestamp() * 1000)-500)]
+        policy = {"future_rss_delivery": {**POLICY["future_rss_delivery"],
+                                          "owner_launch_at": "2026-12-08T11:59:59.500001Z"}}
+        rows[4]["releaseAt"] = NOW.isoformat()
+        self.assertEqual(schedule.due_articles({"jobs": rows}, SITE, policy, [], now=NOW), [])
+        rows[4]["articles"][0]["stages"][-1]["firstRecordedAt"] += 1
+        self.assertEqual(schedule.due_articles({"jobs": rows}, SITE, policy, [], now=NOW),
+                         [rows[4]["articles"][0]["id"]])
+
     def test_prelaunch_and_already_transferred_do_not_dispatch(self):
         row = job(1)
         ident = row["articles"][0]["id"]
