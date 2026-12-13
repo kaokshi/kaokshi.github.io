@@ -220,6 +220,155 @@ class Store:
             raise CoreBlocked("immutable_conflict")
 
 
+def cinema_snapshot(option):
+    return {"film": {**option, "years": [option["year"]]}, "format": "review", "spoilers": False,
+            "records": [
+                {"url": "https://www.wikidata.org/wiki/" + option["qid"], "status": "accessible",
+                 "text": "Synthetic catalogue"},
+                {"url": "https://example.invalid/review", "status": "accessible", "text": "Synthetic review"}]}
+
+
+class CinemaCheckpointTest(unittest.TestCase):
+    def setUp(self):
+        from src.editorial_memory import digest
+        from src.editorial_routerai_two_articles import json_bytes
+
+        self.options = [{"qid": qid, "title": title, "original_title": title, "year": 2024}
+                        for qid, title in (("Q1", "Fixture One"), ("Q2", "Fixture Two"))]
+        self.plan = {**self.options[0], "film_title": "Fixture One", "format": "review", "spoilers": False}
+        self.proof, self.other = map(cinema_snapshot, self.options)
+        self.frozen = {"original": digest(json_bytes(self.plan)), "reason": "cinema_review_source_depth_missing",
+                       "option": self.options[1], "evidence": self.other}
+        self.key = "inputs/cinema-evidence.json"
+        self.store = Store()
+        CloudCore(self.store).access(lambda c: c.submit({"id": "fixture", "mode": "autonomous", "plan": {
+            "items": [{"channel": "cinema", "count": 1}], "day": None, "instructions": ""}}), change=True)
+
+    def session(self):
+        store = Store()
+        store.data.update(self.store.data)
+        return Session(CloudCore(store), "fixture/cinema/1")
+
+    def test_bad_evidence_never_claims_a_title_or_requeries_sources(self):
+        from unittest.mock import Mock
+        from src.editorial_http import Blocked
+
+        film = self.proof["film"]
+        for result in (self.other, {**self.proof, "film": {**film, "original_title": "Fixture Two"}},
+                       {**self.proof, "film": {**film, "year": 2023}},
+                       {**self.proof, "film": {**film, "years": [2022, 2024]}},
+                       {**self.proof, "spoilers": True, "detailed_plot_evidence": True},
+                       {**self.proof, "format": "retelling"}, {**self.proof, "spoilers": 0},
+                       {**self.proof, "detailed_plot_evidence": True},
+                       {**self.proof, "records": self.other["records"]},
+                       {**self.proof, "records": []}, {}, [], None, b"not-json"):
+            with self.subTest(result=result):
+                session = self.session()
+                session.save(self.key, result if isinstance(result, bytes) else json.dumps(result).encode())
+                before = dict(session.core.store.data)
+                verify = Mock()
+                with self.assertRaises(Blocked):
+                    session.cinema_evidence(self.plan, {}, verify)
+                verify.assert_not_called()
+                self.assertEqual(session.core.store.data, before)
+                claims = session.core.access(lambda c: c.db.execute("SELECT COUNT(*) FROM titles").fetchone()[0])
+                self.assertEqual(claims, 0)
+
+    def test_replay_preserves_safe_downgrade_and_verified_detailed_mode(self):
+        from unittest.mock import Mock
+
+        plan = {**self.plan, "format": "plot_analysis", "spoilers": True}
+        detailed = {**self.proof, "format": "plot_analysis", "spoilers": True, "detailed_plot_evidence": True,
+                    "records": [*self.proof["records"],
+                                {"url": "https://other.invalid/source", "text": "Another", "status": "accessible"}]}
+        for result in (self.proof, detailed):
+            session = self.session()
+            verify = Mock(return_value=result)
+            self.assertEqual(session.cinema_evidence(plan, {}, verify), result)
+            saved = session.read(self.key)
+            self.assertEqual(Session(session.core, session.article).cinema_evidence(plan, {}, verify), result)
+            verify.assert_called_once_with(plan, {})
+            self.assertEqual(session.read(self.key), saved)
+
+    def test_replacement_conflicts_stop_before_correction_and_preserve_both_inputs(self):
+        from unittest.mock import Mock
+        from src.editorial_routerai import UnsafeToTest
+        from src.editorial_routerai_two_articles import CINEMA_SOURCE_REPLACEMENT, cinema_evidence_with_replacement
+
+        for frozen, pinned in (({**self.frozen, "evidence": self.proof}, None),
+                               ({**self.frozen, "evidence": {**self.other, "spoilers": True}}, None),
+                               ({**self.frozen, "option": None}, None), (b"{", None),
+                               (self.frozen, self.proof), (self.frozen, b"invalid"),
+                               (self.frozen, {**self.other, "records": [self.other["records"][0],
+                                                {**self.other["records"][1], "text": "Different"}]})):
+            with self.subTest(frozen=frozen, pinned=pinned):
+                session = self.session()
+                data = frozen if isinstance(frozen, bytes) else json.dumps(frozen).encode()
+                session.save(CINEMA_SOURCE_REPLACEMENT, data)
+                if pinned is not None:
+                    session.save(self.key, pinned if isinstance(pinned, bytes) else json.dumps(pinned).encode())
+                before = dict(session.core.store.data)
+                verify, spend = Mock(), Mock()
+                with self.assertRaisesRegex(UnsafeToTest, "cinema_source_replacement_checkpoint_invalid"):
+                    cinema_evidence_with_replacement(spend, session, self.plan, self.options,
+                                                      {}, verify, [], 0, enabled=True)
+                spend.chat.assert_not_called()
+                verify.assert_not_called()
+                self.assertEqual(session.core.store.data, before)
+
+    def test_matching_pins_but_missing_correction_receipt_require_reconciliation(self):
+        from unittest.mock import Mock
+        from src.editorial_routerai import UnsafeToTest
+        from src.editorial_routerai_two_articles import CINEMA_SOURCE_REPLACEMENT, cinema_evidence_with_replacement
+
+        session = self.session()
+        session.save(CINEMA_SOURCE_REPLACEMENT, json.dumps(self.frozen).encode())
+        session.save(self.key, json.dumps(self.other, sort_keys=True).encode())
+        before = dict(session.core.store.data)
+        verify, spend = Mock(), Mock()
+        with self.assertRaisesRegex(UnsafeToTest, "cinema_source_replacement_receipt_missing"):
+            cinema_evidence_with_replacement(spend, session, self.plan, self.options, {}, verify, [], 0, enabled=True)
+        spend.chat.assert_not_called()
+        verify.assert_not_called()
+        self.assertEqual(session.core.store.data, before)
+
+    def test_mismatched_fresh_replacement_is_not_frozen(self):
+        from unittest.mock import Mock
+        from src.editorial_http import Blocked
+        from src.editorial_routerai_two_articles import cinema_evidence_with_replacement
+
+        session = self.session()
+        before = dict(session.core.store.data)
+        verify = Mock(side_effect=[Blocked("cinema_review_source_depth_missing"), self.proof])
+        spend = Mock()
+        with self.assertRaisesRegex(Blocked, "cinema_evidence_identity_mismatch"):
+            cinema_evidence_with_replacement(spend, session, self.plan, self.options, {}, verify, [], 0, enabled=True)
+        self.assertEqual(verify.call_count, 2)
+        spend.chat.assert_not_called()
+        self.assertEqual(session.core.store.data, before)
+
+    def test_missing_evidence_after_draft_never_refetches_or_changes_a_paid_plan(self):
+        from unittest.mock import Mock
+        from src.editorial_http import Blocked
+        from src.editorial_routerai_two_articles import CINEMA_SOURCE_REPLACEMENT, cinema_evidence_with_replacement
+
+        for frozen in (False, True):
+            for suffix in (".json", ".generation.json", ".claudy-before.json"):
+                with self.subTest(frozen=frozen, suffix=suffix):
+                    session = self.session()
+                    if frozen:
+                        session.save(CINEMA_SOURCE_REPLACEMENT, json.dumps(self.frozen).encode())
+                    session.save("requests/draft" + suffix, b"fixture")
+                    before = dict(session.core.store.data)
+                    spend, verify = Mock(), Mock()
+                    with self.assertRaisesRegex(Blocked, "cinema_evidence_checkpoint_missing_after_plan"):
+                        cinema_evidence_with_replacement(spend, session, self.plan, self.options,
+                                                      {}, verify, [], 0, enabled=True)
+                    verify.assert_not_called()
+                    spend.chat.assert_not_called()
+                    self.assertEqual(session.core.store.data, before)
+
+
 class ExecutorTest(unittest.TestCase):
     def setUp(self):
         self.store = Store()
@@ -653,18 +802,30 @@ class ExecutorTest(unittest.TestCase):
             return {**option, "film_title": option["title"], "title": option["title"],
                     "assignment": "Synthetic assignment", "format": "review", "spoilers": False}
         original, replacement = map(plan, options)
-        evidence = {"film": {**options[1], "years": [2024]}, "format": "review", "spoilers": False,
-                    "records": []}
+        evidence = cinema_snapshot(options[1])
         verify = Mock(side_effect=[Blocked("cinema_review_source_depth_missing"), evidence])
-        spend = Mock()
-        spend.chat.return_value = json.dumps(replacement)
+        calls = []
+
+        def transport(path, token, payload=None, **kwargs):
+            if path == "/models":
+                return {"data": [{"id": model,
+                                  "pricing_units": {"image_output": "image", "prompt": "token", "completion": "token"},
+                                  "pricing": {"image_output": "1.92", "prompt": "0.0001", "completion": "0.001"}}
+                                 for model in MODELS.values()]}
+            calls.append(path)
+            return {"usage": {"cost": "1.25"}, "choices": [{"message": {"content": json.dumps(replacement)},
+                                                            "finish_reason": "stop"}]}
+
         def run():
-            return cinema_evidence_with_replacement(spend, Session(self.cloud, article), original,
+            session = Session(self.cloud, article)
+            spend = MeteredRouter(session, "fixture", transport=transport, balance=lambda _: 100)
+            return cinema_evidence_with_replacement(spend, session, original,
                                                     options, {}, verify, [], 0, enabled=True)
         self.assertEqual(run(), (replacement, evidence))
         self.assertEqual(run(), (replacement, evidence))
         self.assertEqual(verify.call_count, 2)
-        self.assertEqual(spend.chat.call_args_list[0], spend.chat.call_args_list[1])
+        self.assertEqual(calls, ["/chat/completions"])
+        self.assertEqual(self.cloud.access(lambda c: c.snapshot())["budget"]["meteredRub"], "1.25")
         self.assertEqual(classify("film-source-plan-correction", "brain"), ("plan", "required_correction", None))
         self.assertEqual(self.cloud.access(lambda c: c.db.execute(
             "SELECT title FROM titles WHERE article=?", (article,)).fetchone()[0]),
@@ -680,7 +841,8 @@ class ExecutorTest(unittest.TestCase):
             checkpoints.read.side_effect = lambda name: b"fixture" if paid and name == "requests/draft.json" else None
             checkpoints.cinema_evidence.side_effect = Blocked("cinema_review_source_depth_missing")
             spend = Mock()
-            with self.assertRaisesRegex(Blocked, "cinema_review_source_depth_missing"):
+            reason = "cinema_evidence_checkpoint_missing_after_plan" if paid else "cinema_review_source_depth_missing"
+            with self.assertRaisesRegex(Blocked, reason):
                 cinema_evidence_with_replacement(spend, checkpoints, {"qid": "Q1"},
                                                   [], {}, Mock(), [], 0, enabled=True)
             spend.chat.assert_not_called()

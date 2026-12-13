@@ -183,6 +183,33 @@ def title_key(value):
     return " ".join(re.findall(r"[^\W_]+", text))
 
 
+def validate_evidence_binding(plan, result):
+    """Check a fresh or frozen result without fetching or rewriting paid inputs."""
+    if not isinstance(plan, dict) or not isinstance(result, dict) or not isinstance(result.get("film"), dict):
+        raise Blocked("cinema_evidence_checkpoint_invalid")
+    film = result["film"]
+    qid, year = plan.get("qid"), plan.get("year")
+    title = title_key(plan.get("original_title"))
+    if (not isinstance(qid, str) or not re.fullmatch(r"Q[1-9][0-9]*", qid) or film.get("qid") != qid
+            or not title or title_key(film.get("original_title")) != title
+            or not eligible_year(year) or type(film.get("year")) is not int or film["year"] != year):
+        raise Blocked("cinema_evidence_identity_mismatch")
+    verify_original_year(year, film)
+    requested, spoilers = plan.get("format"), result.get("spoilers")
+    if (not isinstance(requested, str) or requested not in FORMATS or type(plan.get("spoilers")) is not bool
+            or type(spoilers) is not bool or (spoilers and not plan["spoilers"])
+            or result.get("detailed_plot_evidence", False) is not spoilers
+            or result.get("format") != ("review" if requested in DETAILED and not spoilers else requested)):
+        raise Blocked("cinema_evidence_mode_mismatch")
+    records = result.get("records")
+    if (not isinstance(records, list) or len(records) < (3 if spoilers else 2)
+            or any(not isinstance(row, dict) or row.get("status") != "accessible"
+                   or not isinstance(row.get("url"), str) or not row["url"].strip()
+                   or not isinstance(row.get("text"), str) or not row["text"].strip() for row in records)
+            or records[0]["url"] != "https://www.wikidata.org/wiki/" + qid):
+        raise Blocked("cinema_evidence_records_invalid")
+
+
 def _mentions(text, names, minimum=1):
     excerpt = " " + title_key(text) + " "
     return any(len(name) >= minimum and " " + name + " " in excerpt for name in names)
