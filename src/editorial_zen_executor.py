@@ -18,7 +18,7 @@ from uuid import uuid4
 
 from .editorial_claudy import (CLAUDY_PATH, EDITORIAL_LANE, RATES as CLAUDY_RATES, ClaudyUnconfirmed,
                                configured_claudy, counter_eligible, counter_settlement, editorial_request,
-                               inspect_response, request_bound)
+                               inspect_response, request_bound, request_identifier)
 from .editorial_cinema import (CINEMA_GALLERY_ROUNDS, CREATOR_STUDIO_GALLERY, CinemaAssets, archive_film_identity, archive_source_record, eligible_year, has_usable_stills,
                                press_scene_candidate, registered_stills, validate_evidence_binding,
                                verify_original_year)
@@ -135,6 +135,49 @@ def seed_rights_verified(store):
         return False
     evidence, _ = store.read("rights/seedream-commercial-evidence")
     return bool(evidence and digest(evidence) == attestation["evidence_sha256"])
+
+
+def _claudy_artifact(raw):
+    try:
+        value = json.loads(raw)
+    except (ValueError, TypeError, RecursionError):
+        raise CoreBlocked("claudy_settlement_evidence_invalid") from None
+    if not isinstance(value, dict):
+        raise CoreBlocked("claudy_settlement_evidence_invalid")
+    return value
+
+
+def _claudy_settlement(operation, model, fingerprint, bound, record, saved_before, saved_after):
+    """Derive a v1 receipt from this operation's counters, even on replay."""
+    if saved_before is None or saved_after is None:
+        raise CoreBlocked("claudy_settlement_counter_missing")
+    baseline, final = _claudy_artifact(saved_before), _claudy_artifact(saved_after)
+    if any(item.get("schema") != "zen-core/claudy-counter-v1" or item.get("operation") != operation
+           for item in (baseline, final)):
+        raise CoreBlocked("claudy_settlement_evidence_invalid")
+    if (baseline.get("fingerprint") != fingerprint or baseline.get("model") != model
+            or baseline.get("boundRub") != str(bound)):
+        raise CoreBlocked("paid_checkpoint_input_changed")
+    if (type(record.get("httpStatus")) is not int or "answer" not in record or "requestId" not in record
+            or record["requestId"] != request_identifier({"X-Request-ID": record["requestId"]})):
+        raise CoreBlocked("claudy_settlement_evidence_invalid")
+    answer = record["answer"] if isinstance(record["answer"], dict) else {}
+    usage = answer.get("usage") if isinstance(answer.get("usage"), dict) else {}
+    # A missing usage block on a 200 counts as output, so a lagging counter stays unknown.
+    produced = usage["output_tokens"] if type(usage.get("output_tokens")) is int else (
+        1 if record["httpStatus"] == 200 else 0)
+    try:
+        result = counter_settlement(baseline.get("counter"), final.get("counter"), bound,
+                                    responded=True, output_tokens=produced)
+    except (ValueError, OSError, ArithmeticError):
+        raise CoreBlocked("claudy_settlement_evidence_invalid") from None
+    if result["outcome"] == "overrun":
+        raise CoreBlocked("claudy_counter_overrun")
+    if result["outcome"] != "settled":
+        raise CoreBlocked("claudy_settlement_" + result["reason"])
+    return {"schema": "zen-core/claudy-settlement-v1", "operation": operation,
+            "costRub": str(money(result["cost_rub"])), "boundRub": str(bound),
+            "source": result["source"], "requestId": record["requestId"]}
 
 
 class MeteredRouter(Spend):
@@ -336,34 +379,19 @@ class MeteredRouter(Spend):
             self.session.save(after_name, json_bytes({"schema": "zen-core/claudy-counter-v1",
                                                       "operation": operation, "counter": after}))
         else:
-            record = json.loads(response)
+            record = _claudy_artifact(response)
             if record.get("fingerprint") != fingerprint or record.get("provider") != "claudy":
                 raise CoreBlocked("paid_checkpoint_input_changed")
-        answer = record["answer"] if isinstance(record.get("answer"), dict) else {}
+        expected = _claudy_settlement(operation, body["model"], fingerprint, bound, record,
+                                       self.session.read(before_name), self.session.read(after_name))
         prior = self.session.read(settled_name)
-        if prior is not None:
-            actual = money(json.loads(prior)["costRub"])
-        else:
-            saved_before, saved_after = self.session.read(before_name), self.session.read(after_name)
-            if saved_before is None or saved_after is None:
-                raise CoreBlocked("claudy_settlement_counter_missing")
-            baseline = json.loads(saved_before)
-            if baseline.get("fingerprint") != fingerprint or money(baseline.get("boundRub")) != bound:
-                raise CoreBlocked("paid_checkpoint_input_changed")
-            usage = answer.get("usage") if isinstance(answer.get("usage"), dict) else {}
-            # A missing usage block on a 200 counts as output, so a lagging counter stays unknown.
-            produced = usage["output_tokens"] if type(usage.get("output_tokens")) is int else (
-                1 if record.get("httpStatus") == 200 else 0)
-            result = counter_settlement(baseline["counter"], json.loads(saved_after)["counter"], bound,
-                                        responded=True, output_tokens=produced)
-            if result["outcome"] == "overrun":
-                raise CoreBlocked("claudy_counter_overrun")
-            if result["outcome"] != "settled":
-                raise CoreBlocked("claudy_settlement_" + result["reason"])
-            actual = money(result["cost_rub"])
-            self.session.save(settled_name, json_bytes({
-                "schema": "zen-core/claudy-settlement-v1", "operation": operation, "costRub": str(actual),
-                "boundRub": str(bound), "source": result["source"], "requestId": record.get("requestId")}))
+        if prior is None:
+            self.session.save(settled_name, json_bytes(expected))
+        elif _claudy_artifact(prior) != expected:
+            # Never close a claim or rewrite a receipt from another request.
+            raise CoreBlocked("claudy_settlement_receipt_mismatch")
+        actual = money(expected["costRub"])
+        answer = record["answer"] if isinstance(record["answer"], dict) else {}
         self.session.core.access(lambda core: core.settle(operation, actual), change=True)
         self.session.account_call("close", operation, "settled", lane=EDITORIAL_LANE)
         self.report["calls"].append({"operation": operation, "model": self.models[role], "provider": "claudy",
