@@ -25,7 +25,7 @@ from .editorial_cinema import (CINEMA_GALLERY_ROUNDS, CREATOR_STUDIO_GALLERY, Ci
 from .editorial_images import ImageIndex
 from .editorial_memory import digest
 from .editorial_length import DEFAULT_POLICY, length_policy
-from .editorial_http import Blocked
+from .editorial_http import Blocked, check_url
 from .editorial_review import qa, sources
 from .editorial_no_repeat import topic_duplicate_reason
 from .editorial_plan_contract import has_request_marker
@@ -36,7 +36,8 @@ from .editorial_routerai_two_articles import (ARCHIVED_DIAGRAM_ROUND, ARCHIVED_P
                                               SCIENCE_SOURCE_REVIEW, SCIENCE_SOURCE_REVIEW_FINAL,
                                               SCIENCE_SOURCE_SECOND_OPINION, SEEDREAM_ASSIGNMENT,
                                               SYSTEM, ROUTERAI_LENGTH_RETRY_SUFFIX, Spend, chat_payload, cinema_key, evaluate_channel, json_bytes,
-                                              cinema_source_version, money, safe_reason, saved_cinema_evidence, science_plan_options, usage_details)
+                                              cinema_source_version, money, safe_reason, saved_cinema_evidence, science_plan_options,
+                                              science_source_domains, science_source_urls, usage_details)
 from .editorial_performance import measure, timed, profile_execution
 from .editorial_zen_cloud import CloudCore, GitHubStore
 from .editorial_zen_core import CONFIG, SEEDREAM_EDITOR_PLAN, SEEDREAM_EDITOR_ROUND, STAGES, CoreBlocked, image_evidence
@@ -792,6 +793,37 @@ class Session:
                 and isinstance(row.get("sources"), list) and bool(row["sources"])
                 and all(isinstance(url, str) and url.strip() for url in row["sources"]))
 
+    def _new_science_topics(self):
+        # Preflight the same bounded list the verifier will read, without
+        # fetching pages or changing the URLs used for claims and citations.
+        domains = science_source_domains()
+        candidates = {}
+        for row in self._science_catalogue():
+            if not self._science_topic(row):
+                continue
+            title = row["title"]
+            if title != title.strip() or not 4 <= len(title) <= 180:
+                continue  # The source_topic returned by the model must match exactly.
+            pages = set()
+            try:
+                for url in dict.fromkeys(science_source_urls(row)[:5]):
+                    check_url(url, domains)
+                    parts = urlsplit(url)
+                    # A fragment is never sent to the server. A query can
+                    # identify another document even on the same host.
+                    pages.add((parts.hostname, parts.path or "/", parts.query))
+            except (Blocked, ValueError):
+                continue
+            if len(pages) < 2:
+                continue
+
+            # source_topic is the sole lookup key returned by the planner.
+            # Two conflicting entries cannot safely be resolved by list order.
+            option = {"title": title, "angle": row["angle"], "sources": row["sources"]}
+            if candidates.setdefault(title, option) != option:
+                candidates[title] = None
+        return [row for row in candidates.values() if row is not None]
+
     def science_options(self, history, *, fresh):
         schema = "zen-core/science-history-v1"
         if not fresh:
@@ -809,9 +841,7 @@ class Session:
         # The plan prompt includes the ordered titles and angles, but not their
         # URLs. Freeze all three together before the first dispatch, and only
         # after an eligible selection exists. Unrelated private fields stay out.
-        rows = [{"title": row["title"], "angle": row["angle"], "sources": row["sources"]}
-                for row in self._science_catalogue() if self._science_topic(row)]
-        options = science_plan_options(self.channel, rows, history["titles"], queued=True)
+        options = science_plan_options(self.channel, self._new_science_topics(), history["titles"], queued=True)
         history.update(schema=schema, scienceOptions=options, scienceOptionsSha256=digest(json_bytes(options)))
         self.save("inputs/history.json", json_bytes(history))
         return options
