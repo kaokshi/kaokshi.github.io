@@ -30,6 +30,7 @@ from .editorial_review import qa, sources
 from .editorial_no_repeat import topic_duplicate_reason
 from .editorial_plan_contract import has_request_marker
 from .editorial_routerai import SUNBURST, WRITE_MODELS, UnsafeToTest, call, credits
+from .editorial_routerai_receipts import reply_proof, verified_reply
 from .editorial_routerai_two_articles import (ARCHIVED_DIAGRAM_ROUND, ARCHIVED_PHOTO_ROUND, MODELS, ROOT,
                                               SCIENCE_ORDERED_VISUAL_REVIEW, SCIENCE_SOURCE_EDITOR, SCIENCE_SOURCE_EDITOR_FINAL,
                                               SCIENCE_SOURCE_REVIEW, SCIENCE_SOURCE_REVIEW_FINAL,
@@ -525,15 +526,17 @@ class MeteredRouter(Spend):
                     raise CoreBlocked("routerai_balance_insufficient")
             self.session.check_control()
             receipt_seconds = 0
+            generation = None
 
             def save_generation_id(identifier):
-                nonlocal receipt_seconds
+                nonlocal receipt_seconds, generation
                 receipt_started = monotonic()
                 # Private immutable receipt survives timeouts and malformed bodies.
                 self.session.save(f"requests/{stage}.generation.json",
                                   json_bytes({"schema": "zen-core/provider-generation-v1",
                                               "operation": operation, "model": self.models[role],
                                               "fingerprint": fingerprint, "generationId": identifier}))
+                generation = identifier
                 receipt_seconds += monotonic() - receipt_started
 
             started = monotonic()
@@ -543,13 +546,20 @@ class MeteredRouter(Spend):
                                         timeout=180, exact_numbers=True,
                                         on_generation_id=save_generation_id)
             elapsed = round(monotonic() - started - receipt_seconds, 3)
+            proof = reply_proof(operation, self.models[role], fingerprint, answer, generation)
             self.session.save(name, json.dumps({"fingerprint": fingerprint, "answer": answer,
-                                                "transport_seconds": elapsed},
+                                                "transport_seconds": elapsed, **proof},
                                                ensure_ascii=False, default=str).encode())
         else:
-            saved = json.loads(response)
-            if saved["fingerprint"] != fingerprint:
+            try:
+                saved = json.loads(response)
+            except (TypeError, ValueError, RecursionError):
+                raise CoreBlocked("routerai_checkpoint_evidence_invalid") from None
+            if not isinstance(saved, dict) or saved.get("fingerprint") != fingerprint:
                 raise CoreBlocked("paid_checkpoint_input_changed")
+            receipt = self.session.read(f"requests/{stage}.generation.json")
+            if not verified_reply(saved, receipt, operation, self.models[role], fingerprint):
+                raise CoreBlocked("routerai_checkpoint_evidence_invalid")
             answer = saved["answer"]
 
         usage = answer.get("usage")
