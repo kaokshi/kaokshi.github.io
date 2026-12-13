@@ -15,7 +15,7 @@ from intake_client import accept, build_receipt, drain, pull, push_receipt
 from settings_client import owner_budget, synchronize, publish_catalogue
 from intake_runner import CHECKPOINT, CURSOR, validate_checkpoint
 from src.editorial_memory import digest
-from src.editorial_zen_cloud import CloudCore, GitHubStore, STATE
+from src.editorial_zen_cloud import CloudCore, Conflict, GitHubStore, STATE
 from src.editorial_zen_control import configured_account, configured_guard
 from src.editorial_zen_core import (CoreBlocked, MAX_ARTICLES_PER_ORDER, amount,
                                SCOPED_PILOT_MAIN_CEILING)
@@ -98,6 +98,16 @@ PILOT_MINUTES = 150
 PILOT_AUTO_PASSES = 40
 
 
+def _save_dispatch_position(store, key, article, revision):
+    """Continue only from our own confirmed cursor, never another worker's revision."""
+    raw = json.dumps({"after": article}).encode()
+    acknowledged = store.write(key, raw, revision)
+    observed, current = store.read(key)
+    if observed != raw or current is None or (acknowledged is not None and current != acknowledged):
+        raise Conflict("dispatch_cursor_conflict")
+    return current
+
+
 def dispatch_cycle(core, endpoint, secret, token, *, guard, account, job_scope=None,
                    advance=dispatch_one, deliver=push_receipt, executor=execute, per_cycle=2, channel=None, article_scope=None):
     recover_recorded_response(core, account, channel)
@@ -115,6 +125,7 @@ def dispatch_cycle(core, endpoint, secret, token, *, guard, account, job_scope=N
         raise CoreBlocked("dispatch_cursor_invalid")
     ordered = [a for a in candidates if a > last] + [a for a in candidates if a <= last]
     attempted = receipts = 0
+    last_future = None
     for article in ordered[:18]:
         job_id = article.split("/", 1)[0]
         started = monotonic()
@@ -125,9 +136,9 @@ def dispatch_cycle(core, endpoint, secret, token, *, guard, account, job_scope=N
             attempted += worked
         except (CoreBlocked, UnsafeToTest, Blocked) as exc:
             if str(exc) == "scheduled_job_not_due":
-                # Move the scan window without treating a future job as an attempt.
-                core.store.write(cursor, json.dumps({"after": article}).encode(), rev)
-                _, rev = core.store.read(cursor)
+                # No work, billing or receipt occurred. A later real checkpoint
+                # covers this skipped prefix; otherwise save its last position once.
+                last_future = article
                 continue
             reason = str(exc)
             if reason in AUTO_RETRY:
@@ -171,10 +182,12 @@ def dispatch_cycle(core, endpoint, secret, token, *, guard, account, job_scope=N
         except (URLError, TimeoutError):
             # The next receipt carries the persisted progress for the whole order.
             print(json.dumps({"progressReceipt": "unconfirmed"}), flush=True)
-        core.store.write(cursor, json.dumps({"after": article}).encode(), rev)
-        _, rev = core.store.read(cursor)
+        rev = _save_dispatch_position(core.store, cursor, article, rev)
+        last, last_future = article, None
         if attempted >= per_cycle:
             break
+    if last_future is not None and last_future != last:
+        _save_dispatch_position(core.store, cursor, last_future, rev)
     return {"attempted": attempted, "receipts": receipts}
 
 
