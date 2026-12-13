@@ -403,6 +403,38 @@ class PublishTest(unittest.TestCase):
         self.assertEqual(record["image_rights_audit"]["legal_clearance"],
                          "not_established_by_metadata")
 
+    def test_incomplete_credits_or_broken_sidecars_block_even_before_the_first_write(self):
+        from src.editorial_image_provenance import with_attribution
+
+        accepted = PREFIX + "accepted/0.json"
+        metadata = PREFIX + "legends/images/image-00.json"
+        original = artifacts()
+        source = {**json.loads(original[accepted]), "license": "CC-BY-SA-4.0", "source": "Fixture archive",
+                  "attribution": "Example & author", "source_page": "https://example.invalid/fixture",
+                  "license_url": "https://creativecommons.org/licenses/by-sa/4.0/"}
+        data = {**original, accepted: json_bytes(source), metadata: json_bytes(source)}
+        record = publish.public_article(Store(data), ARTICLE, owner_approved=True)
+        self.assertIn("Example &amp; author", with_attribution(record["body_html"], record["image_sources"]))
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            config = root / "site.json"
+            config.write_text('{"publication_enabled":true}', encoding="utf-8")
+            invalid = [({accepted: json_bytes({**source, **change}), metadata: json_bytes({**source, **change})}, code)
+                       for change, code in (({"attribution": " "}, "attribution_author_missing"),
+                                            ({"license_url": None}, "attribution_url_missing"),
+                                            ({"source_page": "https://[bad-url"}, "attribution_url_invalid"),
+                                            ({"license_url": "https://example.invalid:bad/"},
+                                             "attribution_url_invalid"))]
+            invalid.extend(({metadata: raw}, "image_provenance_invalid") for raw in (b"[]", b"null", b"bad JSON"))
+            with patch.multiple(publish, ROOT=root, SITE_CONFIG=config, ARTICLES=root / "content/articles"), \
+                    patch.object(publish, "write_once", side_effect=AssertionError("unexpected write")) as write:
+                for updates, code in invalid:
+                    for dry in (True, False):
+                        with self.subTest(code=code, dry=dry), self.assertRaisesRegex(publish.PublishBlocked, code):
+                            publish.publish(Store({**data, **updates}), ARTICLE, owner_approved=True, dry_run=dry)
+                write.assert_not_called()
+            self.assertFalse((root / "content").exists())
+
     def test_mismatched_metadata_is_refused(self):
         data = artifacts()
         key = PREFIX + "legends/images/image-00.json"

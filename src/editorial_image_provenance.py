@@ -27,7 +27,12 @@ def image_source(store, prefix, channel, source, *, raw=None):
     metadata, _ = store.read(prefix + channel + "/images/" + name[:-4] + ".json")
     if not metadata:
         raise ProvenanceError("image_provenance_missing")
-    row = json.loads(metadata)
+    try:
+        row = json.loads(metadata)
+    except (TypeError, ValueError):
+        raise ProvenanceError("image_provenance_invalid") from None
+    if not isinstance(row, dict):
+        raise ProvenanceError("image_provenance_invalid")
     if (row.get("file") != name or row.get("sha256") != fingerprint
             or row.get("size") != source.get("size")):
         raise ProvenanceError("image_provenance_mismatch")
@@ -40,6 +45,8 @@ def image_source(store, prefix, channel, source, *, raw=None):
         elif value is not None and not isinstance(value, str):
             raise ProvenanceError("image_provenance_type_invalid")
         enriched[key] = value
+    # A release candidate must already carry a renderable credit before any writes.
+    _credit(enriched)
     return enriched
 
 def audit(sources):
@@ -54,32 +61,58 @@ def audit(sources):
             "missing_license": sum(not x.get("license") for x in sources),
             "legal_clearance": "not_established_by_metadata"}
 
-def with_attribution(body, sources):
-    """Render factual license credits from recorded metadata, not article prose."""
-    from html import escape, unescape
+def _credit(row):
+    """Validate the same recorded credit at candidate creation and site build."""
+    from html import escape
     from urllib.parse import urlsplit
 
     def link(url, label):
         if not isinstance(url, str):
             raise ProvenanceError("attribution_url_missing")
-        parsed = urlsplit(url)
-        if parsed.scheme not in ("https", "http") or not parsed.hostname or parsed.username or parsed.password:
+        try:
+            parsed = urlsplit(url)
+            port = parsed.port
+        except ValueError:
+            raise ProvenanceError("attribution_url_invalid") from None
+        if (parsed.scheme not in ("https", "http") or not parsed.hostname
+                or parsed.username is not None or parsed.password is not None or port == 0
+                or parsed.netloc.endswith(":") or re.search(r"[\s\x00-\x1f\x7f\\]", url)):
             raise ProvenanceError("attribution_url_invalid")
         return '<a href="' + escape(url, quote=True) + '">' + escape(label) + '</a>'
 
+    if not isinstance(row, dict):
+        raise ProvenanceError("image_provenance_invalid")
+    license_name = row.get("license")
+    if license_name is None:
+        return None
+    if not isinstance(license_name, str):
+        raise ProvenanceError("image_provenance_type_invalid")
+    if not re.match(r"^CC[- ]BY(?:[- ]|$)", license_name.strip(), re.I):
+        return None
+    author = row.get("attribution")
+    if not isinstance(author, str) or not author.strip():
+        raise ProvenanceError("attribution_author_missing")
+    source = row.get("source")
+    if source is not None and not isinstance(source, str):
+        raise ProvenanceError("image_provenance_type_invalid")
+    if not isinstance(row.get("path"), str) or not row["path"]:
+        raise ProvenanceError("attribution_figure_mismatch")
+    credit = ("Источник изображения: " + link(row.get("source_page"), source or "оригинал")
+              + "; автор: " + escape(author) + "; лицензия: "
+              + link(row.get("license_url"), license_name))
+    if row.get("original_sha256") and row["original_sha256"] != row.get("sha256"):
+        credit += "; файл отличается от оригинала"
+    return credit
+
+def with_attribution(body, sources):
+    """Render factual license credits from recorded metadata, not article prose."""
+    from html import unescape
+
     result = body
     for row in sources or []:
-        license_name = row.get("license") or ""
-        if not re.match(r"^CC[- ]BY(?:[- ]|$)", license_name, re.I):
+        credit = _credit(row)
+        if credit is None:
             continue
-        author = row.get("attribution")
-        if not isinstance(author, str) or not author.strip():
-            raise ProvenanceError("attribution_author_missing")
-        credit = ("Источник изображения: " + link(row.get("source_page"), row.get("source") or "оригинал")
-                  + "; автор: " + escape(author) + "; лицензия: "
-                  + link(row.get("license_url"), license_name))
-        if row.get("original_sha256") and row["original_sha256"] != row.get("sha256"):
-            credit += "; файл отличается от оригинала"
         matches = 0
 
         def attach(match):
