@@ -93,9 +93,13 @@ def validate_plan(plan, section_count, channel, settings, *, licensed_photos=Fal
 
 
 def commons_photos(query, *, private_review=False):
-    for row in commons.search(query + " filetype:bitmap" if len(query) < 133 else query, limit=12,
+    try:
+        hits = commons.search(query + " filetype:bitmap" if len(query) < 133 else query, limit=12,
                               opener=lambda req, timeout: io.BytesIO(
-                                  request(req.full_url, COMMONS, timeout=timeout, limit=3_000_000)))["candidates"]:
+                                  request(req.full_url, COMMONS, timeout=timeout, limit=3_000_000)))
+    except commons.InvalidResponse:
+        raise ProviderError("invalid_commons_response") from None
+    for row in hits["candidates"]:
         meta = " ".join(row[k] for k in ("title", "description", "categories"))
         terms = row["license_url"].replace("http://", "https://").removesuffix("/deed.en")
         verified = (row["license_claimed"] in LICENSES
@@ -103,7 +107,8 @@ def commons_photos(query, *, private_review=False):
                     and row["artist"] and not row["restrictions"])
         if NONPHOTO.search(meta) or RESTRICTED.search(row["credit"]):
             continue
-        if private_review and (row["restrictions"] or not row["artist"] or RESTRICTED.search(row["license_claimed"])):
+        if private_review and (row["restrictions"] or not row["artist"] or not row["license_claimed"]
+                               or RESTRICTED.search(row["license_label"])):
             continue
         yield {"kind": "photo", "source": "Wikimedia Commons", "source_page": row["source_page"],
                "asset_url": row["asset_url"], "creator": row["artist"], "credit": row["credit"],

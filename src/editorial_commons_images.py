@@ -48,6 +48,21 @@ def value(metadata, key):
     return plain(data.get("value", "")) if isinstance(data,dict) else ""
 
 
+class InvalidResponse(ValueError):
+    """The provider returned neither a valid result set nor an empty one."""
+
+
+def asset_url_ok(url):
+    if not isinstance(url, str):
+        return False
+    try:
+        parts = urlsplit(url)
+        return (parts.scheme == "https" and parts.hostname in {"upload.wikimedia.org", "commons.wikimedia.org"}
+                and parts.port in (None, 443) and parts.username is None and parts.password is None)
+    except ValueError:
+        return False
+
+
 def candidate(page):
     if not isinstance(page,dict) or page.get("ns")!=6:
         return None
@@ -65,13 +80,14 @@ def candidate(page):
     license_label=value(metadata,"LicenseShortName")
     license_id=KNOWN_LICENSES.get(license_label.upper())
     pageurl=info.get("descriptionurl","")
-    imageurl=info.get("thumburl") or info.get("url", "")
+    original=info.get("url")
+    imageurl=info.get("thumburl") or original
     if (not isinstance(pageurl,str) or not pageurl.startswith("https://commons.wikimedia.org/wiki/")
-            or not isinstance(imageurl,str) or urlsplit(imageurl).scheme!="https"
-            or urlsplit(imageurl).hostname not in {"upload.wikimedia.org","commons.wikimedia.org"}):
+            or not asset_url_ok(imageurl)
+            or (original is not None and original != imageurl and not asset_url_ok(original))):
         return None
     return {"title":title,"source_page":pageurl,
-            "asset_url":imageurl, "original_asset_url": info.get("url"),
+            "asset_url":imageurl, "original_asset_url": original,
             "license_claimed":license_id,
             "license_status": "recognized_claim_unverified" if license_id else "unknown_or_restricted",
             "license_label":license_label,
@@ -104,10 +120,14 @@ def search(query, limit=20, opener=urlopen):
     url=API+"?"+urlencode(params)
     request=Request(url,headers={"User-Agent":"ZenEditorialResearch/0.1 (rights metadata research only)"})
     with opener(request,timeout=25) as response:
-        payload=json.load(response)
-    pages=payload.get("query",{}).get("pages",{})
-    if not isinstance(pages,dict):
-        raise ValueError("Unexpected Wikimedia API response")
+        try:
+            payload=json.load(response)
+        except ValueError:
+            raise InvalidResponse("Unexpected Wikimedia API response") from None
+    result=payload.get("query",{}) if isinstance(payload,dict) else None
+    pages=result.get("pages",{}) if isinstance(result,dict) else None
+    if not isinstance(pages,dict) or "error" in payload:
+        raise InvalidResponse("Unexpected Wikimedia API response")
     results=[x for p in pages.values() if (x:=candidate(p))]
     return {"schema":"zen-commons-image-candidates-v1","query":query,
             "provider":"Wikimedia Commons API",

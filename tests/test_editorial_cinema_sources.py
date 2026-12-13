@@ -236,6 +236,103 @@ class AlternativeStillSourceTests(unittest.TestCase):
         self.assertEqual(len({row["sha256"] for row in few}), 3)
 
 
+class CommonsResponseTests(unittest.TestCase):
+    @staticmethod
+    def results(*rows):
+        return json.dumps({"query": {"pages": dict(enumerate(rows))}}).encode()
+
+    def test_discovery_keeps_unknown_claims_for_review_and_drops_invalid_links(self):
+        from src import editorial_commons_images as commons
+
+        good = page(ONE, 1, license_name="Other")
+        thumb = "https://upload.wikimedia.org/preview.jpg"
+        good["imageinfo"][0]["thumburl"] = thumb
+        rows = [good]
+        for url in (None, {}, "https://[bad-url", "https://upload.wikimedia.org:bad/x",
+                    "https://example.org/x", "http://upload.wikimedia.org/x"):
+            invalid = page(ONE, 2)
+            invalid["imageinfo"][0]["url"] = url
+            rows.append(invalid)
+        hits = commons.search("glacier", opener=lambda *a, **k: io.BytesIO(self.results(*rows)))
+        self.assertEqual(hits["count"], 1)
+        self.assertFalse(hits["publication_authorized"])
+        self.assertEqual(hits["candidates"][0]["asset_url"], thumb)
+        self.assertIsNone(hits["candidates"][0]["license_claimed"])
+        self.assertFalse(hits["candidates"][0]["license_verified"])
+        self.assertEqual(commons.search("glacier", opener=lambda *a, **k: io.BytesIO(b"{}"))["count"], 0)
+
+    def test_bad_rows_do_not_hide_a_complete_verified_cinema_kit(self):
+        bad_thumb = page(ONE, 90)
+        bad_thumb["imageinfo"][0]["thumburl"] = "https://[bad-url"
+        bad_original = page(ONE, 91)
+        bad_original["imageinfo"][0].update(thumburl="https://upload.wikimedia.org/other.jpg", url=["invalid"])
+        invalid = [bad_thumb, bad_original, page(ONE, 92, license_name="All rights reserved")]
+        raw = self.results(*invalid, *(page(ONE, i) for i in range(7)))
+        store = Store()
+        store.data["sources/cinema.json"] = json.dumps({ONE["qid"]: ONE}).encode()
+        session = executor(store, ONE["qid"])
+        spend = Mock(image_price=0)
+        spend.chat.side_effect = ReachedPlan()
+        downloads = []
+
+        def transport(url, *args, **kwargs):
+            if urlsplit(url).hostname == "commons.wikimedia.org":
+                return raw
+            downloads.append(url)
+            return api(url, *args, **kwargs)
+
+        with patch("src.editorial_cinema_sources.request", side_effect=transport):
+            with self.assertRaises(ReachedPlan):
+                plan(session, spend)
+        self.assertEqual(downloads, [page(ONE, i)["imageinfo"][0]["url"] for i in range(7)])
+        saved = json.loads(session.read("inputs/cinema-sources.json"))[ONE["qid"]]["stills"]
+        self.assertEqual([x["asset_url"] for x in saved], downloads)
+        spend.chat.assert_called_once()
+
+    def test_unknown_licences_neither_stop_nor_qualify_for_the_private_pool(self):
+        from src import editorial_routerai_two_articles as pipeline
+        from src.editorial_zen_executor import private_photo_provenance
+
+        scene = {"kind": "photo", "query": "glacier", "subject": "glacier"}
+        unknown = [page(ONE, i, license_name=label) for i, label in
+                   enumerate(("", "All rights reserved", "unrecognized"))]
+        restricted = page(ONE, 3)
+        restricted["imageinfo"][0]["extmetadata"]["Restrictions"] = {"value": "No use"}
+        pending = page(ONE, 4, license_name="PD")
+        del pending["imageinfo"][0]["extmetadata"]["LicenseUrl"]
+        for verified in (False, True):
+            with self.subTest(verified=verified):
+                extra = [page(ONE, 5)] if verified else []
+                raw = self.results(*unknown, restricted, pending, *extra)
+                with patch("src.editorial_images.request", return_value=raw), \
+                        patch.object(pipeline, "request", side_effect=api) as assets, \
+                        patch.object(pipeline, "compare_pixels", return_value=([0.8, 0.1], None)):
+                    cache = {}
+                    pool = pipeline.available_photo_pool(scene, cache, private_review=True)
+                    public = pipeline.available_photo_pool(scene, cache, private_review=False)
+                self.assertEqual(public, pool if verified else [])
+                self.assertEqual(len(pool), 1)
+                image, row = pool[0]
+                self.assertEqual(image, jpg(5 if verified else 4))
+                self.assertEqual(row["rights_status"], "license_metadata_verified" if verified
+                                 else "rights_review_pending")
+                self.assertEqual(private_photo_provenance({**row, "sha256": digest(image)}), not verified)
+                assets.assert_called_once()
+
+    def test_invalid_envelopes_fail_as_unavailable_before_image_evaluation(self):
+        from src import editorial_routerai_two_articles as pipeline
+
+        scene = {"kind": "photo", "query": "glacier", "subject": "glacier"}
+        bad = (b"[]", b'{"query":null}', b'{"query":{"pages":[]}}', b"not-json",
+               b'{"error":{"code":"busy"}}', b'{"query":{"pages":{}}, "error":{}}')
+        for raw in bad:
+            with self.subTest(raw=raw), patch("src.editorial_images.request", return_value=raw), \
+                    patch.object(pipeline, "request", side_effect=AssertionError("unexpected download")):
+                with self.assertRaisesRegex(UnsafeToTest, "image_plan_photo_unavailable") as exc:
+                    pipeline.require_findable_photos([scene], {}, private_review=True)
+                self.assertEqual(exc.exception.slots, [0])
+
+
 class CinemaSourcesTest(unittest.TestCase):
     def test_repeated_outages_do_not_freeze_a_catalogue_with_only_archived_films(self):
         store = Store()
