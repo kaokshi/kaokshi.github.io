@@ -14,7 +14,8 @@ import re
 from urllib.parse import urlencode, urlsplit
 
 from .editorial_cinema import (DISNEY_IMAGE_CDN, DISNEY_PRESS, SEARCHLIGHT_IMAGE_CDN, SEARCHLIGHT_PRESS,
-                               eligible_year, press_scene_candidate, review_source_urls, searchlight_still_asset)
+                               eligible_year, press_scene_candidate, review_source_urls, searchlight_still_asset,
+                               wikidata_entity_id)
 from .editorial_http import Blocked, ProviderError, check_url, request
 from .editorial_memory import digest
 from .editorial_no_repeat import cinema_search_key
@@ -166,6 +167,8 @@ def wikidata_film(title, year=None, fetch=request):
     """Exactly one Wikidata film with this English label (and year when known), else None.
 
     Returns (qid, russian_or_english_title, release_year)."""
+    if year is not None and not eligible_year(year):
+        return None
     label = json.dumps(title, ensure_ascii=False)
     # Apply the filter after MIN: a re-release is not the original year.
     year_filter = f"HAVING (MIN(YEAR(?d)) = {int(year)})" if year else "HAVING (MIN(YEAR(?d)) >= 1999)"
@@ -174,13 +177,34 @@ def wikidata_film(title, year=None, fetch=request):
              "GROUP BY ?film ?ru " + year_filter + " LIMIT 3")
     raw = fetch(QUERY + "?" + urlencode({"format": "json", "query": query}), ("query.wikidata.org",),
                 timeout=20, limit=200_000)
-    rows = json.loads(raw)["results"]["bindings"]
-    films = {row["film"]["value"].rsplit("/", 1)[-1]: (row.get("ru", {}).get("value"), int(row["y"]["value"]))
-             for row in rows}
-    if len(films) != 1:
+    try:
+        rows = json.loads(raw)["results"]["bindings"]
+    except (KeyError, TypeError, ValueError):
         return None
-    qid, (ru, release) = next(iter(films.items()))
-    return (qid, ru or title, release) if re.fullmatch(r"Q[1-9][0-9]*", qid) else None
+    if not isinstance(rows, list) or not 1 <= len(rows) <= 3:
+        return None
+    # This is an exact identity query, not a discovery list. A contradictory
+    # or unparseable match must not disappear behind a later row for that QID.
+    matches = set()
+    for row in rows:
+        if not isinstance(row, dict):
+            return None
+        qid = wikidata_entity_id(row.get("film"))
+        value = row.get("y")
+        release = value.get("value") if isinstance(value, dict) else None
+        if not qid or not isinstance(release, str) or not re.fullmatch(r"[0-9]{4}", release):
+            return None
+        number = int(release)
+        if not eligible_year(number) or year is not None and number != year:
+            return None
+        local = title
+        if "ru" in row:
+            label = row["ru"]
+            local = label.get("value") if isinstance(label, dict) else None
+            if not isinstance(local, str) or not local.strip():
+                return None
+        matches.add((qid, local, number))
+    return next(iter(matches)) if len(matches) == 1 else None
 
 
 def press_films(known, *, fetch=request, decode=None, limit=8):
