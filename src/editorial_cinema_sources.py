@@ -32,6 +32,10 @@ EXCLUDE = re.compile(r"\b(?:publicity|production still|press photo|lobby card|pr
                      r"постер|афиша|премьера|фотосессия|съ[её]мочн\w*|трейлер|логотип)\b", re.I)
 
 
+def needs_release_day(year):
+    return year == date.today().year
+
+
 def wikidata_candidates(qids, fetch):
     """Match original release, multilingual title and film class, never a remake by name."""
     ids = list(dict.fromkeys(q for q in qids if isinstance(q, str) and re.fullmatch(r"Q[1-9]\d{0,14}", q)))[:20]
@@ -54,7 +58,7 @@ def wikidata_candidates(qids, fetch):
             years = release_years(item)
             if not years or not eligible_year(min(years)):
                 continue
-            if min(years) == date.today().year and not any(
+            if needs_release_day(min(years)) and not any(
                     d <= date.today().isoformat() for d in release_dates(item)):
                 continue
             original = original_title(item)
@@ -189,7 +193,7 @@ def merge_library(registry, raw):
             target["stills"] = accepted + target["stills"]
 
 
-def supplement(session, registry, pending, *, fetch=None):
+def supplement(session, registry, pending, *, fetch=None, awaiting_release=None):
     """Fill holes before plan generation. Keep usable, unused titles.
     Snapshot bytes only for successful sets, then reuse the existing private store.
     A known empty catalogue may discover fresh QIDs without hand editing a list.
@@ -226,19 +230,37 @@ def supplement(session, registry, pending, *, fetch=None):
     # catalogue and, only on exhaustion, Wikidata recent releases.
     requested = list(dict.fromkeys(re.findall(r"\bQ[1-9][0-9]{0,14}\b", session.instructions)))[:MAX_FILMS_PER_PLAN]
 
+    awaiting_release = awaiting_release or {}
+    identity_host = urlsplit(WIKIDATA_API).hostname
+
     def resolve(qids):
-        if not qids:
+        if not qids or identity_host in stopped:
             return
         try:
-            for qid, entry in wikidata_candidates(qids, bounded).items():
-                if qid not in registry:
-                    pending.setdefault(qid, entry)
+            matches = wikidata_candidates(qids, bounded)
         except failures:
-            pass  # The existing private and press candidates remain usable.
+            return  # Keep independently verified kits, not unconfirmed premieres.
+        for qid, entry in matches.items():
+            if qid in registry:
+                continue
+            if qid in awaiting_release:
+                local = awaiting_release[qid]
+                if (entry["year"], entry["original_title"]) != (local["year"], local["original_title"]):
+                    continue
+                film = {"qid": qid, "year": entry["year"], "original_title": entry["original_title"]}
+                if prepare_fresh_stills(film, awaiting_release, private_read=shared, downloader=bounded):
+                    registry[qid] = local
+                    continue
+                entry = local  # Only an identity-verified partial set may be repaired.
+            pending.setdefault(qid, entry)
 
     def opportunities():
         """Reserve a slot for discovery if all local candidates prove unusable."""
-        resolve([q for q in requested if q not in registry and q not in pending])
+        # Coalesce owner QIDs and current-year kits into the same bounded
+        # 20-ID lookup. Never resubmit one of these kits via the fallback.
+        current = [row["qid"] for row in unused(awaiting_release)]
+        resolve([q for q in requested if q not in registry and q not in pending
+                 and (q not in awaiting_release or q in current)] + current)
         local = unused(pending)
         local.sort(key=lambda r: (r["qid"] not in requested, -r["year"]))
         available = bool(unused(registry))
@@ -257,12 +279,12 @@ def supplement(session, registry, pending, *, fetch=None):
         fresh = list(press_ids)
         # A fresh release list cannot be used without the identity lookup.
         # Do not mark the separate catalogue host as having refused a request.
-        if urlsplit(WIKIDATA_API).hostname not in stopped:
+        if identity_host not in stopped:
             try:
                 fresh.extend(r["qid"] for r in recent_releases(fetch=bounded)["films"])
             except failures:
                 pass
-        fresh = [qid for qid in fresh if qid not in pending and qid not in registry]
+        fresh = [qid for qid in fresh if qid not in pending and qid not in registry and qid not in awaiting_release]
         resolve(fresh)
         remaining = [row for row in unused(pending) if row["qid"] not in tried]
         remaining.sort(key=lambda r: (r["qid"] not in press_ids, r["qid"] not in fresh, -r["year"]))
