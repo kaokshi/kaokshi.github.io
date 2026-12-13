@@ -35,7 +35,7 @@ from .editorial_routerai_two_articles import (ARCHIVED_DIAGRAM_ROUND, ARCHIVED_P
                                               SCIENCE_SOURCE_REVIEW, SCIENCE_SOURCE_REVIEW_FINAL,
                                               SCIENCE_SOURCE_SECOND_OPINION, SEEDREAM_ASSIGNMENT,
                                               SYSTEM, ROUTERAI_LENGTH_RETRY_SUFFIX, Spend, chat_payload, cinema_key, evaluate_channel, json_bytes,
-                                              money, safe_reason, saved_cinema_evidence, usage_details)
+                                              cinema_source_version, money, safe_reason, saved_cinema_evidence, usage_details)
 from .editorial_performance import measure, timed, profile_execution
 from .editorial_zen_cloud import CloudCore, GitHubStore
 from .editorial_zen_core import CONFIG, SEEDREAM_EDITOR_PLAN, SEEDREAM_EDITOR_ROUND, STAGES, CoreBlocked
@@ -731,7 +731,9 @@ class Session:
         return records
 
     def register_topic(self, title):
-        self.core.access(lambda c: c.register_title(self.article, self.channel, title), change=True)
+        original_titles = self.channel in CINEMA_CHANNELS and cinema_source_version(self) >= 3
+        self.core.access(lambda c: c.register_title(self.article, self.channel, title,
+                                                  original_titles=original_titles), change=True)
 
     def compact_visual_review(self, stage):
         key = f"requests/{stage}.format.json"
@@ -806,7 +808,9 @@ class Session:
             titles = self.read("inputs/cinema-plan-titles.json")
             if titles is not None:
                 used.extend(json.loads(titles))
-        return [row for row in options if not topic_duplicate_reason("cinema", cinema_key(row), used)]
+        original_titles = cinema_source_version(self) >= 3
+        return [row for row in options if not topic_duplicate_reason(
+            "cinema", cinema_key(row), used, original_titles=original_titles)]
 
     def cinema_correction_options(self, film, options):
         key = "inputs/cinema-correction-options.json"
@@ -814,9 +818,11 @@ class Session:
         if prior is not None:
             return json.loads(prior)
         used = self.core.access(lambda c: c.title_history(self.article, "cinema"))
-        if not topic_duplicate_reason("cinema", cinema_key(film), used):
+        original_titles = cinema_source_version(self) >= 3
+        if not topic_duplicate_reason("cinema", cinema_key(film), used, original_titles=original_titles):
             return None
-        available = [row for row in options if not topic_duplicate_reason("cinema", cinema_key(row), used)]
+        available = [row for row in options if not topic_duplicate_reason(
+            "cinema", cinema_key(row), used, original_titles=original_titles)]
         if not available:
             raise CoreBlocked("cinema_no_distinct_replacement")
         self.save(key, json_bytes(available))

@@ -114,23 +114,32 @@ def _catalog_match(channel, topic):
     return False
 
 
-def topic_duplicate_reason(channel, topic, prior_titles=()):
-    """Return a stable diagnostic code, or None if topic is safe to propose."""
-    key=normalize(topic)
+def _title_terms(key):
+    # The historic tokenizer retains words of >= 4 Latin/Cyrillic characters.
+    # A shorter token in another script can still carry the whole title.
+    return {word for word in key.split() if word not in STOP
+            and (len(word) >= 4 or re.search(r"[^a-zа-я0-9]", word))}
+
+
+def topic_duplicate_reason(channel, topic, prior_titles=(), *, original_titles=False):
+    """Use full film titles only for orders which pinned the new comparison."""
+    original_titles = original_titles and channel == "cinema"
+    key_for = cinema_search_key if original_titles else normalize
+    key=key_for(topic)
     if not key:
         return "topic_empty"
     if _catalog_match(channel,topic):
         return "previously_covered_subject"
-    proposed=words(topic)
+    proposed=_title_terms(key) if original_titles else words(topic)
     for old in prior_titles:
-        old_key=normalize(old)
+        old_key=key_for(old)
         if not old_key:
             continue
         if key==old_key:
             return "exact_previous_title"
         if min(len(key),len(old_key))>=16 and SequenceMatcher(None,key,old_key).ratio()>=0.82:
             return "near_previous_title"
-        known=words(old)
+        known=_title_terms(old_key) if original_titles else words(old)
         if len(proposed)>=2 and len(known)>=2:
             # Reordered titles can acquire a short subtitle without changing the subject.
             if (min(len(proposed), len(known)) >= 4 and (proposed <= known or known <= proposed)

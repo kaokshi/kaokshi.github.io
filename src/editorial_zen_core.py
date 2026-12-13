@@ -317,7 +317,7 @@ class Core:
         return [row[0] for row in self.db.execute(
             "SELECT title FROM titles WHERE channel=? AND article<>? ORDER BY article", (channel, article))]
 
-    def register_title(self, article, channel, title):
+    def register_title(self, article, channel, title, *, original_titles=False):
         with self.db:
             self.db.execute("BEGIN IMMEDIATE")
             self.check_stage(article, "plan")
@@ -326,7 +326,8 @@ class Core:
                 return
             if previous or not isinstance(title, str) or not 4 <= len(title) <= 240:
                 raise CoreBlocked("cloud_title_checkpoint_invalid")
-            if topic_duplicate_reason(channel, title, self.title_history(article, channel)):
+            if topic_duplicate_reason(channel, title, self.title_history(article, channel),
+                                      original_titles=original_titles):
                 raise CoreBlocked("duplicate_topic")
             self.db.execute("INSERT INTO titles VALUES (?, ?, ?)", (article, channel, title))
 
