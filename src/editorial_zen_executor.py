@@ -289,7 +289,7 @@ class MeteredRouter(Spend):
         needed = bound + money(reserve)
         response = self.session.read(name)
         if response is None:
-            if self.session.read(before_name) is not None:
+            if has_request_marker(self.session, stage):
                 # Dispatched without a durable reply: it may have been charged. Never resend.
                 raise CoreBlocked("claudy_reply_missing_after_dispatch")
             if self.session.account is None:
@@ -448,6 +448,10 @@ class MeteredRouter(Spend):
         name = f"requests/{stage}.json"
         response = self.session.read(name)
         if response is None:
+            # Even if the spend ledger was restored from an older snapshot, a
+            # generation ID or related receipt forbids a second dispatch.
+            if has_request_marker(self.session, stage):
+                raise CoreBlocked("routerai_reply_missing_after_dispatch")
             if self.session.paid_call_cutoff is not None and monotonic() >= self.session.paid_call_cutoff:
                 raise Pause("pilot_paid_call_deadline")
             self.session.permit(phase)
@@ -620,6 +624,17 @@ class Session:
             self._checkpoint_reads[name] = raw
         self._remember_media(name, raw)
         return raw
+
+    def has_request_artifacts(self, names):
+        """Check exact names afresh; never cache the absence of a receipt."""
+        if any(name in self._checkpoint_reads for name in names):
+            return True
+        if not isinstance(self.core.store, GitHubStore):
+            return any(self.read(name) is not None for name in names)
+        # One verified directory GET instead of up to ten reads per stage.
+        # Only presence may be inferred; replay still reads and verifies the blob.
+        paths = set(self.core.store.list(self.prefix + "requests/", require_complete=True))
+        return any(self.prefix + name in paths for name in names)
 
     def save(self, name, data):
         # No writes are suppressed: preserve live privacy, immutable conflict
