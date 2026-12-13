@@ -8,6 +8,7 @@ import subprocess
 from tempfile import TemporaryDirectory
 from urllib.parse import quote, unquote, urlencode, urlsplit
 
+from .editorial_commons_images import asset_url_ok
 from .editorial_http import Blocked, ProviderError, request
 from .editorial_cinema import (MIN_RELEASE_YEAR, archive_film_identity, archive_source_record, distinct_still_indices,
                                eligible_year, verify_original_year, wikidata_entity_id)
@@ -80,24 +81,67 @@ def internet_archive_links():
             yield qid, identifier, identity
 
 
+def _matching_commons_movie(filename, page, item):
+    """The Wikidata filename, Commons page and original upload must agree."""
+    expected = filename.replace(" ", "_")
+    title = page.get("title")
+    if (page.get("ns") != 6 or not isinstance(title, str)
+            or title.replace(" ", "_") != "File:" + expected
+            or not all(asset_url_ok(item.get(key)) for key in ("url", "descriptionurl"))):
+        return False
+    asset, source = urlsplit(item["url"]), urlsplit(item["descriptionurl"])
+    if (asset.hostname != UPLOAD or source.hostname != COMMONS
+            or asset.query or asset.fragment or source.query or source.fragment):
+        return False
+    try:
+        page_path = unquote(source.path, errors="strict").replace(" ", "_")
+        upload_path = unquote(asset.path, errors="strict").replace(" ", "_")
+    except ValueError:
+        return False
+    match = re.fullmatch(r"/wikipedia/commons/[0-9a-f]/[0-9a-f]{2}/([^/]+)", upload_path, re.I)
+    return bool(match and match[1] == expected and page_path == "/wiki/File:" + expected)
+
+
 def commons_video(filename):
+    if (not isinstance(filename, str) or not re.fullmatch(r"[^/\\\x00-\x1f]+\.(webm|ogv|mp4)", filename, re.I)
+            or re.search(r"(?:excerpt|trailer|fragment|\bpart [1-9]\b)", filename.replace("_", " "), re.I)):
+        return None
     query = urlencode({"action": "query", "titles": "File:" + filename, "prop": "imageinfo",
                        "iiprop": "url|size|mime|extmetadata", "formatversion": 2, "format": "json"})
-    pages = json.loads(request(f"https://{COMMONS}/w/api.php?{query}", (COMMONS,), limit=1_000_000))["query"]["pages"]
-    if re.search(r"(?:excerpt|trailer|fragment|\bpart [1-9]\b)", filename, re.I):
+    response = json.loads(request(f"https://{COMMONS}/w/api.php?{query}", (COMMONS,), limit=1_000_000))
+    if not isinstance(response, dict) or "error" in response or not isinstance(response.get("query"), dict):
         return None
-    item = (pages[0].get("imageinfo") or [{}])[0]
-    metadata = item.get("extmetadata", {})
-    label = metadata.get("LicenseShortName", {}).get("value", "")
-    license_url = metadata.get("LicenseUrl", {}).get("value", "").replace("http://", "https://")
+    pages = response["query"].get("pages")
+    if not isinstance(pages, list) or len(pages) != 1 or not isinstance(pages[0], dict):
+        return None
+    info = pages[0].get("imageinfo")
+    if not isinstance(info, list) or len(info) != 1 or not isinstance(info[0], dict):
+        return None
+    item = info[0]
+    types = {"webm": ("video/webm",), "ogv": ("video/ogg", "application/ogg"), "mp4": ("video/mp4",)}
+    if (not _matching_commons_movie(filename, pages[0], item)
+            or item.get("mime") not in types[filename.rsplit(".", 1)[-1].lower()]
+            or type(item.get("size")) is not int or not 0 < item["size"] <= MAX_VIDEO_BYTES):
+        return None
+
+    metadata = item.get("extmetadata")
+    fields = ("LicenseShortName", "LicenseUrl", "Restrictions", "AttributionRequired")
+    if not isinstance(metadata, dict) or any(
+            key in metadata and (not isinstance(metadata[key], dict)
+                                 or not isinstance(metadata[key].get("value"), str)) for key in fields):
+        return None
+    if (_field(metadata, "Restrictions") or
+            _field(metadata, "AttributionRequired").strip().casefold() not in ("", "false", "0", "no")):
+        return None
+    label = _field(metadata, "LicenseShortName")
+    license_url = _field(metadata, "LicenseUrl").replace("http://", "https://")
     if label in {"Public domain", "Public Domain"}:
-        license_url = f"https://{COMMONS}/wiki/Commons:Licensing#Public_domain"
+        public_domain = f"https://{COMMONS}/wiki/Commons:Licensing#Public_domain"
+        if license_url and license_url.rstrip("/") not in (
+                public_domain, "https://creativecommons.org/publicdomain/mark/1.0"):
+            return None
+        license_url = public_domain
     elif (label.upper(), license_url) != ("CC0-1.0", "https://creativecommons.org/publicdomain/zero/1.0/"):
-        return None
-    if (not item.get("mime", "").startswith(("video/", "application/ogg"))
-            or not 0 < item.get("size", 0) <= MAX_VIDEO_BYTES
-            or urlsplit(item.get("url", "")).hostname != UPLOAD
-            or urlsplit(item.get("descriptionurl", "")).hostname != COMMONS):
         return None
     return {"asset_url": item["url"], "source_page": item["descriptionurl"],
             "license": label, "license_url": license_url}

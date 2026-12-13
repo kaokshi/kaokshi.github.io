@@ -321,6 +321,74 @@ class ArchiveSourceRecoveryTests(unittest.TestCase):
                 refresh_catalogue(store, sources=(source,), extract=extract, verify=Mock())
         self.assertEqual(store.data[key], concurrent)
 
+    @staticmethod
+    def commons_metadata(name="Fixture 12.webm", mime="video/webm"):
+        from urllib.parse import quote
+        component = quote(name.replace(" ", "_"), safe="")
+        return {"ns": 6, "title": "File:" + name, "imageinfo": [{
+            "mime": mime, "size": 5000,
+            "url": "https://upload.wikimedia.org/wikipedia/commons/a/a1/" + component,
+            "descriptionurl": "https://commons.wikimedia.org/wiki/File:" + component,
+            "extmetadata": {"LicenseShortName": {"value": "Public domain"}}}]}
+
+    def test_commons_accepts_the_bound_original_with_unicode_spaces_and_confirmed_licence(self):
+        for name, mime in (("Фильм 12.webm", "video/webm"), ("Cinéma (2024).ogv", "application/ogg"),
+                           ("春 の 日.ogv", "video/ogg"), ("Film_12.mp4", "video/mp4")):
+            page = self.commons_metadata(name, mime)
+            item = page["imageinfo"][0]
+            for label, url in (("Public domain", ""), ("Public Domain", "https://creativecommons.org/publicdomain/mark/1.0/"),
+                               ("CC0-1.0", "https://creativecommons.org/publicdomain/zero/1.0/")):
+                item["extmetadata"] = {"LicenseShortName": {"value": label}, "LicenseUrl": {"value": url},
+                                       "AttributionRequired": {"value": "False"}, "Restrictions": {"value": ""}}
+                payload = json.dumps({"query": {"pages": [page]}}).encode()
+                with self.subTest(name=name, label=label), patch.object(catalogue, "request", return_value=payload):
+                    result = catalogue.commons_video(name)
+                    self.assertEqual(result["asset_url"], item["url"])
+                    self.assertEqual(result["source_page"], item["descriptionurl"])
+                    self.assertEqual(result["license"], label)
+
+    def test_conflicting_commons_video_or_rights_never_reach_identity_or_download(self):
+        name = "Fixture 12.webm"
+        original = self.commons_metadata()["imageinfo"][0]["url"]
+        source = ("commons_film", (catalogue.UPLOAD,), lambda: [("Q12", name, self.candidate(12)[2])],
+                  catalogue.commons_video)
+        for group, key, value in (
+                ("page", "ns", 0), ("page", "title", "File:Other.webm"),
+                ("item", "url", original.replace("Fixture_12", "Other")),
+                ("item", "url", original.replace("/commons/", "/commons/thumb/")),
+                ("item", "url", original.replace("Fixture_12", "Fixture_12_fragment")),
+                ("item", "url", original.replace("https:", "http:")),
+                ("item", "descriptionurl", "https://commons.wikimedia.org/wiki/File:Other.webm"),
+                ("item", "mime", "video/mp4"), ("item", "size", True),
+                ("item", "size", catalogue.MAX_VIDEO_BYTES + 1),
+                ("metadata", "LicenseUrl", {"value": "https://creativecommons.org/licenses/by/4.0/"}),
+                ("metadata", "Restrictions", {"value": "restricted"}),
+                ("metadata", "AttributionRequired", {"value": "true"}),
+                ("metadata", "Restrictions", None), ("metadata", "LicenseShortName", {"value": "CC0-1.0"})):
+            page = self.commons_metadata()
+            item = page["imageinfo"][0]
+            {"page": page, "item": item, "metadata": item["extmetadata"]}[group][key] = value
+            payload = json.dumps({"query": {"pages": [page]}}).encode()
+            verify = Mock(side_effect=AssertionError("unbound source"))
+            store = Store()
+            with (self.subTest(group=group, key=key, value=value),
+                  patch.object(catalogue, "request", return_value=payload) as request):
+                result = refresh_catalogue(store, sources=(source,), extract=self.frames, verify=verify)
+                self.assertEqual(result, {"added": 0, "available": 0})
+                request.assert_called_once()
+                verify.assert_not_called()
+                self.assertFalse(store.data)
+
+    def test_ambiguous_commons_replies_and_partial_files_are_not_silently_selected(self):
+        page = self.commons_metadata()
+        for pages in ([page, page], [dict(page, imageinfo=page["imageinfo"] * 2)], [None], []):
+            payload = json.dumps({"query": {"pages": pages}}).encode()
+            with patch.object(catalogue, "request", return_value=payload):
+                self.assertIsNone(catalogue.commons_video("Fixture 12.webm"))
+        with patch.object(catalogue, "request", side_effect=AssertionError("partial file lookup")):
+            for name in ("Trailer.webm", "Film excerpt.ogv", "Fixture fragment.mp4", "Fixture_part_1.webm"):
+                self.assertIsNone(catalogue.commons_video(name))
+
     def test_synthetic_archive_metadata_keeps_the_eligible_file_after_broken_entries(self):
         meta = {"metadata": {"identifier": "fixture", "mediatype": "movies",
                             "licenseurl": "https://creativecommons.org/publicdomain/zero/1.0/"},
