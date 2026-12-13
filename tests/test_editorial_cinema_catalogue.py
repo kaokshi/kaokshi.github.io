@@ -363,12 +363,22 @@ class ArchiveSourceRecoveryTests(unittest.TestCase):
         name = "Fixture12.webm"
         source = ("commons_film", (catalogue.UPLOAD,), lambda: [self.candidate(12)], catalogue.commons_video)
         first = json.dumps({"query": {"pages": [self.commons_metadata(name)]}}).encode()
-        for change in ("other", "restricted", "other_license", "same"):
+        for change in ("other", "restricted", "other_license", "different_original", "missing_url", "different_mime",
+                       "oversized", "same"):
             page = self.commons_metadata(name)
             meta = page["imageinfo"][0]["extmetadata"]
             meta["ImageDescription"] = {"value": "Synthetic movie description for this test only."}
+            info = page["imageinfo"][0]
             if change == "other":
                 page["title"] = "File:Other.webm"
+            if change == "different_original":
+                info["url"] = info["url"].replace("/a/a1/", "/e/e7/")
+            if change == "missing_url":
+                del info["url"]
+            if change == "different_mime":
+                info["mime"] = "video/mp4"
+            if change == "oversized":
+                info["size"] = catalogue.MAX_VIDEO_BYTES + 1
             if change == "restricted":
                 meta["Restrictions"] = {"value": "Restricted"}
             if change == "other_license":
@@ -385,6 +395,7 @@ class ArchiveSourceRecoveryTests(unittest.TestCase):
                 self.assertEqual(result["added"], int(change == "same"))
                 self.assertEqual(lookup.call_count, 2 if change == "same" else 1)
                 describe.assert_called_once()
+                self.assertIn("iiprop=url%7Csize%7Cmime%7Cextmetadata", describe.call_args.args[0])
                 if change != "same":
                     self.assertEqual(store.data, {})
 

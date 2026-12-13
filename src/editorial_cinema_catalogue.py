@@ -6,13 +6,13 @@ from pathlib import Path
 import re
 import subprocess
 from tempfile import TemporaryDirectory
-from urllib.parse import unquote, urlencode, urlsplit
+from urllib.parse import unquote, urlencode
 
-from .editorial_commons_images import asset_url_ok
 from .editorial_http import Blocked, ProviderError, request
-from .editorial_cinema import (MAX_VIDEO_BYTES, MIN_RELEASE_YEAR, archive_film_identity, archive_movie_files,
-                               archive_source_record, commons_video_rights, distinct_still_indices, eligible_year,
-                               internet_archive_rights, verify_fresh_release, wikidata_entity_id)
+from .editorial_cinema import (COMMONS_MOVIE_FIELDS, MAX_VIDEO_BYTES, MIN_RELEASE_YEAR, archive_film_identity,
+                               archive_movie_files, archive_source_record, commons_video_rights, distinct_still_indices,
+                               eligible_year, internet_archive_rights, matching_commons_movie, verify_fresh_release,
+                               wikidata_entity_id)
 from .editorial_images import decode_candidate
 from .editorial_memory import digest
 
@@ -81,33 +81,12 @@ def internet_archive_links():
             yield qid, identifier, identity
 
 
-def _matching_commons_movie(filename, page, item):
-    """The Wikidata filename, Commons page and original upload must agree."""
-    expected = filename.replace(" ", "_")
-    title = page.get("title")
-    if (page.get("ns") != 6 or not isinstance(title, str)
-            or title.replace(" ", "_") != "File:" + expected
-            or not all(asset_url_ok(item.get(key)) for key in ("url", "descriptionurl"))):
-        return False
-    asset, source = urlsplit(item["url"]), urlsplit(item["descriptionurl"])
-    if (asset.hostname != UPLOAD or source.hostname != COMMONS
-            or asset.query or asset.fragment or source.query or source.fragment):
-        return False
-    try:
-        page_path = unquote(source.path, errors="strict").replace(" ", "_")
-        upload_path = unquote(asset.path, errors="strict").replace(" ", "_")
-    except ValueError:
-        return False
-    match = re.fullmatch(r"/wikipedia/commons/[0-9a-f]/[0-9a-f]{2}/([^/]+)", upload_path, re.I)
-    return bool(match and match[1] == expected and page_path == "/wiki/File:" + expected)
-
-
 def commons_video(filename):
     if (not isinstance(filename, str) or not re.fullmatch(r"[^/\\\x00-\x1f]+\.(webm|ogv|mp4)", filename, re.I)
             or re.search(r"(?:excerpt|trailer|fragment|\bpart [1-9]\b)", filename.replace("_", " "), re.I)):
         return None
     query = urlencode({"action": "query", "titles": "File:" + filename, "prop": "imageinfo",
-                       "iiprop": "url|size|mime|extmetadata", "formatversion": 2, "format": "json"})
+                       "iiprop": COMMONS_MOVIE_FIELDS, "formatversion": 2, "format": "json"})
     response = json.loads(request(f"https://{COMMONS}/w/api.php?{query}", (COMMONS,), limit=1_000_000))
     if not isinstance(response, dict) or "error" in response or not isinstance(response.get("query"), dict):
         return None
@@ -118,10 +97,7 @@ def commons_video(filename):
     if not isinstance(info, list) or len(info) != 1 or not isinstance(info[0], dict):
         return None
     item = info[0]
-    types = {"webm": ("video/webm",), "ogv": ("video/ogg", "application/ogg"), "mp4": ("video/mp4",)}
-    if (not _matching_commons_movie(filename, pages[0], item)
-            or item.get("mime") not in types[filename.rsplit(".", 1)[-1].lower()]
-            or type(item.get("size")) is not int or not 0 < item["size"] <= MAX_VIDEO_BYTES):
+    if not matching_commons_movie(filename, pages[0], item):
         return None
 
     rights = commons_video_rights(item.get("extmetadata"))
