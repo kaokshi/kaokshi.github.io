@@ -1195,6 +1195,94 @@ class ExecutorTest(unittest.TestCase):
                                   {"model": "other/model", "prompt": "synthetic"}, 2)
         self.assertEqual(self.calls, [])
 
+    def test_live_receipt_survives_an_older_ledger_restore_without_redispatch(self):
+        before = dict(self.store.data)
+        router = self.router()
+
+        def interrupted(*args, on_generation_id, **kwargs):
+            self.calls.append("sent")
+            on_generation_id("synthetic-generation")
+            raise TimeoutError("receipt persisted before the answer")
+
+        router.transport = interrupted
+        with self.assertRaises(TimeoutError):
+            self.plan(router)
+        receipt = router.session.prefix + "requests/plan.generation.json"
+        raw = self.store.data[receipt]
+        self.assertEqual(json.loads(raw)["generationId"], "synthetic-generation")
+        for marker in (raw, b"", b"not-json"):
+            with self.subTest(marker_bytes=len(marker)):
+                self.store.data = {**before, receipt: marker}
+                restored = dict(self.store.data)
+                retry = self.router()
+                with patch.object(retry, "balance", side_effect=AssertionError("balance lookup")), \
+                        self.assertRaisesRegex(CoreBlocked, "routerai_reply_missing_after_dispatch"):
+                    self.plan(retry)
+                self.assertEqual(self.store.data, restored)
+        self.assertEqual(self.calls, ["sent"])
+
+    def test_only_the_exact_stage_or_its_followup_freezes_a_new_request(self):
+        from src.editorial_plan_contract import has_request_marker
+
+        before = dict(self.store.data)
+        for suffix in (".claudy-before.json", ".claudy-after.json", ".claudy-settlement.json",
+                       "-length-retry.json", "-length-retry.generation.json"):
+            with self.subTest(suffix=suffix):
+                self.store.data = dict(before)
+                session = self.router().session
+                session.save("requests/plan" + suffix, b"evidence")
+                self.assertTrue(has_request_marker(session, "plan"))
+                self.assertFalse(has_request_marker(session, "draft"))
+                saved = dict(self.store.data)
+                with self.assertRaisesRegex(CoreBlocked, "routerai_reply_missing_after_dispatch"):
+                    self.plan(self.router())
+                self.assertEqual(self.store.data, saved)
+        self.assertEqual(self.calls, [])
+
+    def test_complete_replies_still_replay_and_length_retry_has_its_own_receipt(self):
+        router = self.router()
+
+        def received(*args, on_generation_id, **kwargs):
+            on_generation_id("synthetic-generation")
+            return self.transport(*args, **kwargs)
+
+        router.transport = received
+        saved = self.plan(router)
+        self.assertEqual(self.plan(self.router()), saved)
+        with self.assertRaisesRegex(CoreBlocked, "paid_checkpoint_input_changed"):
+            self.plan(self.router(), "changed")
+        retry = ("legends", "plan-length-retry", "brain", "/chat/completions", {"prompt": "longer"}, 2)
+        followup = router.request(*retry)
+        self.assertEqual(self.router().request(*retry), followup)
+        self.assertEqual(len(self.calls), 2)
+
+    def test_private_request_inventory_is_exact_fresh_and_never_relies_on_truncation(self):
+        from src.editorial_plan_contract import has_request_marker
+        from src.editorial_zen_cloud import REPO, ROOT
+
+        session = self.router().session
+        store = GitHubStore("fixture")
+        directory = ROOT + "/" + session.prefix + "requests/"
+        private = {"full_name": REPO, "visibility": "private", "private": True}
+
+        def item(name):
+            return {"type": "file", "name": name, "path": directory + name}
+
+        other = item("plan-extra.generation.json")
+        marker = item("plan-length-retry.generation.json")
+        with patch.object(session.core, "store", store):
+            with patch.object(store, "api", side_effect=[private, [other], private, [other, marker]]) as api:
+                self.assertFalse(has_request_marker(session, "plan"))
+                self.assertTrue(has_request_marker(session, "plan"))
+                self.assertEqual(api.call_count, 4)  # two privacy checks + two fresh directory reads
+            for entries in ([other] * 1000, [{**other, "path": "different"}], [{**other, "type": "dir"}]):
+                with patch.object(store, "api", side_effect=[private, entries]), \
+                        self.assertRaisesRegex(CoreBlocked, "cloud_request_inventory_incomplete"):
+                    has_request_marker(session, "plan")
+            with patch.object(store, "api", return_value={**private, "private": False}), \
+                    self.assertRaisesRegex(CoreBlocked, "cloud_repository_not_private"):
+                has_request_marker(session, "plan")
+
     def test_unknown_response_never_calls_provider_again(self):
         self.fail = True
         with self.assertRaises(TimeoutError):

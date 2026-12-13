@@ -108,7 +108,7 @@ class GitHubStore:
             raise CoreBlocked("cloud_artifact_metadata_invalid")
         return obj
 
-    def list(self, name):
+    def list(self, name, *, require_complete=False):
         """The names of the artifacts of one folder of the private store.
 
         The names are returned in the order of the store, so a caller that
@@ -123,11 +123,19 @@ class GitHubStore:
             return []
         if not isinstance(obj, list):
             raise CoreBlocked("cloud_artifact_metadata_invalid")
+        # Contents can truncate a directory at 1,000 entries. Never use a
+        # truncated or ambiguous inventory to authorize a new paid request.
+        if require_complete and len(obj) >= 1000:
+            raise CoreBlocked("cloud_request_inventory_incomplete")
         names = []
         for item in obj:
             if (not isinstance(item, dict) or not isinstance(item.get("name"), str)
                     or not isinstance(item.get("type"), str)):
                 raise CoreBlocked("cloud_artifact_metadata_invalid")
+            if require_complete and (
+                    item["type"] != "file" or not item["name"] or "/" in item["name"]
+                    or item.get("path") != path.rstrip("/") + "/" + item["name"]):
+                raise CoreBlocked("cloud_request_inventory_incomplete")
             if item["type"] == "file":
                 names.append(name + item["name"])
         return names

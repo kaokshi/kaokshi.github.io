@@ -184,6 +184,21 @@ class ClaudyRouteTest(unittest.TestCase):
             self.draft(again)
         self.assertEqual((claudy.sends, again.sends), (1, 0))
 
+    def test_orphan_receipts_stop_before_counter_claim_or_dispatch(self):
+        saved = dict(self.store.data)
+        for suffix in (".claudy-before.json", ".claudy-after.json", ".claudy-settlement.json",
+                       ".generation.json", "-length-retry.generation.json"):
+            with self.subTest(suffix=suffix):
+                self.store.data = dict(saved)
+                session = Session(CloudCore(self.store), self.article)
+                session.save("requests/plan" + suffix, b"")
+                before = dict(self.store.data)
+                claudy = FakeClaudy([])
+                with self.assertRaisesRegex(CoreBlocked, "claudy_reply_missing_after_dispatch"):
+                    self.draft(claudy)
+                self.assertEqual((self.events, self.router_calls, claudy.sends), ([], [], 0))
+                self.assertEqual(self.store.data, before)
+
     def test_unconfirmed_transport_is_never_resent(self):
         claudy = FakeClaudy([counter("100", T0), counter("100", T0 + 1000)], unconfirmed=True)
         with self.assertRaisesRegex(CoreBlocked, "claudy_transport_unconfirmed"):
