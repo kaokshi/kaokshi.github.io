@@ -276,7 +276,7 @@ function dailyDashboard(root,d){
  if(!platform&&chosen)platform=entries.some(e=>e.index.has(chosen)&&!e.index.get(chosen).dzen)?"all":"dzen";
  root.replaceChildren();
  const summary=coreEl("article",null,root);summary.className="day-summary";
- const notice=d.busy?"Идёт обновление…":d.error?(dzenErrors[d.error]||"Не удалось обновить отчёты"):d.lastSuccess?"Последний полный сбор · "+coreTime(d.lastSuccess)+" МСК":"";
+ const notice=d.busy?"Идёт обновление…":d.error?(dzenErrors[d.error]||"Не удалось обновить отчёты"):d.lastCollection?"Последняя проверка · "+coreTime(d.lastCollection)+" МСК":d.lastSuccess?"Последний полный сбор · "+coreTime(d.lastSuccess)+" МСК":"";
  if(notice)coreEl("p",notice,summary).className="day-note";
  const render=()=>dailyDashboard(root,d);
  const button=(label,parent,action)=>{
@@ -334,7 +334,7 @@ function dailyDashboard(root,d){
    const card=coreEl("article",null,root);
    coreEl("h2",coreNames[entry.channel]||entry.channel,card);
    const row=entry.index.get(chosen);
-   if(!row){coreEl("p","За выбранную дату нет суточного отчёта.",card);continue;}
+   if(!row){coreEl("p",entry.emptyDate===chosen?"Студия вернула пустой отчёт. Канал не включён в сумму.":"За выбранную дату нет суточного отчёта.",card);continue;}
    if(!row[platform]){coreEl("p","Нет отдельной разбивки по Дзену. Откройте «Все платформы».",card);continue;}
    figures([entry],card);
    const history=[...entry.index.values()].filter(r=>r.end<=chosen).map(r=>({...r,days:1}));

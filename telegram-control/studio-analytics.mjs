@@ -59,11 +59,12 @@ function project(state, now, enabled) {
   days: windowDays(item), all: item.all, dzen: item.dzen} : null;
  return {
   authorization: state.auth, acceptedChannels: state.acceptance, lastSuccess: state.lastSuccess,
-  lastAttempt: state.lastAttempt || null, error: error || null, notification: state.notification, busy,
+  lastCollection: state.lastCollection || null, lastAttempt: state.lastAttempt || null, error: error || null, notification: state.notification, busy,
   quota: {limitMs: DAILY_MS, remainingMs, checkedAt: quota ? timestamp(quota.at) : null},
   manualAvailable: Boolean(enabled && !busy && approved(state) && !error?.startsWith("closure_")
    && (remainingMs === null || remainingMs >= RESERVATION_MS)),
   channels: STUDIO_CHANNELS.map(channel => ({channel, latest: view(state.latest[channel]),
+   emptyDate: state.emptyDates?.[channel] || null,
    daily: (state.daily?.[channel] || []).map(view),
    history: (state.recent?.[channel] || []).map(view)})),
  };
@@ -244,8 +245,17 @@ export class AnalyticsHandler {
        if (!lease.reserved || rows.length !== expected.length ||
            new Set(rows.map(row => row?.channel)).size !== expected.length ||
            new Set(expected.map(channel => channelIds[channel])).size !== expected.length) throw Error();
-       clean = expected.map(channel => snapshot(rows.find(row => row?.channel === channel),
-        channel, channelIds[channel], now));
+       clean = expected.map(channel => {
+        const row = rows.find(row => row?.channel === channel);
+        if (!row?.empty) return snapshot(row, channel, channelIds[channel], now);
+        // No ID in the workbook. Only record absence on previously accepted
+        // routes, never import totals or approve an account from this signal.
+        if (lease.mode !== "hourly" || row.empty !== true || row.start !== row.end ||
+            !exactDate(row.end) || row.end > day(now + 3 * 3600000) ||
+            !state.latest[channel]?.channelId || row.all !== undefined || row.dzen !== undefined)
+         throw Error();
+        return {channel, channelId: channelIds[channel], empty: true, end: row.end};
+       });
        // Check every binding before storing any channel in the collection.
        for (const item of clean) {
         if (state.latest[item.channel]?.channelId && state.latest[item.channel].channelId !== item.channelId
@@ -256,6 +266,12 @@ export class AnalyticsHandler {
      }
      if (!error) {
       for (const item of clean) {
+       state.emptyDates ||= {};
+       if (item.empty) {
+        state.emptyDates[item.channel] = item.end;
+        continue;
+       }
+       delete state.emptyDates[item.channel];
        // A refresh may revise the same day. Keep one result per calendar
        // date, independently of the twelve most recent export versions.
        if (item.start === item.end) {
@@ -276,7 +292,10 @@ export class AnalyticsHandler {
        if (!state.latest[item.channel] || !previous && item.end >= state.latest[item.channel].end)
         state.latest[item.channel] = previous || item;
       }
-      if (expected.length === STUDIO_CHANNELS.length) state.lastSuccess = timestamp(now);
+      if (expected.length === STUDIO_CHANNELS.length) {
+       state.lastCollection = timestamp(now);
+       if (!clean.some(item => item.empty)) state.lastSuccess = timestamp(now);
+      }
       const accepted = acceptedSet(state);
       for (const channel of expected) accepted.add(channel);
       state.accepted = STUDIO_CHANNELS.filter(channel => accepted.has(channel));

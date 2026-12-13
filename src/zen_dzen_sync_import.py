@@ -1,11 +1,14 @@
 """Read a Studio workbook from stdin, emit only verified channel totals."""
 import json
 import sys
-from .zen_dzen_xlsx import MAX_BYTES, import_report
+from .zen_dzen_xlsx import EmptyDailyReport, MAX_BYTES, import_report
 
 
 def compact_report(data, channel, channel_id, period_days=1):
-    report = import_report(data, channel, channel_id, period_days=period_days, allow_all_only=True)
+    try:
+        report = import_report(data, channel, channel_id, period_days=period_days, allow_all_only=True)
+    except EmptyDailyReport as empty:
+        return {"channel": channel, "start": empty.day, "end": empty.day, "empty": True}
     main, dzen = report["all_platforms"], report["dzen_platform"]
     return {"channel": channel, "channelId": channel_id,
             "digest": report["snapshot_id"], "start": main["start"], "end": main["end"],

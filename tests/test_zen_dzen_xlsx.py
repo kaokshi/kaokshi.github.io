@@ -4,7 +4,7 @@ import zipfile
 from xml.sax.saxutils import escape
 from src.zen_dzen_xlsx import HEADERS, CHANNELS, import_report
 
-def fixture(channel="science", duplicate=False, wrong_total=False, extra=None, start="2026-11-25", end="2026-11-25", all_only=False):
+def fixture(channel="science", duplicate=False, wrong_total=False, extra=None, start="2026-11-25", end="2026-11-25", all_only=False, empty=False):
     out=io.BytesIO()
     with zipfile.ZipFile(out,"w") as z:
         z.writestr("xl/workbook.xml", '<workbook xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="Статистика" r:id="r1"/>'+('' if all_only else '<sheet name="Дзен" r:id="r2"/>')+''+(f'<sheet name="{extra}" r:id="r3"/>' if extra else '')+'</sheets></workbook>')
@@ -16,6 +16,7 @@ def fixture(channel="science", duplicate=False, wrong_total=False, extra=None, s
             total=["Всего",plat,None,None,None,10,2,1,3,0,4,1][:n]
             row=[46349.2,plat,"Статья","Synthetic fixture","https://dzen.ru/media/id/"+"a"*24+"/"+"b"*24,10,2,1,3,0,0,1][:n]
             table={1:['Публикации канала "'+CHANNELS[channel]+'", по времени события, период '+start+' - '+end],3:HEADERS[:n],4:total,5:row}
+            if empty: del table[5]
             if duplicate: table[6]=row
             xml='<worksheet><sheetData>'
             for r, vals in table.items():
@@ -29,6 +30,14 @@ def fixture(channel="science", duplicate=False, wrong_total=False, extra=None, s
     return out.getvalue()
 
 class ImportTest(unittest.TestCase):
+    def test_no_metrics_can_be_taken_from_an_empty_report(self):
+        from src.zen_dzen_sync_import import compact_report
+        data = fixture(all_only=True, empty=True)
+        self.assertEqual(compact_report(data, "science", "a"*24),
+                         dict(channel="science", start="2026-11-25", end="2026-11-25", empty=True))
+        with self.assertRaises(ValueError):
+            compact_report(data, "cinema", "a"*24)
+
     def test_daily_aggregate_without_platform(self):
         from src.zen_dzen_sync_import import compact_report
         data = fixture(all_only=True)

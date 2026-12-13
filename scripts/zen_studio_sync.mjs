@@ -323,7 +323,7 @@ async function scanStudio(context, {selected, path, name}, step, contextFor = {}
   await step(() => assertStudio(page, route));
   const row=await step(() => importWorkbook(bytes, channel, route.id, PERIOD_DAYS));
   if(row.start!==target || row.end!==target)throw Error("workbook_invalid");
-  console.log(JSON.stringify({verifiedDailyReport:target}));
+  console.log(JSON.stringify(row.empty ? {studio_empty_day:target} : {verifiedDailyReport:target}));
   return row;
  }));
 }
