@@ -159,13 +159,20 @@ def source_context(records):
     return "\n\n".join(f"S{i} {row['url']}\n{row['text'][:2000]}" for i, row in available)
 
 
-def quote_found(quote, source):
+def quote_found(quote, source, *, legacy=False):
     """A quote is backed by the source when it appears verbatim, or when the model
     lightly paraphrased or stitched it from structured fields (for example a Wikidata
     record): at least 80% of its words and every number it contains are in the source.
     Owner decision 2026-11-29: verbatim-only matching rejected correct cinema facts."""
-    if normalize(quote) in normalize(source):
-        return True
+    normalized = normalize(quote)
+    if legacy:
+        if normalized in normalize(source):
+            return True
+    else:
+        if not normalized or not numbers(quote) <= numbers(source):
+            return False
+        if (" " + normalized + " ") in (" " + normalize(source) + " "):
+            return True
     tokens = [t for t in words(quote) if len(t) >= 3]
     if len(tokens) < 3:
         return False
@@ -190,8 +197,8 @@ def claim_anchored(claim, sources_text):
     return values <= numbers(sources_text) and all(" " + n + " " in corpus for n in names)
 
 
-LEGACY_FACT_CHECKERS = ("v1", "verbatim-excerpts", "verbatim-single")
-CURRENT_FACT_CHECKER = "v2"
+LEGACY_FACT_CHECKERS = ("v1", "verbatim-excerpts", "verbatim-single", "v2")
+CURRENT_FACT_CHECKER = "v3"
 
 # Classification fields on the distributor's own title page. Editorial reviews,
 # search snippets and the presence of the same number elsewhere cannot confirm them.
@@ -243,10 +250,11 @@ def fact_evidence(text, audit, records):
 
 
 def fact_evidence_for_version(version, text, audit, records):
-    if version not in (*LEGACY_FACT_CHECKERS, "v2"):
+    if version not in (*LEGACY_FACT_CHECKERS, "v3"):
         raise ValueError("fact_checker_version_unknown")
     # Keep legacy verdicts and finding strings stable for paid prompt replay.
-    allow_short = version == "v2"
+    allow_short = version in ("v2", "v3")
+    cited_only = version == "v3"
     verbatim = version in {"verbatim-single", "verbatim-excerpts"}
     verified = []
     issues = []
@@ -278,8 +286,15 @@ def fact_evidence_for_version(version, text, audit, records):
                 short = len(quote) < 18
                 if short and not allow_short and version != "verbatim-single":
                     raise ValueError
+            # A translated claim can use fields from its own source. Never
+            # credit an unavailable or unrelated S1 merely because S2 has
+            # the right names or digits. Keep old complaints for paid replay.
+            if cited_only and not short and (evidence["status"] != "accessible"
+                               or not all(normalize(item) for item in quotes)
+                               or not numbers(quote) <= numbers(evidence["text"])):
+                raise ValueError
             quoted = (not short and evidence["status"] == "accessible"
-                      and all(quote_found(item, evidence["text"]) for item in quotes)
+                      and all(quote_found(item, evidence["text"], legacy=not cited_only) for item in quotes)
                       and numbers(claim) <= set().union(numbers(evidence["text"]),
                                                         *(numbers(item) for item in quotes)))
             if verbatim:
@@ -288,7 +303,8 @@ def fact_evidence_for_version(version, text, audit, records):
                           and numbers(claim) <= set().union(*(numbers(item) for item in quotes)))
             ok = (len(claim) > 10 and claim in text and row.get("verdict") == "supported"
                   and (short_fact_supported(claim, quote, evidence) if short and allow_short
-                       else quoted or (not verbatim and claim_anchored(claim, corpus))))
+                       else quoted or (not verbatim and claim_anchored(
+                           claim, evidence["text"] if cited_only else corpus))))
         except (KeyError, IndexError, TypeError, AttributeError, ValueError):
             claim, ok = str(row)[:100], False
         if ok:
@@ -315,9 +331,9 @@ READER_HEADING_RULE = (
     "«блок 1» или указаний автору. Смысловые слова в настоящем контексте сохраняй."
 )
 WORKING_HEADING = re.compile(
-    r"^(?:финал\s*[-–—/ ]\s*крючок|крючок\s+для\s+читателя|"
+    r"^(?:финал\s*[-‐‑–—/ ]\s*крючок|крючок\s+для\s+читателя|"
     r"cta|призыв\s+к\s+подписке|служебный\s+заголовок|рабочий\s+заголовок|"
-    r"(?:блок|раздел)\s*\d+)(?:\s*[:–—-]\s*.*)?[.!]?$", re.I)
+    r"(?:блок|раздел)\s*\d+)(?:\s*[:‐‑–—-]\s*.*)?[.!]?$", re.I)
 
 
 def working_heading_issues(article):

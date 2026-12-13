@@ -3,16 +3,24 @@ import io
 import json
 import sys
 import unittest
+from functools import lru_cache
+import tempfile
+from types import SimpleNamespace
+from unittest.mock import patch
+
+from src.editorial_review import canonical
+from src.editorial_subscription import CHANNELS
+from src.editorial_zen_executor import Session, json_bytes
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 import editorial_publish as publish
 
 
-def jpeg(width, height):
+def jpeg(width, height, index):
     from PIL import Image
     buffer = io.BytesIO()
-    Image.new("RGB", (width, height)).save(buffer, format="JPEG")
+    Image.new("RGB", (width, height), (index * 27, 128, 27)).save(buffer, format="JPEG")
     return buffer.getvalue()
 
 
@@ -27,6 +35,10 @@ class Store:
         self.reads.append(name)
         return self.artifacts.get(name), None
 
+    def folders(self, name):
+        return sorted({name + key[len(name):].split("/")[0] + "/" for key in self.artifacts
+                       if key.startswith(name) and "/" in key[len(name):]})
+
     def list(self, name):
         prefix = name
         return sorted(key for key in self.artifacts if key.startswith(prefix)
@@ -37,60 +49,205 @@ ARTICLE = "agent:11111111-2222-3333-4444-555555555555/legends/1"
 PREFIX = "articles/" + publish.digest(ARTICLE) + "/"
 
 
-def artifacts(images=7, width=1440, chars=4200, reason=None, detectors=True):
-    body = ("<h1>Заголовок статьи</h1><h2>Оглавление</h2>"
-            "<p>Место и порядок</p><h2>Место и порядок</h2>"
-            "<p>" + "а" * chars + "</p>")
-    paths = []
+@lru_cache(maxsize=12)
+def packaged(images=7, width=1440, chars=4200, reason=None):
+    """Use the actual private DOCX/RSS assembly and content-addressed paths."""
     headings = ["Место и порядок", "Первая подмена", "Правила, выведенные опытным путём",
-                "Цена любопытства", "Объяснение изнутри мира", "Утренний рейс",
-                "Последняя смена"]
-    for index in range(images):
-        body += ("<h2>%s</h2>" % headings[index % len(headings)])
-        body += '<figure><img src="/assets/legends/ns/image-%02d.jpg" alt=""></figure>' % index
-        body += "<p>Текст раздела %d.</p>" % index
-        paths.append(f"/assets/legends/ns/image-{index:02d}.jpg")
-    text_hash = "c" * 64
-    store = {
-        PREFIX + "delivery/manifest.json": json.dumps({
-            "article": ARTICLE, "sha256": "a" * 64, "images": images,
-            "chars_without_spaces": chars, "text_sha256": text_hash,
-            "publication_authorized": False,
-        }).encode(),
-        PREFIX + "delivery/rss-article.json": json.dumps({
-            "article": ARTICLE, "body_html": body, "image_paths": paths,
-            "image_files": [f"content/assets/legends/ns/image-{i:02d}.jpg"
-                            for i in range(images)],
-            "length_exception_reason": reason,
-        }).encode(),
-        PREFIX + "reports/text-qa.json": json.dumps({
-            "text_sha256": text_hash, "issues": [],
-            "length_exception_reason": reason, "chars_without_spaces": chars,
-        }).encode(),
-    }
-    if detectors:
-        store[PREFIX + "quality/detectors.json"] = json.dumps({
-            "text_sha256": "d" * 64,
-            "detectors": {name: {"status": "completed"}
-                          for name in ("modernbert", "lightgbm", "transformer",
-                                       "ai_accent_detector")},
-        }).encode()
-    for index in range(images):
-        raw = jpeg(width, 810)
-        store[PREFIX + f"legends/images/image-{index:02d}.jpg"] = raw
-        store[PREFIX + f"legends/images/image-{index:02d}.json"] = json.dumps({
-            "file": f"image-{index:02d}.jpg", "sha256": publish.digest(raw),
-            "size": [width, 810], "kind": "illustration", "source": "fixture",
-            "ai_generated": True, "rights_status": "rights_review_pending",
-        }).encode()
-        store[PREFIX + f"accepted/{index}.json"] = json.dumps({
-            "file": f"image-{index:02d}.jpg", "sha256": "b" * 64,
-            "kind": "illustration", "source": "RouterAI",
-        }).encode()
-    return store
+                "Цена любопытства", "Объяснение изнутри мира", "Утренний рейс", "Последняя смена"]
+    article = {"intro": [], "sections": [
+        {"heading": h, "paragraphs": [f"Тестовый абзац {i}."]}
+        for i, h in enumerate(headings[:images - 1])], "length_exception_reason": reason}
+    article["sections"][-1]["paragraphs"].append("Подпишитесь на «" + CHANNELS["legends"] + "».")
+    article["intro"].append("а" * (chars - len("".join(canonical(article).split()))))
+    checks = {"text_sha256": publish.digest("raw markdown" + canonical(article)), "issues": [],
+              "chars_without_spaces": chars, "editorial_attempts": 1, "length_exception_reason": reason}
+    report = {"article": article, "text_sha256": publish.digest(canonical(article)),
+              "source_markdown_sha256": checks["text_sha256"], "issues": [],
+              "grammar": {"status": "completed"}, "model_a": {"status": "completed"},
+              "editorial": {"status": "completed", "issues": []},
+              "facts": {"status": "not_applicable", "issues": [], "evidence": []},
+              "contact_sheet": {"reviewed_set_matches": True, "advisory_passed": False},
+              "detectors": {**{k: {"status": "completed", "data": {"score_percent": 12}}
+                                for k in ("modernbert", "lightgbm", "transformer")},
+                            "ai_accent_detector": {"status": "completed", "data": {"ai_accent_score": 0.1}}}}
+    data, rows = {}, []
+    session = SimpleNamespace(quality_report=report, channel="legends", article=ARTICLE,
+                              read=lambda name: data.get(PREFIX + name),
+                              save=lambda name, raw: data.__setitem__(PREFIX + name, raw))
+    with tempfile.TemporaryDirectory() as folder:
+        for i in range(images):
+            name = f"image-{i:02d}.jpg"
+            raw = jpeg(width, 810, i)
+            row = {"file": name, "sha256": publish.digest(raw), "size": [width, 810],
+                   "kind": "illustration", "source": "fixture", "section": max(i, 1),
+                   "cover_score": int(i == 0), "ai_generated": True, "rights_status": "rights_review_pending"}
+            rows.append(row)
+            (Path(folder) / name).write_bytes(raw)
+            session.save("legends/images/" + name, raw)
+            session.save("legends/images/" + name[:-4] + ".json", json_bytes(row))
+            session.save(f"accepted/{i}.json", json_bytes(row))
+        report["image_sha256"] = [r["sha256"] for r in rows]
+        Session.evidence(session, "legends/text-qa.json", json_bytes(checks))
+        session.save("quality/" + publish.digest(json_bytes(report)) + ".json", json_bytes(report))
+        Session.document(session, "Тест & проверка", article, checks, rows, Path(folder))
+        original = dict(data)
+        # Replaying QA with new diagnostic metadata must not change paid pins.
+        report["diagnostic"] = "changed"
+        Session.document(session, "Тест & проверка", article, checks, rows, Path(folder))
+        assert original == data
+    return data
+
+
+def artifacts(images=7, width=1440, chars=4200, reason=None, detectors=True):
+    data = dict(packaged(images, width, chars, reason))
+    if not detectors:
+        data = {k: v for k, v in data.items() if not k.startswith(PREFIX + "quality/")}
+        unpin(data)
+    return data
+
+
+def unpin(data):
+    key = PREFIX + "delivery/manifest.json"
+    manifest = json.loads(data[key])
+    for pin in ("quality_sha256", "text_qa_sha256", "title_sha256"):
+        del manifest[pin]
+    data[key] = json_bytes(manifest)
 
 
 class PublishTest(unittest.TestCase):
+    def test_legacy_nested_reports_and_missing_rss_use_the_exact_docx(self):
+        data = artifacts(images=8)
+        unpin(data)
+        del data[PREFIX + "delivery/rss-article.json"]
+        record = publish.public_article(Store(data), ARTICLE, owner_approved=True)
+        self.assertEqual(len(record["image_files"]), 8)
+        self.assertEqual(record["title"], "Тест & проверка")
+        self.assertIn(record["publish_source"]["quality_sha256"], record["ai_checks"][0]["report_ref"])
+
+    def test_unrelated_or_unfinished_reviews_never_authorize_release(self):
+        for mutation in ("wrong_prose", "detector", "contact_sheet", "facts", "grammar", "editorial"):
+            with self.subTest(mutation=mutation):
+                data = artifacts()
+                unpin(data)
+                key = next(k for k in data if k.startswith(PREFIX + "quality/"))
+                qa = json.loads(data.pop(key))
+                if mutation == "wrong_prose":
+                    qa["article"]["intro"][0] = qa["article"]["intro"][0].replace("а", "б")
+                    qa["text_sha256"] = publish.digest(canonical(qa["article"]))
+                elif mutation == "detector":
+                    del qa["detectors"]["modernbert"]["data"]
+                elif mutation == "contact_sheet":
+                    qa["contact_sheet"]["reviewed_set_matches"] = False
+                else:
+                    qa[mutation]["status"] = "unavailable"
+                raw = json_bytes(qa)
+                data[PREFIX + "quality/" + publish.digest(raw) + ".json"] = raw
+                with self.assertRaises(publish.PublishBlocked):
+                    publish.public_article(Store(data), ARTICLE, owner_approved=True)
+
+    def test_no_fallback_to_another_review_when_a_pin_disappears_or_is_replaced(self):
+        for folder in ("reports/", "quality/"):
+            data = artifacts()
+            k = next(k for k in data if k.startswith(PREFIX + folder))
+            data[k] += b" "
+            with self.assertRaisesRegex(publish.PublishBlocked, "review_digest_mismatch"):
+                publish.public_article(Store(data), ARTICLE, owner_approved=True)
+
+    def test_changed_docx_cached_html_or_accepted_row_cannot_pass(self):
+        for name in ("delivery/article.docx", "delivery/rss-article.json", "accepted/0.json"):
+            with self.subTest(name=name):
+                data = artifacts()
+                key = PREFIX + name
+                if name.endswith(".docx"):
+                    data[key] += b"x"
+                elif name.endswith("rss-article.json"):
+                    obj = json.loads(data[key])
+                    obj["body_html"] += "<p>Not reviewed</p>"
+                    data[key] = json_bytes(obj)
+                else:
+                    data[key] = data[PREFIX + "accepted/1.json"]
+                with self.assertRaises(publish.PublishBlocked):
+                    publish.public_article(Store(data), ARTICLE, owner_approved=True)
+
+    def test_publish_requires_a_timezone_before_any_private_reads(self):
+        store = Store({})
+        for invalid in ("not-a-date", "2026-12-01", "2026-12-01T10:00:00"):
+            with self.assertRaisesRegex(publish.PublishBlocked, "publish_at_invalid"):
+                publish.public_article(store, ARTICLE, owner_approved=True, publish_at=invalid)
+        self.assertEqual(store.reads, [])
+
+    def test_the_draft_cta_must_still_point_to_the_chosen_channel(self):
+        with patch("src.editorial_rss_preflight.approved_url", return_value="https://dzen.ru/sciencebox"):
+            with self.assertRaisesRegex(publish.PublishBlocked, "subscription_link_invalid"):
+                publish.public_article(Store(artifacts()), ARTICLE, owner_approved=True)
+
+    def test_real_offline_article_cli_accepts_package_and_rejects_wrong_channel(self):
+        import subprocess
+        from src.editorial_dzen_transfer import single_article_html
+        script = Path(__file__).resolve().parents[1] / "scripts" / "zen_dzen_draft_import.py"
+        with tempfile.TemporaryDirectory() as folder:
+            filename = Path(folder) / "fixture.html"
+            word = artifacts()[PREFIX + "delivery/article.docx"]
+            filename.write_bytes(single_article_html(word, 7, channel="legends"))
+            command = [sys.executable, str(script), str(filename), "--check-only", "--channel"]
+            good = subprocess.run([*command, "legends"], capture_output=True, check=True)
+            result = json.loads(good.stdout)
+            self.assertEqual((result["images"], result["sections"]), (7, 6))
+            self.assertFalse(result["publication_authorized"])
+            self.assertFalse(result["live_dzen_verified"])
+            bad = subprocess.run([*command, "science"], capture_output=True)
+            self.assertEqual(bad.returncode, 1)
+            self.assertIn(b"subscription_channel_mismatch", bad.stderr)
+            self.assertNotIn("Тест".encode(), good.stdout + bad.stderr)
+
+    def test_release_is_idempotent_detects_reordered_sources_and_preserves_existing_files(self):
+        from src import build
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            config = root / "site.json"
+            config.write_text('{"publication_enabled":true}', encoding="utf-8")
+            store = Store(artifacts())
+            with patch.multiple(publish, ROOT=root, SITE_CONFIG=config, ARTICLES=root / "content/articles"), \
+                    patch.object(build, "BASE", root):
+                def issue(day, **kwargs):
+                    return publish.publish(store, ARTICLE, owner_approved=True,
+                                           publish_at=f"2026-12-{day}T08:00:00+00:00", **kwargs)
+                self.assertTrue(issue(10, dry_run=True)["dry_run"])
+                self.assertFalse((root / "content").exists())
+                path = root / issue(10)["written"]
+                before = path.read_bytes()
+                self.assertTrue(issue(11)["unchanged"])
+                self.assertEqual(path.read_bytes(), before)
+                record = json.loads(before)
+                self.assertTrue(build.article_assets_match(record))
+                self.assertFalse(build.article_assets_match({**record, "image_files": record["image_files"][::-1]}))
+                self.assertFalse(build.article_assets_match({**record, "body_html": record["body_html"] + "x"}))
+                image = root / record["image_files"][0]
+                image.write_bytes(b"other")
+                self.assertFalse(build.article_assets_match(record))
+                with self.assertRaisesRegex(publish.PublishBlocked, "existing_release_conflict"):
+                    issue(11)
+                self.assertEqual(image.read_bytes(), b"other")
+                self.assertEqual(path.read_bytes(), before)
+
+    def test_release_is_not_written_on_partial_image_upload(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            config = root / "site.json"
+            config.write_text('{"publication_enabled":true}', encoding="utf-8")
+            store = Store(artifacts())
+            with patch.multiple(publish, ROOT=root, SITE_CONFIG=config, ARTICLES=root / "content/articles"):
+                write_once = publish.write_once
+                def interrupt(target, data):
+                    if target.name == "image-03.jpg":
+                        raise OSError("test stop")
+                    write_once(target, data)
+                with patch.object(publish, "write_once", side_effect=interrupt):
+                    with self.assertRaises(OSError):
+                        publish.publish(store, ARTICLE, owner_approved=True)
+                self.assertEqual(list(publish.ARTICLES.glob("*.json")), [])
+                self.assertIn("written", publish.publish(store, ARTICLE, owner_approved=True))
+
     def test_the_article_needs_an_owner_decision(self):
         store = Store(artifacts())
         with self.assertRaises(publish.PublishBlocked) as caught:
@@ -218,7 +375,7 @@ class PublishTest(unittest.TestCase):
         # the content of the section. It must not reach a feed, whatever the
         # review of the article said.
         for label in ("Финал-крючок", "ФИНАЛ — КРЮЧОК", "CTA", "Призыв к подписке",
-                      "Блок 2", "Служебный заголовок"):
+                      "Блок 2", "Служебный заголовок", "Финал‑крючок", "<b>CTA</b>"):
             data = artifacts()
             body = json.loads(data[PREFIX + "delivery/rss-article.json"].decode())
             body["body_html"] = body["body_html"].replace(

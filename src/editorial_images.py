@@ -12,6 +12,7 @@ from urllib.parse import quote, urlencode
 from . import editorial_commons_images as commons
 from .editorial_memory import digest, read_json, write, write_json
 from .editorial_http import Blocked, ProviderError, request
+from .editorial_dzen_feed import MIN_IMAGE_WIDTH
 from .editorial_performance import timed
 from .editorial_channels import CINEMA_CHANNELS, SCIENCE_CHANNELS
 
@@ -190,6 +191,10 @@ def decode_candidate(raw):
         if file.format not in ("JPEG", "PNG", "WEBP") or getattr(file, "is_animated", False):
             raise ValueError("image_format")
         image = ImageOps.exif_transpose(file).convert("RGB")
+    # Reject the final displayed size *before* CLIP, paid review or any save.
+    # Width alone is insufficient: tall portraits shrink to fit the 1200px cap.
+    if image.width < MIN_IMAGE_WIDTH or image.width * 1200 < MIN_IMAGE_WIDTH * image.height:
+        raise ValueError("image_too_narrow")
     contrast = ImageStat.Stat(image.convert("L")).stddev[0]
     if contrast < 15:
         raise ValueError("image_low_contrast")

@@ -16,10 +16,10 @@ from urllib.parse import urlparse
 
 if __package__:
     from .editorial_ai_check import extract_text, ROOT, CONTENT
-    from .editorial_length import check_html_length
+    from .editorial_length import check_article_length
 else:
     from editorial_ai_check import extract_text, ROOT, CONTENT
-    from editorial_length import check_html_length
+    from editorial_length import check_article_length
 
 try:
     from .editorial_channels import (CHANNEL_KEYS, CINEMA_CHANNELS, LEGENDS_CHANNELS,
@@ -110,7 +110,7 @@ def inspect_article(path):
     article = json.loads(path.read_text(encoding="utf-8"))
     channel = article.get("channel")
     text = extract_text(article.get("body_html", ""))
-    chars, length_issue = check_html_length(article.get("body_html", ""), article.get("length_exception_reason"))
+    chars, length_issue = check_article_length(article.get("body_html", ""), article.get("length_exception_reason"))
     imgs = article.get("image_files") or []
     sources = article.get("image_sources") or []
     photo_refs = [item.get("file") for item in sources if isinstance(item, dict)]
@@ -135,7 +135,10 @@ def inspect_article(path):
         if not article.get("rights_reviewed"):
             problems.append("film_still_rights_unverified")
     elif channel in SCIENCE_CHANNELS:
-        if not article_urls(article):
+        # A channel subscription or a photo credit is not a factual source.
+        factual_urls = article_urls({**article, "image_sources": []})
+        if not any((host := urlparse(url).hostname) and host not in ("dzen.ru", "www.dzen.ru")
+                   for url in factual_urls):
             problems.append("science_sources_not_recorded")
     elif channel in LEGENDS_CHANNELS:
         if re.search(r"\b(основано на реальных событиях|подлинная история)\b", text.lower()):

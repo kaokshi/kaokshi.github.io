@@ -2,12 +2,14 @@
 import io
 import json
 import re
-from zipfile import ZipFile
+from zipfile import ZipFile, BadZipFile
+from urllib.parse import urlsplit
 
 from .editorial_ai_check import threshold_review
 from .editorial_dzen_transfer import transfer_zip
 from .editorial_memory import digest
-from .editorial_review import canonical
+from .editorial_review import canonical, working_heading_issues, CTA
+from .editorial_subscription import approved_url, split_cta
 from .editorial_rss_body import rss_article
 from .editorial_channels import LEGENDS_CHANNELS
 
@@ -16,7 +18,7 @@ class PreflightBlocked(ValueError):
     pass
 
 
-def preflight(article_id, word, report_bytes, rows, image_bytes):
+def preflight(article_id, word, report_bytes, rows, image_bytes, *, release=False):
     """Validate a single fresh package; callers must obtain all bytes privately.
 
     The result is a non-authorizing preview and an integrity record, not proof
@@ -35,10 +37,12 @@ def preflight(article_id, word, report_bytes, rows, image_bytes):
         sections = article["sections"]
         intro = article["intro"]
         if (report["text_sha256"] != text_hash or not 6 <= len(sections) <= 7
-                or not intro or len(rows) != len(sections) + 1
+                or not 1 <= len(intro) <= 2 or not all(s["paragraphs"] for s in sections)
+                or len({s["heading"].strip().casefold() for s in sections}) != len(sections)
+                or working_heading_issues(article) or len(rows) != len(sections) + 1
                 or len(image_bytes) != len(rows)):
             raise PreflightBlocked("article_or_images_invalid")
-        if (report.get("issues") or threshold_review(report.get("detectors", {}))["status"] != "completed"
+        if (report.get("issues") != [] or threshold_review(report.get("detectors", {}))["status"] != "completed"
                 or any(report.get(k, {}).get("status") != "completed"
                 for k in ("grammar", "editorial", "model_a"))
                 or report.get("editorial", {}).get("issues")
@@ -46,6 +50,10 @@ def preflight(article_id, word, report_bytes, rows, image_bytes):
                 or report.get("facts", {}).get("status") not in
                 ({"not_applicable"} if channel in LEGENDS_CHANNELS else {"completed"})):
             raise PreflightBlocked("quality_incomplete")
+        hashes = [row["sha256"] for row in rows]
+        if ("image_sha256" in report and report["image_sha256"] != hashes
+                or release and report.get("contact_sheet", {}).get("reviewed_set_matches") is not True):
+            raise PreflightBlocked("image_review_mismatch")
         for row, raw in zip(rows, image_bytes):
             if not isinstance(raw, bytes) or digest(raw) != row["sha256"]:
                 raise PreflightBlocked("image_digest_mismatch")
@@ -54,14 +62,16 @@ def preflight(article_id, word, report_bytes, rows, image_bytes):
             kinds = [block["kind"] for block in blocks]
             first_image = kinds.index("image")
             if (first_image < 2 or kinds[0] != "title" or
-                    blocks[1].get("text") != "Оглавление"):
+                    kinds[1] != "heading" or blocks[1].get("text") != "Оглавление"
+                    or any(k != "paragraph" for k in kinds[2:first_image])):
                 raise PreflightBlocked("layout_contents_invalid")
             headings = [section["heading"] for section in sections]
             if [b.get("text") for b in blocks[2:first_image]] != headings:
                 raise PreflightBlocked("layout_contents_invalid")
             position = first_image + 1
             for paragraph in intro:
-                if position >= len(blocks) or blocks[position].get("text") != paragraph:
+                if (position >= len(blocks) or kinds[position] != "paragraph"
+                        or blocks[position].get("text") != paragraph):
                     raise PreflightBlocked("layout_intro_invalid")
                 position += 1
             for section in sections:
@@ -71,9 +81,28 @@ def preflight(article_id, word, report_bytes, rows, image_bytes):
                     raise PreflightBlocked("layout_section_invalid")
                 position += 2
                 for paragraph in section["paragraphs"]:
-                    if position >= len(blocks) or blocks[position].get("text") != paragraph:
+                    if (position >= len(blocks) or kinds[position] != "paragraph"
+                            or blocks[position].get("text") != paragraph):
                         raise PreflightBlocked("layout_prose_invalid")
                     position += 1
+            # A sources appendix is derived from the exact QA evidence, never
+            # arbitrary extra paragraphs appended after the reviewed prose.
+            urls = list(dict.fromkeys(r["source"] for r in report["facts"].get("evidence", [])))
+            if release and channel not in LEGENDS_CHANNELS and (
+                    not urls or any(urlsplit(url).scheme != "https" or not urlsplit(url).hostname for url in urls)):
+                raise PreflightBlocked("fact_sources_missing")
+            expected = ([("heading", "Научные источники")] + [("paragraph", u) for u in urls]
+                        if urls else [])
+            if [(b["kind"], b.get("text")) for b in blocks[position:]] != expected:
+                raise PreflightBlocked("layout_appendix_invalid")
+            if release:
+                last = blocks[position - 1]
+                target = approved_url(channel)
+                split = split_cta(last["text"], channel, target)
+                if (not split or not CTA.search(last["text"])
+                        or last["links"] != [{"url": target, "text": split[1]}]
+                        or any(b.get("links") for b in blocks if b is not last)):
+                    raise PreflightBlocked("article_subscription_link_invalid")
             image_blocks = [block for block in blocks if block["kind"] == "image"]
             if [b["sha256"] for b in image_blocks] != [r["sha256"] for r in rows]:
                 raise PreflightBlocked("image_order_mismatch")
@@ -82,7 +111,7 @@ def preflight(article_id, word, report_bytes, rows, image_bytes):
         feed = rss_article(word, len(rows), channel, rows, namespace=digest(article_id))
     except PreflightBlocked:
         raise
-    except (ValueError, TypeError, KeyError, IndexError, AttributeError) as exc:
+    except (ValueError, TypeError, KeyError, IndexError, AttributeError, OSError, BadZipFile) as exc:
         raise PreflightBlocked("package_invalid") from exc
     return {"schema": "zen-rss-private-preflight-v1", "article": article_id,
             "text_sha256": text_hash, "docx_sha256": digest(word),
@@ -116,6 +145,7 @@ def inspect_private(store, article_id, quality_sha256):
         report = read("quality/" + quality_sha256 + ".json")
         if (manifest.get("article") != article_id or manifest.get("sha256") != digest(word)
                 or manifest.get("publication_authorized") is not False
+                or manifest.get("quality_sha256", quality_sha256) != quality_sha256
                 or digest(report) != quality_sha256):
             raise PreflightBlocked("private_manifest_mismatch")
         count = manifest.get("images")
@@ -135,7 +165,12 @@ def inspect_private(store, article_id, quality_sha256):
         if not isinstance(source_hash, str) or not re.fullmatch(r"[0-9a-f]{64}", source_hash):
             raise PreflightBlocked("private_manifest_mismatch")
         result["source_markdown_sha256"] = source_hash
-        result["qa_link_status"] = "caller_selected_not_pinned_by_delivery_manifest"
+        if "quality_sha256" in manifest:
+            if json.loads(report).get("source_markdown_sha256") != source_hash:
+                raise PreflightBlocked("private_manifest_mismatch")
+            result["qa_link_status"] = "delivery_manifest_pinned"
+        else:
+            result["qa_link_status"] = "caller_selected_not_pinned_by_delivery_manifest"
         return result
     except PreflightBlocked:
         raise

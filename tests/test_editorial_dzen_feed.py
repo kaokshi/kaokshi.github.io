@@ -83,6 +83,17 @@ class DzenItemTest(unittest.TestCase):
         self.assertIn("<i>курсивом</i>", sanitized)
         self.assertEqual(images, ["/assets/science/image-00.jpg"])
 
+    def test_contents_preserves_partial_and_ambiguous_entries(self):
+        from src.editorial_dzen_feed import add_contents_anchors
+        body = ("<h2>Оглавление</h2> <p>Unique</p><p>Unmatched</p><p>Repeated</p>"
+                "<figure></figure><h2>Unique</h2><h2>Repeated</h2><h2>Repeated</h2>")
+        rendered, anchors = add_contents_anchors(body)
+        self.assertEqual(list(anchors), ["Unique"])
+        self.assertIn("<li>Unmatched</li>", rendered)
+        self.assertIn("<li>Repeated</li>", rendered)
+        self.assertEqual(rendered.count("<h2>Repeated</h2>"), 2)
+        self.assertEqual(add_contents_anchors(rendered)[0], rendered)
+
     def test_the_table_of_contents_becomes_a_list_of_anchors(self):
         item = self.item()
         body = re.search(r"<!\[CDATA\[(.*?)\]\]>", item, re.S).group(1)

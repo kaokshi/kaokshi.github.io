@@ -168,7 +168,9 @@ def refresh_catalogue(store, *, sources=None, extract=video_frames, verify=autho
         known = set(rows)
         try:
             for qid, entry in press_films(known, limit=PRESS_PER_REFRESH):
-                rows[qid] = entry
+                if qid in rows or not eligible_year(entry.get("year")):
+                    continue
+                rows[qid] = eligible[qid] = entry
                 added += 1
         except (Blocked, KeyError, ValueError, OSError):
             pass

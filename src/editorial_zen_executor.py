@@ -748,12 +748,16 @@ class Session:
         if refreshed is not None:
             # A refreshed snapshot, once taken, is the list this article plans from.
             key, raw = "inputs/cinema-sources-refreshed.json", refreshed
-        elif raw is not None and self.read("requests/plan.json") is None:
+        elif raw is not None and not any(self.read("requests/plan" + suffix) is not None
+                                         for suffix in (".json", ".generation.json", ".claudy-before.json")):
             # No paid plan request was made from the frozen list yet: use one refreshed
             # snapshot of the catalogue instead (owner decision 2026-11-29).
             key, raw = "inputs/cinema-sources-refreshed.json", None
         if raw is not None:
             return {qid: row for qid, row in json.loads(raw).items() if eligible_year(row.get("year"))}
+        if any(self.read("requests/plan" + suffix) is not None
+               for suffix in (".json", ".generation.json", ".claudy-before.json")):
+            raise CoreBlocked("cinema_paid_plan_snapshot_missing")
         raw = self.core.store.read("sources/cinema.json")[0]
         if raw is None:
             raw = (ROOT / "config/editorial_cinema.json").read_bytes()
@@ -764,6 +768,9 @@ class Session:
                 or type(row.get("year")) is not int or not isinstance(row.get("stills"), list)
                 for qid, row in registry.items()):
             raise CoreBlocked("cinema_source_registry_invalid")
+        from .editorial_cinema_sources import merge_library, supplement
+        merge_library(registry, self.core.store.read("sources/cinema-library.json")[0])
+        pending = {}
         for qid, row in list(registry.items()):
             if not eligible_year(row["year"]):
                 registry.pop(qid)
@@ -782,7 +789,8 @@ class Session:
                              if still["source_type"] not in {"official_press", "rights_holder"}
                              or press_scene_candidate(still["asset_url"], still["scene"])]
             if not has_usable_stills(film, registry, private_read=self.shared_asset):
-                registry.pop(qid)
+                pending[qid] = registry.pop(qid)
+        supplement(self, registry, pending)
         if registry:
             self.save(key, json_bytes(registry))
         return registry
@@ -867,11 +875,27 @@ class Session:
                 "asset_namespace": digest(self.article),
                 "publication_authorized": False,
             }))
-        self.save("delivery/manifest.json", json_bytes({
+        manifest = {
             "article": self.article, "sha256": digest(existing), "images": len(rows),
             "text_sha256": checks["text_sha256"], "chars_without_spaces": checks["chars_without_spaces"],
             "editorial_attempts": checks["editorial_attempts"], "publication_authorized": False,
-        }))
+        }
+        old = self.read("delivery/manifest.json")
+        if old is not None:
+            # QA may contain timestamps. Never change which successful review
+            # a sealed package refers to, or rewrite paid legacy checkpoints.
+            previous = json.loads(old)
+            if any(previous.get(k) != v for k, v in manifest.items()):
+                raise CoreBlocked("delivery_manifest_conflict")
+            return
+        report = self.quality_report
+        if (report.get("source_markdown_sha256") != checks["text_sha256"]
+                or report.get("text_sha256") != digest(canonical(article))
+                or report.get("image_sha256") != [r["sha256"] for r in rows]):
+            raise CoreBlocked("docx_quality_version_mismatch")
+        manifest.update(quality_sha256=digest(json_bytes(report)),
+                        text_qa_sha256=digest(json_bytes(checks)), title_sha256=digest(title))
+        self.save("delivery/manifest.json", json_bytes(manifest))
 
     def read_attempt_asset(self, filename, metadata_file):
         manifest = self.read(metadata_file)
@@ -982,6 +1006,10 @@ class Session:
             "reviewed_set_matches": image_review,
             "advisory_passed": review.get("passed") is True and review.get("issues") == [],
             "suggested_cover": review.get("best_cover_slot")}
+        # The source markdown and visible prose are distinct representations.
+        # Pin both, plus the *ordered* images, to this exact private QA artifact.
+        report["source_markdown_sha256"] = digest(raw)
+        report["image_sha256"] = hashes
         self.quality_report = report
         report["readability"] = readability({"channel": self.channel,
                                                "body_html": "<p>" + escape(canonical(report["article"])) + "</p>"})

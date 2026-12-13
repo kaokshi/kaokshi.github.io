@@ -16,6 +16,14 @@ class QualityTests(unittest.TestCase):
         report = q.text_style("Дом стоял за лесом. " + "Дорога " * 10)
         self.assertIn("дорога", [x["word"] for x in report["repeated_words"]])
 
+    def test_subscription_and_images_are_not_scientific_evidence(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "fixture.json"
+            path.write_text(json.dumps({"channel": "science",
+                "body_html": '<p><a href="https://dzen.ru/sciencebox">Test</a></p>',
+                "image_sources": [{"source_page": "https://example.org/image"}]}), encoding="utf-8")
+            self.assertIn("science_sources_not_recorded", q.inspect_article(path)["warnings"])
+
     def test_science_needs_sources(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "science.json"

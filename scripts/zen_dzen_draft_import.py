@@ -20,6 +20,14 @@ import time
 from urllib.parse import urlsplit
 
 
+if not __package__:
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from src.editorial_dzen_feed import MIN_IMAGE_WIDTH, jpeg_size
+from src.editorial_review import WORKING_HEADING, CTA
+from src.editorial_subscription import CHANNELS, approved_url
+
+
 class Blocked(RuntimeError):
     pass
 
@@ -153,6 +161,69 @@ def parse_article(raw):
     return p.blocks
 
 
+def check_layout(blocks, channel=None):
+    """Check article-v4 structure offline, before starting Chromium or touching any draft."""
+    pictures = [i for i, block in enumerate(blocks) if isinstance(block, Picture)]
+    if not pictures or any((jpeg_size(blocks[i].data) or (0,))[0] < MIN_IMAGE_WIDTH for i in pictures):
+        raise Blocked("image_too_narrow")
+    cover = pictures[0]
+    if (cover != len(pictures) + 1 or not blocks[1].bold or blocks[1].text != "Оглавление"
+            or any(b.bold or b.links for b in blocks[2:cover])):
+        raise Blocked("contents_layout_invalid")
+    headings = [b.text for b in blocks[2:cover]]
+    if len(set(h.casefold() for h in headings)) != len(headings):
+        raise Blocked("contents_ambiguous")
+    if any(WORKING_HEADING.fullmatch(h.strip()) for h in [blocks[0].text, *headings]):
+        raise Blocked("working_heading_present")
+    for n, index in enumerate(pictures[1:]):
+        heading = blocks[index - 1]
+        if (index - pictures[n] < 3 or not isinstance(heading, Text)
+                or not heading.bold or heading.text != headings[n]):
+            raise Blocked("heading_image_order_invalid")
+        prose = blocks[pictures[n] + 1:index - 1]
+        if any(b.bold for b in prose) or n == 0 and len(prose) > 2:
+            raise Blocked("section_prose_invalid")
+    tail = blocks[pictures[-1] + 1:]
+    appendix = next((i for i, b in enumerate(tail) if b.bold), len(tail))
+    if (not appendix or appendix < len(tail) and (
+            tail[appendix].text != "Научные источники" or appendix + 1 == len(tail)
+            or any(b.bold or urlsplit(b.text).scheme != "https" or not urlsplit(b.text).hostname
+                   for b in tail[appendix + 1:]))):
+        raise Blocked("source_appendix_invalid")
+    cta = tail[appendix - 1]
+    if (not CTA.search(cta.text) or len(cta.links) != 1
+            or sum(len(b.links) for b in blocks if isinstance(b, Text)) != 1):
+        raise Blocked("subscription_link_invalid")
+    label, url = cta.links[0]
+    matched = [key for key, name in CHANNELS.items() if name.casefold() == label.casefold()
+               and approved_url(key) == url]
+    if len(matched) != 1 or channel and matched[0] != channel:
+        raise Blocked("subscription_channel_mismatch")
+    return {"status": "local_layout_verified", "channel": matched[0], "images": len(pictures),
+            "sections": len(headings), "links": 1, "live_dzen_verified": False,
+            "native_headings_verified": False, "clickable_contents_verified": False,
+            "publication_authorized": False}
+
+
+DZEN_HOSTS = ("dzen.ru", "www.dzen.ru", "studio.dzen.ru")
+
+
+def trusted_page(url, *, fixture=False):
+    parsed = urlsplit(url)
+    return (parsed.scheme == "https" and not parsed.username and not parsed.password
+            and parsed.port in (None, 443) and (parsed.hostname in DZEN_HOSTS
+            or fixture and parsed.hostname == "dzen-fixture.invalid"))
+
+
+def selected_draft(pages, expected=None):
+    candidates = [p for p in pages if trusted_page(p.url) and (not expected or p.url == expected)]
+    if len(candidates) > 1 and not expected:
+        candidates = [p for p in candidates if p.evaluate("document.visibilityState === 'visible'")]
+    if len(candidates) != 1:
+        raise Blocked("select_one_draft_or_pass_draft_url")
+    return candidates[0]
+
+
 def groups(blocks):
     pending = []
     for block in blocks:
@@ -247,9 +318,7 @@ class BrowserEditor:
     def __init__(self, page, title, body, upload, paragraph, upload_file=None, *, fixture=False):
         self.page = page
         self.url = page.url
-        u = urlsplit(self.url)
-        if u.scheme != "https" or (u.hostname not in ("dzen.ru", "www.dzen.ru", "studio.dzen.ru") and
-                                  not (fixture and u.hostname == "dzen-fixture.invalid")):
+        if not trusted_page(self.url, fixture=fixture):
             raise Blocked("open_dzen_draft_first")
         self.title = page.locator(title)
         self.body = page.locator(body)
@@ -350,6 +419,7 @@ class BrowserEditor:
         if self.upload_file:
             button.click()
             button = self.button(self.upload_file, r"upload|file|загруз|выбрать|с компьютера")
+        self.guard()
         with self.page.expect_file_chooser(timeout=8000) as pending:
             button.click()
         self.guard()
@@ -372,7 +442,11 @@ def inspect(page):
 def main():
     parser = argparse.ArgumentParser(description="Local Dzen draft-only native image import")
     parser.add_argument("article", nargs="?", type=Path)
-    parser.add_argument("--inspect", action="store_true")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--inspect", action="store_true")
+    mode.add_argument("--check-only", action="store_true", help="Validate the single HTML file without a browser")
+    parser.add_argument("--channel", choices=sorted(CHANNELS))
+    parser.add_argument("--draft-url", help="Exact URL of the already-open draft, never navigated to automatically")
     parser.add_argument("--title")
     parser.add_argument("--body")
     parser.add_argument("--upload")
@@ -381,33 +455,42 @@ def main():
     parser.add_argument("--profile", type=Path, default=Path(os.getenv("LOCALAPPDATA", str(Path.home()))) / "ZenDraftImporter")
     args = parser.parse_args()
     try:
-        if not args.inspect and not all((args.article, args.title, args.body, args.upload)):
+        if not args.inspect and (not args.article or not args.check_only and not all(
+                (args.title, args.body, args.upload))):
             raise Blocked("article_and_editor_selectors_required_use_inspect")
         blocks = None if args.inspect else parse_article(args.article.read_bytes())
+        if blocks:
+            local = check_layout(blocks, args.channel)
+            print(json.dumps(local))
+            if args.check_only:
+                return 0
         from playwright.sync_api import sync_playwright
         with sync_playwright() as pw:
             context = pw.chromium.launch_persistent_context(str(args.profile), headless=False)
             try:
-                page = context.pages[0] if context.pages else context.new_page()
+                page = next((p for p in context.pages if p.url == "about:blank"), None) or context.new_page()
                 page.goto("https://dzen.ru/studio", wait_until="domcontentloaded")
                 input("Войдите самостоятельно, откройте нужный пустой черновик. Щёлкните в теле статьи. Enter: ")
-                pages = [p for p in context.pages if urlsplit(p.url).hostname in ("dzen.ru", "www.dzen.ru", "studio.dzen.ru")]
-                page = pages[-1] if pages else page
+                page = selected_draft(context.pages, args.draft_url)
                 if args.inspect:
                     print(json.dumps(inspect(page), ensure_ascii=False, indent=2))
                     return 0
-                print("Убедитесь, что выбран нужный канал и совершенно пустой черновик.")
+                editor = BrowserEditor(page, args.title, args.body, args.upload, args.paragraph, args.upload_file)
+                editor.require_empty()
+                print("Проверьте пустой черновик канала «" + CHANNELS[local["channel"]] + "».")
                 if input("Введите IMPORT для начала импорта только в черновик: ").strip() != "IMPORT":
                     return 1
-                u = urlsplit(page.url)
+                editor.guard()
+                u = urlsplit(editor.url)
                 context.grant_permissions(["clipboard-read", "clipboard-write"], origin=u.scheme + "://" + u.netloc)
-                editor = BrowserEditor(page, args.title, args.body, args.upload, args.paragraph, args.upload_file)
                 count = import_article(editor, blocks)
                 print(json.dumps({"status": "draft_dom_verified", "images": count,
                                   "publication_authorized": False, "persisted_verified": False}))
                 if input("Дождитесь автосохранения. Введите VERIFY для повторного открытия черновика: ").strip() == "VERIFY":
+                    editor.guard()
                     page.reload(wait_until="domcontentloaded")
-                    editor = BrowserEditor(page, args.title, args.body, args.upload, args.paragraph, args.upload_file)
+                    # Keep both the original URL and every already verified upload.
+                    editor.guard()
                     editor.check(blocks[1:], timeout=30)
                     editor.check_title(blocks[0].text)
                     print(json.dumps({"status": "draft_reopen_verified", "images": count,

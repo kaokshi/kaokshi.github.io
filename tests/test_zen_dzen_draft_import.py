@@ -3,7 +3,8 @@ import base64
 import io
 import unittest
 from PIL import Image
-from scripts.zen_dzen_draft_import import Blocked, Picture, parse_article, import_article, matches
+from scripts.zen_dzen_draft_import import (Blocked, Picture, parse_article, import_article, matches,
+                                           selected_draft, BrowserEditor, check_layout)
 
 
 def fixture():
@@ -17,6 +18,26 @@ def fixture():
 
 
 class ImportTest(unittest.TestCase):
+    def test_exact_tab_not_last_and_no_redirect_on_verify(self):
+        from unittest.mock import Mock
+        pages = [Mock(url="https://dzen.ru/studio/draft-a"), Mock(url="https://dzen.ru/studio/draft-b")]
+        with self.assertRaisesRegex(Blocked, "select_one_draft"):
+            selected_draft(pages)
+        self.assertIs(selected_draft(pages, pages[0].url), pages[0])
+        pages[1].evaluate.return_value = False
+        self.assertIs(selected_draft(pages), pages[0])
+        with self.assertRaises(Blocked):
+            selected_draft([Mock(url="http://dzen.ru/studio/draft-a")])
+        editor = BrowserEditor.__new__(BrowserEditor)
+        editor.page, editor.url = pages[0], pages[0].url
+        editor.page.url = pages[1].url
+        with self.assertRaisesRegex(Blocked, "draft_navigation_changed"):
+            editor.guard()
+
+    def test_thumbnails_do_not_pass_offline_layout(self):
+        with self.assertRaisesRegex(Blocked, "image_too_narrow"):
+            check_layout(parse_article(fixture()))
+
     def test_strict_source_and_no_execution(self):
         blocks = parse_article(fixture())
         self.assertEqual(sum(isinstance(b, Picture) for b in blocks), 7)

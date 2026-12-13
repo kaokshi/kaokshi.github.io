@@ -1,0 +1,197 @@
+"""Bounded still discovery *before* a new cinema plan. No paid services.
+
+Search a public film identifier, never prose, article IDs or private URLs.
+A search hit is not approval: only pinned candidates may enter visual review.
+"""
+from datetime import date
+import io
+import json
+import re
+from time import monotonic
+from urllib.parse import urlencode
+
+from . import editorial_commons_images as commons
+from .editorial_cinema import (COMMONS_DOMAINS, eligible_year, has_usable_stills, press_scene_candidate,
+                               recent_releases, registered_stills, reviewed_source)
+from .editorial_cinema_press import searchlight_stills
+from .editorial_http import Blocked, check_url, request
+from .editorial_images import LICENSES, NONPHOTO, RESTRICTED, decode_candidate
+from .editorial_memory import digest
+from .editorial_no_repeat import normalize
+from .movie_autonomous_research import (FILM_CLASSES, WIKIDATA_API, claim_ids, label, release_dates,
+                                        release_years)
+
+MAX_FILMS_PER_PLAN = 3
+MAX_CANDIDATES = 12
+MINIMUM = 7
+MAX_SECONDS = 75
+MARKER = re.compile(r"\b(?:film still|movie still|still (?:from|of)|frame from|screen[ -]?(?:shot|cap|grab)|"
+                    r"кадр из (?:кино)?фильма|кинокадр)\b", re.I)
+EXCLUDE = re.compile(r"\b(?:publicity|production still|press photo|lobby card|promotional|fan art|cosplay|"
+                     r"постер|афиша|премьера|фотосессия|съ[её]мочн\w*|трейлер|логотип)\b", re.I)
+
+
+def wikidata_candidates(qids, fetch):
+    """Match original release, multilingual title and film class, never a remake by name."""
+    ids = list(dict.fromkeys(q for q in qids if isinstance(q, str) and re.fullmatch(r"Q[1-9]\d{0,14}", q)))[:20]
+    if not ids:
+        return {}
+    params = {"action": "wbgetentities", "ids": "|".join(ids), "props": "claims|labels",
+              "languages": "ru|en", "format": "json"}
+    data = json.loads(fetch(WIKIDATA_API + "?" + urlencode(params), ("www.wikidata.org",),
+                            timeout=8, limit=4_000_000))["entities"]
+    result = {}
+    for qid in ids:
+        item = data.get(qid, {})
+        if item.get("id") != qid or not FILM_CLASSES.intersection(claim_ids(item, "P31")):
+            continue
+        years = release_years(item)
+        if not years or not eligible_year(min(years)):
+            continue
+        if min(years) == date.today().year and not any(d <= date.today().isoformat() for d in release_dates(item)):
+            continue
+        original = next((r.get("mainsnak", {}).get("datavalue", {}).get("value", {}).get("text")
+                         for r in item.get("claims", {}).get("P1476", []) if r.get("rank") != "deprecated"), None)
+        original = original or item.get("labels", {}).get("en", {}).get("value")
+        if isinstance(original, str) and 2 <= len(original) <= 120 and label(item):
+            result[qid] = {"title": label(item), "original_title": original, "year": min(years), "stills": []}
+    return result
+
+
+def commons_stills(film, fetch):
+    """Search Commons Structured Data by depicts, not an ambiguous title.
+    Require positive description evidence as P180 also returns non-scene art."""
+    qid = film["qid"]
+    if not re.fullmatch(r"Q[1-9][0-9]*", qid) or not eligible_year(film["year"]):
+        return
+    query = "haswbstatement:P180=" + qid + " filetype:bitmap"
+    hits = commons.search(query, limit=24, opener=lambda req, timeout: io.BytesIO(
+        fetch(req.full_url, ("commons.wikimedia.org",), timeout=8, limit=3_000_000)))
+    seen = set()
+    for hit in hits["candidates"]:
+        if len(seen) >= MAX_CANDIDATES:
+            break
+        description = hit["description"]
+        meta = " ".join((hit["title"], description, hit["categories"]))
+        title = normalize(film["original_title"])
+        terms = hit["license_url"].replace("http://", "https://").removesuffix("/deed.en").rstrip("/") + "/"
+        if (not title or " " + title + " " not in " " + normalize(description) + " "
+                or not re.search(rf"\b{film['year']}\b", description)
+                or not MARKER.search(description) or EXCLUDE.search(meta) or NONPHOTO.search(meta)
+                or not press_scene_candidate(hit["asset_url"], meta) or hit["restrictions"]
+                or not hit["artist"] or RESTRICTED.search(hit["credit"])
+                or LICENSES.get(hit["license_claimed"]) != terms):
+            continue
+        try:
+            check_url(hit["asset_url"], COMMONS_DOMAINS)
+            raw = fetch(hit["asset_url"], COMMONS_DOMAINS, timeout=6, limit=4_000_000)
+            if raw[:2] != b"\xff\xd8":
+                continue
+            decode_candidate(raw)
+        except (Blocked, TypeError, ValueError, OSError):
+            continue
+        sha = digest(raw)
+        row = {"qid": qid, "original_title": film["original_title"], "year": film["year"],
+               "asset_kind": "film_still", "source_type": "commons_still", "scene": description[:300],
+               "source_page": hit["source_page"], "asset_url": hit["asset_url"], "license_url": terms,
+               "license": hit["license_claimed"], "attribution": hit["attribution"] or hit["artist"],
+               "sha256": sha, "private_path": f"sources/cinema/{qid}/{sha}.jpg"}
+        if sha not in seen and reviewed_source(row, film):
+            seen.add(sha)
+            yield row, raw
+
+
+def merge_library(registry, raw):
+    """Supplement, never replace, an existing entry with a compatible private set."""
+    library = json.loads(raw) if raw else {}
+    if not isinstance(library, dict):
+        raise Blocked("cinema_library_invalid")
+    for qid, row in library.items():
+        if (not re.fullmatch(r"Q[1-9]\d*", qid) or not isinstance(row, dict)
+                or not eligible_year(row.get("year")) or not isinstance(row.get("stills"), list)
+                or not all(isinstance(row.get(k), str) and row[k].strip() for k in ("title", "original_title"))):
+            continue
+        target = registry.get(qid, row)
+        if (target["original_title"], target["year"]) != (row["original_title"], row["year"]):
+            continue
+        film = {"qid": qid, "year": row["year"], "original_title": row["original_title"]}
+        accepted = [item for item in registered_stills(film, library) if item["source_type"] == "licensed_still"]
+        if accepted:
+            # Whitelist the outer fields; do not carry a private agreement or arbitrary
+            # top-level source_page into the archive resolver or a prompt.
+            target = registry.setdefault(qid, {"title": row["title"], "year": row["year"],
+                                               "original_title": row["original_title"], "stills": []})
+            target["stills"] = accepted + target["stills"]
+
+
+def supplement(session, registry, pending, *, fetch=None):
+    """Fill holes before plan generation. Keep all usable existing titles.
+    Snapshot bytes only for successful sets, then reuse the existing private store.
+    A known empty catalogue may discover fresh QIDs without hand editing a list.
+    """
+    deadline = monotonic() + MAX_SECONDS
+    transport = fetch or request
+    failures = (Blocked, KeyError, TypeError, AttributeError, IndexError, ValueError, OSError)
+
+    def bounded(url, domains, **kwargs):
+        left = deadline - monotonic()
+        if left <= 0:
+            raise Blocked("cinema_discovery_deadline")
+        kwargs["timeout"] = min(left, kwargs.get("timeout", 8))
+        return transport(url, domains, **kwargs)
+
+    def unused(rows):
+        choices = [{"qid": qid, "title": v["title"], "original_title": v["original_title"], "year": v["year"]}
+                   for qid, v in rows.items()]
+        return session.cinema_unused_options(choices) if choices else []
+
+    # Optional public QIDs in an order select candidates without sending the
+    # owner's instructions outside the project. Otherwise use the existing
+    # catalogue and, only on exhaustion, Wikidata recent releases.
+    requested = list(dict.fromkeys(re.findall(r"\bQ[1-9][0-9]{0,14}\b", session.instructions)))[:MAX_FILMS_PER_PLAN]
+    remaining = [q for q in requested if q not in registry and q not in pending]
+    choices = unused(pending)
+    if not choices and not remaining and unused(registry):
+        return
+    try:
+        if not remaining and not choices:
+            remaining = [r["qid"] for r in recent_releases(fetch=bounded)["films"]]
+        for qid, entry in wikidata_candidates(remaining, bounded).items():
+            if qid not in registry:
+                pending.setdefault(qid, entry)
+    except failures:
+        pass  # The existing private and press candidates remain usable.
+    if remaining:
+        choices = unused(pending)
+    choices.sort(key=lambda r: (r["qid"] not in requested, -r["year"]))
+    for film in choices[:MAX_FILMS_PER_PLAN]:
+        if monotonic() >= deadline:
+            break
+        qid = film["qid"]
+        entry = pending[qid]
+        staged = {}
+
+        def read(path):
+            return staged[path] if path in staged else session.shared_asset(path)
+
+        def usable():
+            return has_usable_stills(film, {qid: entry}, private_read=read, minimum=MINIMUM,
+                                     downloader=bounded)
+
+        try:
+            entry["stills"].extend(searchlight_stills(film, fetch=bounded))
+        except failures:
+            pass
+        if not usable():
+            try:
+                for row, raw in commons_stills(film, bounded):
+                    entry["stills"].append(row)
+                    staged[row["private_path"]] = raw
+            except failures:
+                pass
+            if not usable():
+                continue
+        for path, raw in staged.items():
+            session.core.store.immutable(path, raw)
+            session._assets[path] = raw
+        registry[qid] = entry

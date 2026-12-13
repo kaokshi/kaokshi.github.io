@@ -155,6 +155,7 @@ class StorageTests(unittest.TestCase):
                              "cover_score": int(slot == 0), "scene": "Synthetic visual",
                              "kind": "illustration", "sha256": digest(path.read_bytes())})
             checks = {"text_sha256": sha, "chars_without_spaces": 3200, "editorial_attempts": 2}
+            session.quality_report.update(source_markdown_sha256=sha, image_sha256=[r["sha256"] for r in rows])
             session.document("Synthetic fixture", article, checks, rows, Path(directory))
             data = session.read("delivery/article.docx")
             upload = session.read("delivery/dzen-upload.zip")

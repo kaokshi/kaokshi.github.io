@@ -193,7 +193,7 @@ def add_contents_anchors(body):
     tail = body[marker.end():]
     listed = []
     position = 0
-    for match in re.finditer(r"<p>(.*?)</p>", tail, re.S):
+    for match in re.finditer(r"\s*<p>(.*?)</p>", tail, re.S):
         if match.start() != position:
             break
         text = re.sub(r"<[^>]+>", "", match.group(1)).strip()
@@ -206,24 +206,29 @@ def add_contents_anchors(body):
     # A contents entry becomes a link only when a heading of the body carries
     # the same text; an entry without a heading stays plain, so the feed never
     # contains an anchor that points nowhere.
-    headings = set(re.findall(r"<h[234][^>]*>(.*?)</h[234]>", body, re.S))
-    anchors, taken = {}, set()
+    # Resolve each entry only against the sections AFTER the contents.
+    # Never discard an unmatched item or produce ambiguous duplicate IDs.
+    remainder = tail[position:]
+    heading = re.compile(r"<(h[234])>(.*?)</\1>", re.S)
+    available = [m[2] for m in heading.finditer(remainder)]
+    anchors, taken = {}, set(re.findall(r'\bid="([^"]+)"', body))
     for _, text in listed:
-        if text not in headings:
-            continue
-        anchor = anchor_id(text, taken)
-        taken.add(anchor)
-        anchors[text] = anchor
+        if available.count(text) == 1 and text not in anchors:
+            anchor = anchor_id(text, taken)
+            taken.add(anchor)
+            anchors[text] = anchor
     if not anchors:
         return body, {}
     items = "".join(f'<li><a href="#{anchors[text]}">{text}</a></li>'
-                    for _, text in listed if text in anchors)
-    replacement = f'<ul>{items}</ul>'
-    body = body[:marker.end()] + replacement + tail[position:]
-    for text, anchor in anchors.items():
-        body = re.sub(rf"<h2>{re.escape(text)}</h2>", f'<h2 id="{anchor}">{text}</h2>', body)
-        body = re.sub(rf"<h3>{re.escape(text)}</h3>", f'<h3 id="{anchor}">{text}</h3>', body)
-        body = re.sub(rf"<h4>{re.escape(text)}</h4>", f'<h4 id="{anchor}">{text}</h4>', body)
+                    if text in anchors else f"<li>{html}</li>" for html, text in listed)
+
+    def anchor_heading(match):
+        tag, text = match.groups()
+        if text not in anchors:
+            return match.group()
+        return f'<{tag} id="{anchors[text]}">{text}</{tag}>'
+
+    body = body[:marker.end()] + "<ul>" + items + "</ul>" + heading.sub(anchor_heading, remainder)
     return body, anchors
 
 

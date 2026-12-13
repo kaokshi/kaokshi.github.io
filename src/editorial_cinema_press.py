@@ -57,7 +57,7 @@ def searchlight_stills(film, fetch=request, decode=None):
             decode(raw)
         except (Blocked, TypeError, ValueError, OSError):
             continue
-        result.append({"source_page": url, "asset_url": asset, "year": film["year"],
+        result.append({"source_page": url, "asset_url": asset, "year": film["year"], "qid": film["qid"],
                        "original_title": film["original_title"], "source_type": "official_press",
                        "scene": label.split(". Photo by", 1)[0][:300], "sha256": digest(raw),
                        "attribution": "Searchlight Pictures", "license_url": url})
@@ -79,7 +79,7 @@ def gallery_urls(fetch=request):
 
 TITLE_SUFFIX = re.compile(r"\s*[-–:]?\s*(logos?( and | & )(key art|images)|logo|poster,? stills.*|key art( and images)?|"
                           r"images|assets|stills|photos)\s*$", re.I)
-NOT_STILL = re.compile(r"logo|poster|tt|key ?art|title treatment|character|teaser|banner|payoff|one.?sheet|"
+NOT_STILL = re.compile(r"logo|poster|\btt\b|key ?art|title treatment|character|teaser|banner|payoff|one.?sheet|"
                        r"billboard|social|quad|lockup|wordmark", re.I)
 
 
@@ -106,6 +106,10 @@ def parse_gallery(html):
     slides = SLIDE.findall(html)
     years = Counter(int(y) for _, caption, _, _ in slides
                     for y in re.findall(r"©\s*((?:19|20)\d{2})", unescape(caption)))
+    # Different release years in a combined gallery are ambiguous. A majority
+    # vote does not establish that the remaining stills belong to this film.
+    if len(years) > 1:
+        return None
     stills = []
     for ident, caption, src, alt in slides:
         src, caption, alt = unescape(src), unescape(caption), unescape(alt)
@@ -133,10 +137,11 @@ def wikidata_film(title, year=None, fetch=request):
 
     Returns (qid, russian_or_english_title, release_year)."""
     label = json.dumps(title, ensure_ascii=False)
-    year_filter = f"FILTER(YEAR(?d) = {int(year)})" if year else "FILTER(YEAR(?d) >= 1999)"
+    # Apply the filter after MIN: a re-release is not the original year.
+    year_filter = f"HAVING (MIN(YEAR(?d)) = {int(year)})" if year else "HAVING (MIN(YEAR(?d)) >= 1999)"
     query = ("SELECT ?film ?ru (MIN(YEAR(?d)) AS ?y) WHERE { ?film wdt:P31 wd:Q11424; rdfs:label " + label + "@en; "
-             "wdt:P577 ?d. " + year_filter + " " + DISNEY_FAMILY + " OPTIONAL { ?film rdfs:label ?ru. FILTER(LANG(?ru) = \"ru\") } } "
-             "GROUP BY ?film ?ru LIMIT 3")
+             "wdt:P577 ?d. " + DISNEY_FAMILY + " OPTIONAL { ?film rdfs:label ?ru. FILTER(LANG(?ru) = \"ru\") } } "
+             "GROUP BY ?film ?ru " + year_filter + " LIMIT 3")
     raw = fetch(QUERY + "?" + urlencode({"format": "json", "query": query}), ("query.wikidata.org",),
                 timeout=20, limit=200_000)
     rows = json.loads(raw)["results"]["bindings"]
@@ -163,11 +168,13 @@ def press_films(known, *, fetch=request, decode=None, limit=8):
             match = wikidata_film(page["original_title"], page["year"], fetch)
         except (Blocked, KeyError, ValueError, OSError):
             continue
-        if not match or match[0] in known or not eligible_year(match[2]):
+        if (not match or match[0] in known or not eligible_year(match[2])
+                or page["year"] is not None and page["year"] != match[2]):
             continue
         qid, title, year = match
         page["year"] = year
         stills = []
+        seen_hashes = set()
         for row in page["stills"]:
             asset = urlsplit(row["asset_url"])
             if asset.hostname != DISNEY_IMAGE_CDN or not asset.path.startswith("/v1/images/"):
@@ -177,10 +184,14 @@ def press_films(known, *, fetch=request, decode=None, limit=8):
                 decode(raw)
             except (Blocked, TypeError, ValueError, OSError):
                 continue
-            stills.append({"source_page": url, "asset_url": row["asset_url"], "year": page["year"],
+            sha = digest(raw)
+            if sha in seen_hashes:
+                continue
+            seen_hashes.add(sha)
+            stills.append({"source_page": url, "asset_url": row["asset_url"], "year": page["year"], "qid": qid,
                            "original_title": page["original_title"], "source_type": "official_press",
                            "scene": row["scene"] or "Film still from " + page["original_title"],
-                           "sha256": digest(raw), "attribution": "Disney UK Press",
+                           "sha256": sha, "attribution": "Disney UK Press",
                            "license": "Editorial use only", "license_url": url})
         if len({row["sha256"] for row in stills}) < 7:
             continue

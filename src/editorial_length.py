@@ -99,6 +99,9 @@ def article_body_text(html):
     if not isinstance(html, str):
         return ""
     body = CONTENTS.sub(" ", html)
+    # The package appends a system-generated bibliography, not reviewed
+    # prose. Only the exact URL-only trailer is excluded from the count.
+    body = re.sub(r"<h2>Научные источники</h2>(?:\s*<p>https://[^<\s]+</p>)+\s*$", "", body)
     body = re.sub(r"^\s*<h1[^>]*>.*?</h1>", " ", body, flags=re.S)
     parser = VisibleBody()
     parser.feed(body)
