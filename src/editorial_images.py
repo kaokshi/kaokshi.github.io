@@ -92,14 +92,18 @@ def validate_plan(plan, section_count, channel, settings, *, licensed_photos=Fal
                       else "science_visual_mix_required")
 
 
-def commons_photos(query, *, private_review=False):
-    try:
-        hits = commons.search(query + " filetype:bitmap" if len(query) < 133 else query, limit=12,
-                              opener=lambda req, timeout: io.BytesIO(
-                                  request(req.full_url, COMMONS, timeout=timeout, limit=3_000_000)))
-    except commons.InvalidResponse:
-        raise ProviderError("invalid_commons_response") from None
-    for row in hits["candidates"]:
+def commons_photos(query, *, private_review=False, discovery_cache=None):
+    """Reuse only parsed search metadata. Reapply the requested filter on every pass."""
+    query = query + " filetype:bitmap" if len(query) < 133 else query
+    discovery_cache = {} if discovery_cache is None else discovery_cache
+    if query not in discovery_cache:
+        try:
+            hits = commons.search(query, limit=12, opener=lambda req, timeout: io.BytesIO(
+                request(req.full_url, COMMONS, timeout=timeout, limit=3_000_000)))
+        except commons.InvalidResponse:
+            raise ProviderError("invalid_commons_response") from None
+        discovery_cache[query] = hits["candidates"]
+    for row in discovery_cache[query]:
         meta = " ".join(row[k] for k in ("title", "description", "categories"))
         terms = row["license_url"].replace("http://", "https://").removesuffix("/deed.en")
         verified = (row["license_claimed"] in LICENSES

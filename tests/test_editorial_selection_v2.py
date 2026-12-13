@@ -15,7 +15,7 @@ SCENE = {"kind": "photo", "query": "lamp post courtyard", "subject": "a lamp pos
 
 
 def fakes():
-    return (patch.object(pipeline, "commons_photos", lambda query: ROWS),
+    return (patch.object(pipeline, "commons_photos", autospec=True, return_value=ROWS),
             patch.object(pipeline, "request", lambda url, domains, timeout=10: url.encode()),
             patch.object(pipeline, "decode_candidate", lambda raw: (int(raw.decode()[-5]), None)),
             patch.object(pipeline, "compare_pixels", lambda model, image, texts: (SCORES[image], None)))
