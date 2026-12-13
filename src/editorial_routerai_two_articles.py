@@ -2889,8 +2889,11 @@ def evaluate_channel(channel, spend, save, report, index, path, catalogue, prior
         urls = list(source_entry["sources"])
         if "https://science.nasa.gov/solar-system/comets/" in urls:
             urls.append(COMET_SOURCE)
-        records = checkpoints.source_records(urls, domains) if checkpoints else sources(urls, domains)
-        save(f"{channel}/sources.json", json_bytes(records))
+        if checkpoints:
+            records = checkpoints.source_records(urls, domains)
+        else:
+            records = sources(urls, domains)
+            save(f"{channel}/sources.json", json_bytes(records))
         if len(records) < 2 or any(row["status"] != "accessible" for row in records):
             raise UnsafeToTest("science_primary_sources_unavailable")
     if checkpoints:

@@ -774,16 +774,53 @@ class Session:
         self.pass_stage("visual_plan")
 
     def source_records(self, urls, domains):
-        prior = self.read("inputs/sources.json")
-        if prior is not None:
-            records = json.loads(prior)
-            if (not isinstance(records, list) or not all(isinstance(r, dict) for r in records)
-                    or [r.get("url") for r in records] != list(dict.fromkeys(urls[:5]))):
+        key, report = "inputs/sources.json", f"{self.channel}/sources.json"
+        expected = list(dict.fromkeys(urls[:5]))
+
+        def checked(rows):
+            if (not isinstance(rows, list) or not all(isinstance(row, dict) for row in rows)
+                    or [row.get("url") for row in rows] != expected
+                    or any(row.get("status") not in ("accessible", "unavailable") for row in rows)
+                    or any(not isinstance(row.get("text"), str) or not row["text"].strip()
+                           for row in rows if row["status"] == "accessible")):
                 raise CoreBlocked("source_checkpoint_input_changed")
-            return records
-        records = sources(urls, domains)
-        if len(records) >= 2 and all(row["status"] == "accessible" for row in records):
-            self.save("inputs/sources.json", json_bytes(records))
+            return rows
+
+        def saved(raw):
+            try:
+                return checked(json.loads(raw))
+            except (TypeError, ValueError, RecursionError):
+                raise CoreBlocked("source_checkpoint_input_changed") from None
+
+        def ready(rows):
+            return len(rows) >= 2 and all(r["status"] == "accessible" for r in rows)
+
+        prior, previous = self.read(key), self.read(report)
+        old = saved(previous) if previous is not None else None
+        legacy_failure = old is not None and not ready(old)
+        if prior is not None:
+            records = saved(prior)
+            if not ready(records) or (old is not None and not legacy_failure and old != records):
+                raise CoreBlocked("source_checkpoint_input_changed")
+        else:
+            # A paid plan precedes source collection and can safely retry it.
+            # Once drafting starts, never replace lost evidence with today's web.
+            if (self.next_stage != "plan" or (old is not None and not legacy_failure)
+                    or has_request_marker(self, "draft", "edit", "editorial_and_image_plan")):
+                raise CoreBlocked("science_source_snapshot_missing")
+            records = checked(sources(urls, domains))
+
+        # Keep unsuccessful attempts out of the immutable success path. A
+        # historical failure there remains untouched; the verified input above
+        # is authoritative, and its new report has a content-addressed name.
+        data = json_bytes(records)
+        if prior is None and ready(records):
+            self.save(key, data)
+        if legacy_failure or not ready(records):
+            report = f"reports/{digest(data)}/{report}"
+        elif previous is not None:
+            data = previous  # A verified historical mirror may use different formatting.
+        self.save(report, data)
         return records
 
     def register_topic(self, title):
