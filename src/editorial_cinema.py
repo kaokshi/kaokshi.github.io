@@ -4,6 +4,7 @@ from datetime import date, timedelta
 import json
 from pathlib import Path
 import re
+import unicodedata
 from urllib.parse import unquote, urlencode, urlsplit
 
 from .editorial_commons_images import PlainText
@@ -174,16 +175,68 @@ def registered_press_ids():
                                                  for url in row["urls"])]
 
 
-def review_sources(film, fetch=sources, *, registry=None):
+def title_key(value):
+    """Match complete title words, including non-Latin originals."""
+    if not isinstance(value, str):
+        return ""
+    text = unicodedata.normalize("NFKC", value).casefold().replace("ё", "е")
+    return " ".join(re.findall(r"[^\W_]+", text))
+
+
+def _mentions(text, names, minimum=1):
+    excerpt = " " + title_key(text) + " "
+    return any(len(name) >= minimum and " " + name + " " in excerpt for name in names)
+
+
+def _publisher(row):
+    """Group subdomains before testing independence, never count a gallery."""
+    if row.get("kind") in {"archive_media_metadata", "structured_catalogue"}:
+        return None
+    page = urlsplit(row["url"])
+    if {"gallery", "galleries"}.intersection(unquote(page.path).casefold().split("/")):
+        return None
+    host = page.hostname or ""
+    if host == DISNEY_PRESS or host.endswith("." + DISNEY_PRESS):
+        return "disney.com"
+    return next((domain for domain in STUDIO_DOMAINS if host == domain or host.endswith("." + domain)), None)
+
+
+def _independent_pair_first(rows):
+    # The writer sees only three records, one of which is the film catalogue.
+    # A later publisher cannot substantiate the article unless it reaches this window.
+    for i, first in enumerate(rows):
+        publisher = _publisher(first)
+        if not publisher:
+            continue
+        for j, second in enumerate(rows[i + 1:], i + 1):
+            other = _publisher(second)
+            if not other or other == publisher:
+                continue
+            if first.get("body_sha256") and first["body_sha256"] == second.get("body_sha256"):
+                continue
+            # Deduplicate after finding the pair: a syndicated first
+            # copy must not hide a distinct second article from that outlet.
+            ordered = [first, second] + [row for k, row in enumerate(rows) if k not in (i, j)]
+            unique = {}
+            for row in ordered:
+                unique.setdefault(row.get("body_sha256") or row["url"], row)
+            return list(unique.values())
+    return []
+
+
+def review_sources(film, fetch=sources, *, registry=None, prefetched=()):
     """Fetch editorial sources for the exact film, independent of the still gallery."""
-    urls = review_source_urls(film, registry)
-    if not urls:
-        return []
-    records = fetch(urls, (*STUDIO_DOMAINS, DISNEY_PRESS))
-    title = normalize(film["original_title"])
-    return [row for row in records if row["url"] in urls and row["status"] == "accessible"
-            and not urlsplit(row["url"]).path.startswith("/gallery/")
-            and title in normalize(row["text"])]
+    urls = review_source_urls(film, registry)[:5]
+    # The plan can already contain the registered review URLs. Do not fetch
+    # a duplicate page or retry a refusal in the same verification pass.
+    known = {row["url"]: row for row in prefetched if row["url"] in urls}
+    missing = [url for url in urls if url not in known]
+    if missing:
+        known.update((row["url"], row) for row in fetch(missing, (*STUDIO_DOMAINS, DISNEY_PRESS))
+                     if row["url"] in missing)
+    title = title_key(film["original_title"])
+    return [row for url in urls if (row := known.get(url)) and row["status"] == "accessible"
+            and _publisher(row) and _mentions(row["text"], [title])]
 
 
 def evidence(plan, rights_registry, resolver=movie_sources, fetch=sources, *, require_review_sources=0):
@@ -208,7 +261,8 @@ def evidence(plan, rights_registry, resolver=movie_sources, fetch=sources, *, re
         raise Blocked("film_metadata_incomplete")
     if plan.get("qid") and plan["qid"] != identity["qid"]:
         raise Blocked("movie_catalog_id_conflict")
-    if plan.get("original_title") and normalize(plan["original_title"]) != normalize(identity["original_title"]):
+    if plan.get("original_title") and (not title_key(plan["original_title"])
+                                       or title_key(plan["original_title"]) != title_key(identity["original_title"])):
         raise Blocked("movie_original_title_conflict")
     approved = rights_registry.get(identity["qid"], {})
     submitted = plan.get("sources", [])
@@ -219,28 +273,25 @@ def evidence(plan, rights_registry, resolver=movie_sources, fetch=sources, *, re
     press_urls = [row["source_page"] for row in registered_stills({**identity, "year": year}, rights_registry)
                   if urlsplit(row["source_page"]).hostname == DISNEY_PRESS]
     fetched = fetch(list(dict.fromkeys([*deep_urls, *public_urls, *press_urls])), (*STUDIO_DOMAINS, DISNEY_PRESS))
-    sources_ok = [row for row in fetched if row["status"] == "accessible"
-                  and any(normalize(name) in normalize(row["text"])
-                          for name in (identity["title"], identity["original_title"]) if len(normalize(name)) > 3)]
+    names = [title_key(identity["title"]), title_key(identity["original_title"])]
+    sources_ok = [row for row in fetched if row["status"] == "accessible" and _mentions(row["text"], names, 4)]
     if archive_source := approved.get("source_page"):
         sources_ok.append(archive_source_record(archive_source))
-    deep = [row for row in sources_ok if row["url"] in deep_urls and len(row["text"]) > 1200]
+    deep = _independent_pair_first([row for row in sources_ok if row["url"] in deep_urls
+                                    and len(row["text"]) > 1200 and _publisher(row)])
     # Never infer complete event coverage from the length of a trailer or synopsis.
-    permitted_detail = (len(deep) >= 2 and len({row["url"].split("/")[2] for row in deep}) >= 2
-                        and plan["spoilers"])
+    permitted_detail = bool(deep) and plan["spoilers"]
     output_format = plan["format"] if plan["format"] not in DETAILED or permitted_detail else "review"
     spoiler_mode = plan["spoilers"] and permitted_detail
     result = [{"status": "accessible", **initial["documents"][0]}]
     film = {**identity, "year": year}
     if require_review_sources and not spoiler_mode:
-        editorial = review_sources(film, fetch)
+        editorial = review_sources(film, fetch, prefetched=fetched)
         seen = {row["url"] for row in editorial}
-        editorial.extend(row for row in sources_ok if row["url"] not in seen
-                         and not urlsplit(row["url"]).path.startswith("/gallery/"))
-        publishers = {next((domain for domain in (*STUDIO_DOMAINS, DISNEY_PRESS)
-                            if host == domain or host.endswith("." + domain)), host)
-                      for row in editorial if (host := urlsplit(row["url"]).hostname)}
-        if len(publishers) < require_review_sources:
+        editorial.extend(row for row in sources_ok if row["url"] not in seen and _publisher(row))
+        if require_review_sources == 2:
+            editorial = _independent_pair_first(editorial)
+        if not editorial or require_review_sources not in (1, 2):
             raise Blocked("cinema_review_source_depth_missing")
         result.extend(editorial[:4])
     else:

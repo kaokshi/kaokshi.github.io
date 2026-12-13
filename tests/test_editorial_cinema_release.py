@@ -8,6 +8,123 @@ from src.editorial_http import Blocked
 from src.movie_autonomous_research import release_dates, release_years
 
 
+class CinemaEvidenceContextTests(unittest.TestCase):
+    """The author receives a catalogue record and at most two editorial excerpts."""
+    @staticmethod
+    def article(url, label="A", title="Synthetic Fixture"):
+        from src.editorial_memory import digest
+
+        text = f"{title}: {label}. " + "fixture " * 158
+        return {"url": url, "status": "accessible", "text": text, "body_sha256": digest(text)}
+
+    def select(self, rows, *, detailed=False, depth=2, fetch=None):
+        title, qid = "Synthetic Fixture", "Q81234567"
+        plan = {"film_title": title, "original_title": title, "qid": qid, "year": 2024,
+                "format": "retelling" if detailed else "review", "spoilers": detailed,
+                "sources": [row["url"] for row in rows]}
+        identity = {"film": {"qid": qid, "title": title, "original_title": title,
+                             "years": [2024], "cast": ["Actor"], "directors": ["Director"]},
+                    "documents": [{"url": "https://www.wikidata.org/wiki/" + qid, "text": "Catalogue"}]}
+        registry = {qid: {"plot_sources": [{"url": url, "reviewed": True, "version_year": 2024,
+                                           "kind": "complete_plot"} for url in plan["sources"]]}} if detailed else {}
+        return evidence(plan, registry, resolver=lambda *_: identity, fetch=fetch or (lambda *_: rows),
+                        require_review_sources=depth)
+
+    def test_second_publisher_reaches_the_actual_writer_window_without_expanding_it(self):
+        from src.editorial_review import source_context
+
+        rows = [self.article(f"https://www.rogerebert.com/reviews/{i}", str(i)) for i in range(4)]
+        rows.append(self.article("https://www.paramount.com/fixture", "B"))
+        for detailed in (False, True):
+            with self.subTest(detailed=detailed):
+                result = self.select(rows, detailed=detailed)
+                self.assertIs(result["spoilers"], detailed)
+                self.assertEqual(result["records"][1:3], [rows[0], rows[4]])
+                self.assertLessEqual(len(result["records"]), 6 if detailed else 5)
+                context = source_context(result["records"])
+                self.assertIn("S3 " + rows[4]["url"], context)
+                self.assertNotIn(rows[1]["url"], context)
+                self.assertNotIn("S4 ", context)
+
+    def test_publisher_aliases_and_byte_identical_mirrors_never_unlock_spoilers(self):
+        a = self.article("https://www.paramount.com/one", "A")
+        for b in (self.article("https://paramount.com/two", "B"),
+                  self.article("https://press.paramount.com/two", "B"),
+                  self.article("https://www.rogerebert.com/reviews/one", "A")):
+            with self.subTest(url=b["url"]):
+                with self.assertRaisesRegex(Blocked, "cinema_review_source_depth_missing"):
+                    self.select([a, b])
+                result = self.select([a, b], detailed=True, depth=0)
+                self.assertEqual(result["format"], "review")
+                self.assertFalse(result["spoilers"])
+                self.assertFalse(result["detailed_plot_evidence"])
+
+    def test_a_valid_pair_survives_an_earlier_syndicated_copy(self):
+        first = self.article("https://www.paramount.com/one", "A")
+        second = self.article("https://paramount.com/two", "B")
+        mirror = self.article("https://www.rogerebert.com/reviews/one", "A")
+        result = self.select([first, second, mirror])
+        self.assertEqual(result["records"][1:], [second, mirror])
+
+    def test_catalogue_and_submitted_urls_are_read_once_even_after_a_refusal(self):
+        from unittest.mock import patch
+
+        a = self.article("https://www.paramount.com/one", "A")
+        b = self.article("https://www.rogerebert.com/reviews/two", "B")
+        stopped = {"url": "https://www.bbc.com/refused", "status": "unavailable"}
+        source = {r["url"]: r for r in (a, stopped, b)}
+        calls = []
+
+        def fetch(urls, _domains):
+            calls.extend(urls)
+            return [source[url] for url in urls]
+
+        with patch("src.editorial_cinema.review_source_urls", return_value=list(source)):
+            result = self.select([a, stopped], fetch=fetch)
+        self.assertEqual(calls, list(source))
+        self.assertEqual(result["records"][1:], [a, b])
+
+    def test_registered_urls_keep_the_existing_five_page_limit(self):
+        from src.editorial_cinema import review_sources
+
+        rows = [self.article(f"https://www.rogerebert.com/reviews/{i}", str(i)) for i in range(7)]
+        film = {"qid": "Q1", "original_title": "Synthetic Fixture", "year": 2024}
+        registry = {"Q1": {**film, "urls": [r["url"] for r in rows]}}
+        calls = []
+
+        def fetch(urls, _domains):
+            calls.extend(urls)
+            return [r for r in rows if r["url"] in urls]
+
+        self.assertEqual(review_sources(film, fetch=fetch, registry=registry, prefetched=rows[:2]), rows[:5])
+        self.assertEqual(calls, [r["url"] for r in rows[2:5]])
+
+    def test_title_match_is_by_complete_words_not_substrings_or_empty_normalization(self):
+        from src.editorial_cinema import review_sources
+
+        a = self.article("https://www.paramount.com/one", "A")
+        b = self.article("https://www.rogerebert.com/reviews/two", "B", "Synthetic Fixtures")
+        with self.assertRaisesRegex(Blocked, "cinema_review_source_depth_missing"):
+            self.select([a, b])
+        self.assertEqual(self.select([a, b], depth=1)["records"][1:], [a])
+        for title, wrong, valid in (("Synthetic Fixture", "Synthetic Fixtures", "SYNTHETIC: Fixture"),
+                                    ("Белый клён", "Белый кленок", "БЕЛЫЙ КЛЕН"),
+                                    ("映画", "別物", "映画")):
+            with self.subTest(title=title):
+                film = {"qid": "Q1", "original_title": title, "year": 2024}
+                registry = {"Q1": {**film, "urls": [a["url"], b["url"]]}}
+                rows = [{**a, "text": f"{wrong} (2024)"}, {**b, "text": f"«{valid}» (2024)"}]
+                self.assertEqual(review_sources(film, fetch=lambda *_: rows, registry=registry), rows[1:])
+
+    def test_gallery_and_catalogue_metadata_are_not_independent_editorial_text(self):
+        a = self.article("https://www.paramount.com/one", "A")
+        for extra in (self.article("https://press.disney.co.uk/Gallery/fixture", "B"),
+                      {**self.article("https://www.rogerebert.com/reviews/one", "B"),
+                       "kind": "archive_media_metadata"}):
+            with self.subTest(url=extra["url"]), self.assertRaisesRegex(Blocked, "cinema_review_source_depth_missing"):
+                self.select([a, extra])
+
+
 class CinemaReleaseTests(unittest.TestCase):
     def test_catalog_excludes_unconfirmed_and_future_releases(self):
         future = date.today() + timedelta(days=20)
