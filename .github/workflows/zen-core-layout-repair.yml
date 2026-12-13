@@ -26,6 +26,7 @@ jobs:
       - name: Verify the format-only repair contract
         run: python -m unittest tests.test_editorial_layout tests.test_editorial_layout_repair -q
       - name: Repair explicitly requested private documents and send updated copies
+        if: github.event_name == 'workflow_dispatch'
         env:
           EDITORIAL_PRIVATE_TOKEN: ${{ secrets.EDITORIAL_PRIVATE_TOKEN }}
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
