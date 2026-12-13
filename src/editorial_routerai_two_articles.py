@@ -2690,6 +2690,17 @@ def _saved_text_reply(checkpoints, stage):
     return False
 
 
+def science_source_domains():
+    return json.loads((ROOT / "config/editorial_production.json").read_text())["science_source_domains"]
+
+
+def science_source_urls(row):
+    urls = list(row["sources"])
+    if "https://science.nasa.gov/solar-system/comets/" in urls:
+        urls.append(COMET_SOURCE)
+    return urls
+
+
 def science_plan_options(channel, catalogue, history_titles, *, queued):
     """Keep the original order, diagram preference and the order's length policy."""
     sources_with_diagrams = {"https://science.nasa.gov/solar-system/comets/"}
@@ -2888,10 +2899,8 @@ def evaluate_channel(channel, spend, save, report, index, path, catalogue, prior
             raise UnsafeToTest("science_topic_unverified_or_duplicate")
         if checkpoints:
             checkpoints.register_topic(source_topic)
-        domains = json.loads((ROOT / "config/editorial_production.json").read_text())["science_source_domains"]
-        urls = list(source_entry["sources"])
-        if "https://science.nasa.gov/solar-system/comets/" in urls:
-            urls.append(COMET_SOURCE)
+        domains = science_source_domains()
+        urls = science_source_urls(source_entry)
         if checkpoints:
             records = checkpoints.source_records(urls, domains)
         else:

@@ -643,6 +643,85 @@ class ScienceSourceCheckpointTests(unittest.TestCase):
                 self.assertFalse(any(c.args == ("sources/science.json",) for c in read.call_args_list))
                 self.assertEqual(pipeline.call_args.args[6], [])
 
+    def test_unusable_science_choices_never_reach_the_planner_or_freeze_inputs(self):
+        from unittest.mock import Mock
+        from src.editorial_routerai import UnsafeToTest
+        from src.editorial_routerai_two_articles import ASTEROID_SOURCE, CAVE_SOURCE, json_bytes
+        from src.editorial_zen_executor import execute
+
+        def topic(*urls, title="Fixture", angle="Original"):
+            return {"title": title, "angle": angle, "sources": list(urls)}
+
+        approved = topic(ASTEROID_SOURCE, self.urls[0])
+        alias = ASTEROID_SOURCE.replace("www.esa.int", "WWW.ESA.INT:443")
+        initial = self.store.data.copy()
+        bad = ([topic(ASTEROID_SOURCE)], [topic(ASTEROID_SOURCE, ASTEROID_SOURCE)],
+               [topic(ASTEROID_SOURCE + "#a", alias + "#b")],
+               [topic(ASTEROID_SOURCE, "https://outside.invalid/synthetic")],
+               [topic(ASTEROID_SOURCE, *([ASTEROID_SOURCE] * 4), self.urls[0])],
+               [topic(ASTEROID_SOURCE, self.urls[0], title=" Invalid title")],
+               [topic(ASTEROID_SOURCE, self.urls[0], title="A" * 181)],
+               [approved, topic(CAVE_SOURCE, self.urls[0]), approved],
+               [approved, dict(approved, angle="Conflicting angle")])
+        for number, rows in enumerate(bad):
+            with self.subTest(case=number):
+                self.store.data = initial.copy()
+                self.store.data["sources/science.json"] = json_bytes(rows)
+                pipeline = Mock(side_effect=AssertionError("planner invoked"))
+                with (patch("src.editorial_archive.archive", return_value=({"science": []}, [], [])),
+                      patch("src.editorial_zen_executor.ImageIndex"),
+                      patch("src.editorial_zen_executor.MeteredRouter", return_value=Mock(last_call={})),
+                      patch("src.editorial_zen_executor.sources", side_effect=AssertionError("network")),
+                      self.assertRaisesRegex(UnsafeToTest, "science_topic_without_verified_diagram_template")):
+                    execute(self.cloud, self.article, "fixture", target="plan", pipeline=pipeline,
+                            guard=lambda *_: 0, account=lambda *_: {}, claudy=Mock())
+                pipeline.assert_not_called()
+                self.assertIsNone(self.session().read("inputs/history.json"))
+                self.assertIsNone(self.session().read("requests/plan.json"))
+
+    def test_good_science_choices_keep_order_original_urls_and_comet_confirmation(self):
+        from src.editorial_routerai_two_articles import ASTEROID_SOURCE, COMET_SOURCE, science_source_urls
+
+        topic = {"title": "First", "angle": "Original", "sources": [ASTEROID_SOURCE, self.urls[0]]}
+        other = {"title": "Second", "angle": "Second",
+                 "sources": [self.urls[1] + "?page=1#note", self.urls[1] + "?page=2"]}
+        comet = {"title": "Third", "angle": "Third", "sources": ["https://science.nasa.gov/solar-system/comets/"]}
+        invalid = dict(topic, title="Broken", sources=[ASTEROID_SOURCE, "https://outside.invalid/b"])
+        conflict = dict(topic, title="Duplicate")
+        session = self.session()
+        rows = [topic, invalid, conflict, other, dict(conflict, sources=self.urls), dict(topic), comet]
+        with patch.object(session, "_science_catalogue", return_value=rows):
+            self.assertEqual(session._new_science_topics(), [topic, other, comet])
+        self.assertEqual(science_source_urls(comet), [*comet["sources"], COMET_SOURCE])
+        self.assertEqual(len(comet["sources"]), 1)
+
+    def test_preflight_is_not_reapplied_to_a_frozen_science_plan(self):
+        from src.editorial_memory import digest
+        from src.editorial_routerai_two_articles import json_bytes
+
+        rows = [{"title": "Historical", "angle": "Original", "sources": [self.urls[0]]}]
+        history = {"titles": [], "prose": [], "schema": "zen-core/science-history-v1",
+                   "scienceOptions": rows, "scienceOptionsSha256": digest(json_bytes(rows))}
+        session = self.session()
+        before = self.store.data.copy()
+        with patch.object(session, "_new_science_topics", side_effect=AssertionError("rewritten catalogue")):
+            self.assertEqual(session.science_options(history, fresh=False), rows)
+        self.assertEqual(self.store.data, before)
+        # Replaying old choices does not waive the later two-source requirement.
+        from unittest.mock import Mock
+        from src.editorial_routerai import UnsafeToTest
+        from src.editorial_routerai_two_articles import evaluate_channel
+        resume = {"plan": json.dumps({"title": "Synthetic", "assignment": "Original",
+                                      "source_topic": "Historical"})}
+        spend = Mock(image_price=0)
+        with (tempfile.TemporaryDirectory() as td,
+              patch("src.editorial_zen_executor.sources", return_value=self.good[:1]),
+              self.assertRaisesRegex(UnsafeToTest, "science_primary_sources_unavailable")):
+            evaluate_channel("science", spend, session.evidence, {"articles": {}}, None, Path(td),
+                             rows, ([], []), resume, checkpoints=session)
+        self.assertIsNone(session.read("inputs/sources.json"))
+        spend.chat.assert_not_called()
+
     def test_science_plan_outage_then_success_and_replay_never_dispatch_a_draft(self):
         from unittest.mock import Mock
         from src import editorial_routerai_two_articles as pipeline
