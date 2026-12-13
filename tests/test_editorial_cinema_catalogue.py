@@ -1,5 +1,7 @@
 """Offline fixtures for privately registering and retrieving archive footage."""
 import json
+from random import Random
+from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
 
@@ -31,6 +33,61 @@ class ArchiveSourceRecoveryTests(unittest.TestCase):
     @staticmethod
     def frames(data):
         return [(100 + n, str(n), data + bytes([n])) for n in range(12)]
+
+    def extract_probes(self, hashes):
+        # Exercise the actual probe loop in the standard-library-only CI job.
+        class Signature(int):
+            def __sub__(self, other):
+                return (self ^ other).bit_count()
+
+            def __str__(self):
+                return f"{self:016x}"
+
+        def decode(raw):
+            value = hashes[raw[0]]
+            if value is None:
+                raise ValueError("unreadable")
+            return Signature(value), None
+
+        self.assertEqual(len(hashes), 23)
+        video = {"streams": [{"width": 960, "height": 540}], "format": {"duration": "300"}}
+        run = Mock(side_effect=[SimpleNamespace(stdout=json.dumps(video).encode())] +
+                   [SimpleNamespace(stdout=bytes([i])) for i in range(len(hashes))])
+        with patch.dict("sys.modules", {"imagehash": SimpleNamespace(phash=lambda image: image)}), \
+                patch.object(catalogue, "decode_candidate", side_effect=decode) as decoder:
+            result = catalogue.video_frames(b"fixture", run=run)
+        self.assertEqual(run.call_count, 24)
+        self.assertEqual(decoder.call_count, 23)
+        return result
+
+    def test_archive_rescues_twelve_compatible_frames_and_keeps_timestamp_hash_and_pixels_bound(self):
+        random = Random(400)
+        hashes = [0, 0x0F, 0x3F0] + [random.getrandbits(64) for _ in range(10)] + [None] * 10
+        frames = self.extract_probes(hashes)
+        self.assertEqual(frames, [(18 + 12 * i, f"{hashes[i]:016x}", bytes([i])) for i in range(1, 13)])
+        store = Store()
+        source = ("commons_film", (catalogue.UPLOAD,), lambda: [self.candidate(12)], self.lookup)
+        with patch.object(catalogue, "request", return_value=b"fixture") as fetch:
+            result = refresh_catalogue(store, sources=(source,), extract=lambda _: frames, verify=Mock())
+        fetch.assert_called_once()
+        self.assertEqual(result, {"added": 1, "available": 1})
+        rows = json.loads(store.data["sources/cinema.json"])["Q12"]["stills"]
+        self.assertEqual([(r["timestamp_seconds"], r["perceptual_hash"], store.data[r["private_path"]])
+                          for r in rows], frames)
+
+    def test_archive_keeps_long_healthy_selection_and_never_uses_corrupt_or_duplicate_frames(self):
+        random = Random(401)
+        hashes = [random.getrandbits(64) for _ in range(23)]
+        expected = [(18 + 12 * i, f"{value:016x}", bytes([i])) for i, value in enumerate(hashes)]
+        self.assertEqual(self.extract_probes(hashes), expected)
+        frames = self.extract_probes(hashes[:11] + [hashes[0] ^ 0x3F] * 6 + [None] * 6)
+        self.assertEqual(frames, expected[:11])
+        store = Store()
+        source = ("commons_film", (catalogue.UPLOAD,), lambda: [self.candidate(12)], self.lookup)
+        with patch.object(catalogue, "request", return_value=b"fixture"):
+            result = refresh_catalogue(store, sources=(source,), extract=lambda _: frames, verify=Mock())
+        self.assertEqual(result, {"added": 0, "available": 0})
+        self.assertEqual(store.data, {})
 
     def test_only_wikidata_entities_and_real_release_years_reach_archive_lookup(self):
         rows = [self.binding(11), {**self.binding(12), "film": {"value": "https://other.invalid/entity/Q12"}},
