@@ -15,7 +15,7 @@ from urllib.parse import urlencode, urlsplit
 
 from .editorial_cinema import (DISNEY_IMAGE_CDN, DISNEY_PRESS, SEARCHLIGHT_IMAGE_CDN, SEARCHLIGHT_PRESS,
                                eligible_year, press_scene_candidate, review_source_urls, searchlight_still_asset)
-from .editorial_http import Blocked, request
+from .editorial_http import Blocked, ProviderError, check_url, request
 from .editorial_memory import digest
 from .editorial_no_repeat import cinema_search_key
 
@@ -28,6 +28,10 @@ SLIDE = re.compile(r'<li[^>]*data-id="([^"]+)"[^>]*aria-label="Slide: ([^"]*)"[^
                    r'<img[^>]*src="(https://lumiere-a\.akamaihd\.net/v1/images/[^"]+)"[^>]*alt="([^"]*)"', re.S)
 MAX_GALLERIES = 400
 MAX_STILL_BYTES = 8_000_000
+
+
+class IdentityStopped(Blocked):
+    """Press and archive discovery share the Wikidata identity endpoint."""
 
 
 def searchlight_stills(film, fetch=request, decode=None, *, capture=None, limit=None):
@@ -58,9 +62,14 @@ def searchlight_stills(film, fetch=request, decode=None, *, capture=None, limit=
         seen.add(asset)
         try:
             searchlight_still_asset(url, asset)
+        except (Blocked, TypeError, ValueError):
+            continue  # Local rejection is not a refusal from the CDN.
+        try:
             raw = fetch(asset, (SEARCHLIGHT_IMAGE_CDN,), timeout=12, limit=MAX_STILL_BYTES)
             decode(raw)
-        except (Blocked, TypeError, ValueError, OSError):
+        except (Blocked, TypeError, ValueError, OSError) as exc:
+            if isinstance(exc, ProviderError) and exc.stop:
+                break
             continue
         sha = digest(raw)
         if capture is not None:
@@ -75,15 +84,25 @@ def searchlight_stills(film, fetch=request, decode=None, *, capture=None, limit=
     return result
 
 
+def _disney_links(xml, *, gallery=False):
+    for value in re.findall(r"<loc>([^<]+)</loc>", xml):
+        url = unescape(value)
+        try:
+            check_url(url, (DISNEY_PRESS,))
+            parsed = urlsplit(url)
+        except (Blocked, ValueError):
+            continue
+        if parsed.hostname == DISNEY_PRESS and (not gallery or parsed.path.startswith("/gallery/")):
+            yield url
+
+
 def gallery_urls(fetch=request):
     """Gallery pages from the press sitemap, newest last in the file, so read it backwards."""
     index = fetch(SITEMAP, (DISNEY_PRESS,), timeout=15, limit=200_000).decode("utf-8", "replace")
     urls = []
-    for sitemap in re.findall(r"<loc>([^<]+)</loc>", index):
-        if urlsplit(sitemap).hostname != DISNEY_PRESS:
-            continue
-        body = fetch(unescape(sitemap), (DISNEY_PRESS,), timeout=20, limit=3_000_000).decode("utf-8", "replace")
-        urls += [unescape(u) for u in re.findall(r"<loc>([^<]+/gallery/[^<]+)</loc>", body)]
+    for sitemap in _disney_links(index):
+        body = fetch(sitemap, (DISNEY_PRESS,), timeout=20, limit=3_000_000).decode("utf-8", "replace")
+        urls.extend(_disney_links(body, gallery=True))
     picked = [u for u in reversed(urls) if not SKIP.search(u)]
     return list(dict.fromkeys(picked))
 
@@ -176,8 +195,15 @@ def press_films(known, *, fetch=request, decode=None, limit=8):
             page = parse_gallery(fetch(url, (DISNEY_PRESS,), timeout=20, limit=3_000_000).decode("utf-8", "replace"))
             if not page or (page["year"] is not None and not eligible_year(page["year"])):
                 continue
+        except (Blocked, KeyError, ValueError, OSError) as exc:
+            if isinstance(exc, ProviderError) and exc.stop:
+                return
+            continue
+        try:
             match = wikidata_film(page["original_title"], page["year"], fetch)
-        except (Blocked, KeyError, ValueError, OSError):
+        except (Blocked, KeyError, ValueError, TypeError, AttributeError, OSError) as exc:
+            if isinstance(exc, ProviderError) and exc.stop:
+                raise IdentityStopped("cinema_identity_provider_stopped") from exc
             continue
         if (not match or match[0] in known or not eligible_year(match[2])
                 or page["year"] is not None and page["year"] != match[2]):
@@ -186,6 +212,7 @@ def press_films(known, *, fetch=request, decode=None, limit=8):
         page["year"] = year
         stills = []
         seen_hashes = set()
+        stopped = False
         for row in page["stills"]:
             asset = urlsplit(row["asset_url"])
             if asset.hostname != DISNEY_IMAGE_CDN or not asset.path.startswith("/v1/images/"):
@@ -193,7 +220,10 @@ def press_films(known, *, fetch=request, decode=None, limit=8):
             try:
                 raw = fetch(row["asset_url"], (DISNEY_IMAGE_CDN,), timeout=20, limit=MAX_STILL_BYTES)
                 decode(raw)
-            except (Blocked, TypeError, ValueError, OSError):
+            except (Blocked, TypeError, ValueError, OSError) as exc:
+                if isinstance(exc, ProviderError) and exc.stop:
+                    stopped = True
+                    break
                 continue
             sha = digest(raw)
             if sha in seen_hashes:
@@ -204,8 +234,9 @@ def press_films(known, *, fetch=request, decode=None, limit=8):
                            "scene": row["scene"] or "Film still from " + page["original_title"],
                            "sha256": sha, "attribution": "Disney UK Press",
                            "license": "Editorial use only", "license_url": url})
-        if len({row["sha256"] for row in stills}) < 7:
-            continue
-        known.add(qid)
-        found += 1
-        yield qid, {"title": title, "original_title": page["original_title"], "year": page["year"], "stills": stills}
+        if len(seen_hashes) >= 7:
+            known.add(qid)
+            found += 1
+            yield qid, {"title": title, "original_title": page["original_title"], "year": year, "stills": stills}
+        if stopped:
+            return  # All remaining galleries depend on this same CDN.
