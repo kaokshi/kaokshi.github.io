@@ -126,6 +126,81 @@ class ClaudyRouteTest(unittest.TestCase):
             self.cloud.access(lambda c: c.reserve_call(self.article + "/plan", self.article, "plan",
                                                        "new_article", 1), change=True)
 
+    def interrupt_before_ledger_settlement(self):
+        from unittest.mock import patch
+        from src.editorial_zen_core import Core
+
+        claudy = FakeClaudy([counter("100", T0), counter("100", T0 + 1000), counter("100.05", T0 + 9000)])
+        with patch.object(Core, "settle", side_effect=RuntimeError("synthetic crash")), \
+                self.assertRaisesRegex(RuntimeError, "synthetic crash"):
+            self.draft(claudy)
+        self.assertEqual(claudy.sends, 1)
+        self.assertTrue(self.budget()["unsettledRequest"])
+        prefix = Session(CloudCore(self.store), self.article).prefix + "requests/plan"
+        return dict(self.store.data), prefix
+
+    def test_retry_recomputes_receipt_before_recording_a_charge_or_closing_a_claim(self):
+        saved, prefix = self.interrupt_before_ledger_settlement()
+        receipt = prefix + ".claudy-settlement.json"
+        answer = prefix + ".json"
+        before = prefix + ".claudy-before.json"
+        after = prefix + ".claudy-after.json"
+        changes = {
+            receipt: {"operation": "other/legends/1/plan", "requestId": "other", "costRub": "0.01",
+                      "boundRub": "99", "source": "estimate", "schema": "unknown"},
+            answer: {"requestId": "another-reply", "httpStatus": True},
+            before: {"operation": "other/legends/1/plan", "model": "other", "fingerprint": "0" * 64,
+                     "boundRub": "99", "schema": "unknown"},
+            after: {"operation": "other/legends/1/plan", "schema": "unknown",
+                    "counter": counter("100.04", T0 + 9000)},
+        }
+        for path, fields in changes.items():
+            for field, value in fields.items():
+                with self.subTest(path=path[len(prefix):], field=field):
+                    self.store.data = {**saved, path: json_bytes({**json.loads(saved[path]), field: value})}
+                    restored = dict(self.store.data)
+                    again = FakeClaudy([])
+                    with self.assertRaisesRegex(CoreBlocked, "claudy_settlement_|paid_checkpoint_input_changed"):
+                        self.draft(again)
+                    self.assertEqual(again.sends, 0)
+                    self.assertEqual(self.store.data, restored)
+                    self.assertEqual([event[0] for event in self.events], ["claim"])
+
+    def test_missing_or_damaged_counter_cannot_be_bypassed_by_a_receipt(self):
+        saved, prefix = self.interrupt_before_ledger_settlement()
+        for suffix in (".claudy-before.json", ".claudy-after.json"):
+            for raw in (None, b"", b"[]", b"{}"):
+                with self.subTest(suffix=suffix, data=raw):
+                    self.store.data = dict(saved)
+                    if raw is None:
+                        del self.store.data[prefix + suffix]
+                    else:
+                        self.store.data[prefix + suffix] = raw
+                    restored = dict(self.store.data)
+                    with self.assertRaisesRegex(CoreBlocked, "claudy_settlement_"):
+                        self.draft(FakeClaudy([]))
+                    self.assertEqual(self.store.data, restored)
+                    self.assertEqual([event[0] for event in self.events], ["claim"])
+
+    def test_valid_crash_replay_keeps_optional_request_id_and_exact_charge(self):
+        saved, prefix = self.interrupt_before_ledger_settlement()
+        for seen in (False, True):
+            for identifier in (None, "req-fixture"):
+                with self.subTest(receipt=seen, request_id=identifier):
+                    self.store.data = dict(saved)
+                    receipt = prefix + ".claudy-settlement.json"
+                    for path in (prefix + ".json", receipt):
+                        self.store.data[path] = json_bytes({**json.loads(saved[path]), "requestId": identifier})
+                    original = json.loads(self.store.data[receipt])
+                    if not seen:
+                        del self.store.data[receipt]
+                    again = FakeClaudy([])
+                    self.assertEqual(self.draft(again), "synthetic")
+                    self.assertEqual(again.sends, 0)
+                    self.assertEqual(self.budget()["meteredRub"], "0.05")
+                    self.assertFalse(self.budget()["unsettledRequest"])
+                    self.assertEqual(json.loads(self.store.data[receipt]), original)
+
     def test_changed_input_cannot_reuse_the_checkpoint(self):
         self.draft(FakeClaudy([counter("100", T0), counter("100", T0 + 1000), counter("100.05", T0 + 9000)]))
         router = self.router(FakeClaudy([]))
