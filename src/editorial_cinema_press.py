@@ -14,10 +14,10 @@ import re
 from urllib.parse import urlencode, urlsplit
 
 from .editorial_cinema import (DISNEY_IMAGE_CDN, DISNEY_PRESS, SEARCHLIGHT_IMAGE_CDN, SEARCHLIGHT_PRESS,
-                               eligible_year, press_scene_candidate, review_source_urls, searchlight_still_asset,
-                               title_key)
+                               eligible_year, press_scene_candidate, review_source_urls, searchlight_still_asset)
 from .editorial_http import Blocked, request
 from .editorial_memory import digest
+from .editorial_no_repeat import cinema_search_key
 
 SITEMAP = f"https://{DISNEY_PRESS}/sitemap.xml"
 QUERY = "https://query.wikidata.org/sparql"
@@ -32,7 +32,7 @@ MAX_STILL_BYTES = 8_000_000
 
 def searchlight_stills(film, fetch=request, decode=None, *, capture=None, limit=None):
     """Captioned in-film photos from the registered title's official press kit."""
-    title = title_key(film.get("original_title"))
+    title = cinema_search_key(film.get("original_title"))
     if not title:
         return []
     url = next((url for url in review_source_urls(film) if urlsplit(url).hostname == SEARCHLIGHT_PRESS), None)
@@ -50,7 +50,7 @@ def searchlight_stills(film, fetch=request, decode=None, *, capture=None, limit=
             break
         asset = unescape(asset)
         label = " ".join(unescape(re.sub(r"<[^>]+>", "", label)).split())
-        if (asset in seen or film_ref not in " " + title_key(label) + " "
+        if (asset in seen or film_ref not in " " + cinema_search_key(label) + " "
                 or not re.search(rf"©\s*{film['year']}\b", label)
                 or re.search(r"on (?:the )?set", label, re.I)
                 or not press_scene_candidate(asset, label)):

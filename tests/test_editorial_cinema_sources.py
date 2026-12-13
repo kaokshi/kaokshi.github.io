@@ -21,7 +21,7 @@ from src.editorial_memory import digest
 from src.editorial_routerai_two_articles import evaluate_channel, UnsafeToTest
 from src.editorial_zen_cloud import CloudCore
 from src.editorial_zen_executor import Session
-from tests.test_editorial_zen_executor import Store
+from tests.test_editorial_zen_executor import Store, cinema_snapshot
 
 
 @lru_cache(maxsize=32)
@@ -375,6 +375,32 @@ class CinemaSourcesTest(unittest.TestCase):
                 if valid:
                     self.assertEqual(press[0]["original_title"], title)
                     self.assertEqual(commons[0][0]["original_title"], title)
+
+    def test_new_caption_matching_never_rebuilds_paid_sources_or_evidence(self):
+        for planned, saved, suffix in (("Été", "E\u0301te\u0301", ".json"),
+                                       ("朝の海 ７", "朝の海 7", ".generation.json"),
+                                       ("कला", "कला", ".claudy-before.json")):
+            with self.subTest(title=planned, marker=suffix):
+                store = Store()
+                row = film(ONE["qid"], saved, 2024)
+                entry, files = private_entry(row)
+                store.data.update(files)
+                session = executor(store)
+                evidence = cinema_snapshot(row)
+                request = {**row, "original_title": planned, "format": "review", "spoilers": False}
+                pinned = {"inputs/cinema-sources.json": json.dumps({row["qid"]: entry}).encode(),
+                          "inputs/cinema-evidence.json": json.dumps(evidence).encode(),
+                          "requests/plan" + suffix: b"frozen", "requests/draft" + suffix: b"frozen"}
+                for path, data in pinned.items():
+                    session.save(path, data)
+                verify = Mock(side_effect=AssertionError("paid replay"))
+                with patch("src.editorial_cinema_sources.request", side_effect=AssertionError("no fetch")):
+                    registry = session.cinema_registry()
+                    self.assertEqual(registry[row["qid"]], entry)
+                    self.assertEqual(session.cinema_evidence(request, registry, verify), evidence)
+                verify.assert_not_called()
+                self.assertEqual({path: session.read(path) for path in pinned}, pinned)
+                self.assertIsNone(session.read("inputs/cinema-sources-refreshed.json"))
 
     def test_only_the_matching_seven_frame_kit_can_reach_planning(self):
         row = film(ONE["qid"], "朝の海 7", 2024)

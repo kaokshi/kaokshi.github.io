@@ -180,16 +180,7 @@ def title_key(value):
     if not isinstance(value, str):
         return ""
     text = unicodedata.normalize("NFKC", value).casefold().replace("ё", "е")
-    # Combining vowel signs are part of the name (कला is not कली). Python's
-    # \w drops these marks even after NFKC, making different films look alike.
-    key = []
-    for char in text:
-        in_word = key and key[-1] != " "
-        if char.isalnum() or (in_word and unicodedata.category(char).startswith("M")):
-            key.append(char)
-        elif in_word:
-            key.append(" ")
-    return "".join(key).rstrip()
+    return " ".join(re.findall(r"[^\W_]+", text))
 
 
 def validate_evidence_binding(plan, result):
