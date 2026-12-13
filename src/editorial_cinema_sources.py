@@ -17,7 +17,7 @@ from .editorial_cinema_press import searchlight_stills
 from .editorial_http import Blocked, ProviderError, check_url, request
 from .editorial_images import LICENSES, NONPHOTO, RESTRICTED, decode_candidate
 from .editorial_memory import digest
-from .editorial_no_repeat import normalize
+from .editorial_no_repeat import cinema_search_key
 from .movie_autonomous_research import (FILM_CLASSES, WIKIDATA_API, claim_ids, label, release_dates,
                                         release_years)
 
@@ -72,7 +72,8 @@ def commons_stills(film, fetch):
     """Search Commons Structured Data by depicts, not an ambiguous title.
     Require positive description evidence as P180 also returns non-scene art."""
     qid = film["qid"]
-    if not re.fullmatch(r"Q[1-9][0-9]*", qid) or not eligible_year(film["year"]):
+    title = cinema_search_key(film.get("original_title"))
+    if not title or not re.fullmatch(r"Q[1-9][0-9]*", qid) or not eligible_year(film["year"]):
         return
     query = "haswbstatement:P180=" + qid + " filetype:bitmap"
     hits = commons.search(query, limit=24, opener=lambda req, timeout: io.BytesIO(
@@ -83,9 +84,8 @@ def commons_stills(film, fetch):
             break
         description = hit["description"]
         meta = " ".join((hit["title"], description, hit["categories"]))
-        title = normalize(film["original_title"])
         terms = hit["license_url"].replace("http://", "https://").removesuffix("/deed.en").rstrip("/") + "/"
-        if (not title or " " + title + " " not in " " + normalize(description) + " "
+        if (" " + title + " " not in " " + cinema_search_key(description) + " "
                 or not re.search(rf"\b{film['year']}\b", description)
                 or not MARKER.search(description) or EXCLUDE.search(meta) or NONPHOTO.search(meta)
                 or not press_scene_candidate(hit["asset_url"], meta) or hit["restrictions"]

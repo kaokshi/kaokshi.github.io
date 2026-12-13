@@ -21,6 +21,23 @@ def normalize(value):
            unicodedata.normalize("NFKC",str(value)).lower().replace("ё","е")))
 
 
+def cinema_search_key(value):
+    """Match original film titles in discovery, not in frozen evidence replay."""
+    if not isinstance(value, str):
+        return ""
+    text = unicodedata.normalize("NFKC", value).casefold().replace("ё", "е")
+    # Combining vowel signs are part of the name (कला is not कली). Python's
+    # \w drops these marks even after NFKC, making different films look alike.
+    key = []
+    for char in text:
+        in_word = bool(key) and key[-1] != " "
+        if char.isalnum() or (in_word and unicodedata.category(char).startswith("M")):
+            key.append(char)
+        elif in_word:
+            key.append(" ")
+    return "".join(key).rstrip()
+
+
 def words(value):
     return {w for w in normalize(value).split() if len(w)>=4 and w not in STOP}
 
