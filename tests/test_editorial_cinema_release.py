@@ -8,6 +8,78 @@ from src.editorial_http import Blocked
 from src.movie_autonomous_research import release_dates, release_years
 
 
+class ActiveFilmCreditTests(unittest.TestCase):
+    @staticmethod
+    def statement(qid, rank="normal", role=None):
+        row = {"rank": rank, "mainsnak": {"datavalue": {"value": {"id": qid}}}}
+        if role:
+            row["qualifiers"] = {"P453": [{"datavalue": {"value": {"id": role}}}]}
+        return row
+
+    def test_retired_role_does_not_move_to_a_current_credit_for_the_same_actor(self):
+        from src.movie_autonomous_research import identity_lines
+
+        movie = {"claims": {"P57": [self.statement("Q11", "deprecated"), self.statement("Q12")],
+                            "P161": [self.statement("Q21", "deprecated", "Q31"),
+                                     self.statement("Q22", "preferred", "Q32"),
+                                     self.statement("Q22", "deprecated", "Q33")]}}
+        requests = []
+
+        def people(endpoint, params):
+            requests.append(params["ids"])
+            return {"entities": {key: {"labels": {"en": {"value": key}}} for key in params["ids"].split("|")}}
+
+        _, directors, cast, roles, lines = identity_lines("Q1", movie, "Fixture", [2024], people)
+        self.assertEqual(requests, ["Q12|Q22|Q32"])
+        self.assertEqual(directors, ["Q12"])
+        self.assertEqual(cast, ["Q22"])
+        self.assertEqual(roles, [{"actor": "Q22", "character": "Q32"}])
+        for retired in ("Q11", "Q21", "Q31", "Q33"):
+            self.assertNotIn(retired, " ".join(lines))
+
+    def test_retired_film_type_or_only_retired_people_do_not_admit_an_archive_movie(self):
+        from src.editorial_cinema import archive_film_identity
+
+        film = {"source_page": "https://commons.wikimedia.org/wiki/File:Film.webm",
+                "original_title": "Fixture", "year": 2024}
+        for field in ("P31", "P57", "P161"):
+            claims = {"P31": [self.statement("Q11424")], "P57": [self.statement("Q12")],
+                      "P161": [self.statement("Q22")],
+                      "P10": [{"mainsnak": {"datavalue": {"value": "Film.webm"}}}]}
+            claims[field][0]["rank"] = "deprecated"
+
+            def get_json(endpoint, params):
+                self.assertEqual(params["ids"], "Q1")
+                return {"entities": {"Q1": {"labels": {"en": {"value": "Fixture"}}, "claims": claims}}}
+
+            reason = "film_archive_identity_conflict" if field == "P31" else "film_metadata_incomplete"
+            with self.subTest(field=field), self.assertRaisesRegex(Blocked, reason):
+                archive_film_identity("Q1", film, get_json=get_json)
+
+    def test_legacy_and_active_ids_survive_malformed_or_nonvalue_neighbours(self):
+        from src.movie_autonomous_research import claim_ids, identity_lines
+
+        legacy = self.statement("Q1")
+        del legacy["rank"]
+        unknown = self.statement("Q2")
+        unknown["mainsnak"]["snaktype"] = "somevalue"
+        valid = self.statement("Q3", "preferred", "Q4")
+        valid["qualifiers"]["P453"][0]["snaktype"] = "novalue"
+        claims = {"P161": [None, {"mainsnak": []}, legacy, unknown, self.statement("Q5", "deprecated"),
+                           {"mainsnak": {"datavalue": None}}, valid, self.statement("Q6", "unsupported")]}
+        movie = {"claims": claims}
+        self.assertEqual(claim_ids(movie, "P161"), ["Q1", "Q3"])
+        self.assertEqual(claim_ids({"claims": {"P31": None}}, "P31"), [])
+
+        def people(endpoint, params):
+            self.assertEqual(params["ids"], "Q1|Q3")
+            return {"entities": {key: {"labels": {"en": {"value": key}}} for key in ("Q1", "Q3")}}
+
+        _, _, cast, roles, _ = identity_lines("Q9", movie, "Fixture", [], people)
+        self.assertEqual(cast, ["Q1", "Q3"])
+        self.assertEqual(roles, [])
+
+
 class CinemaEvidenceContextTests(unittest.TestCase):
     """The author receives a catalogue record and at most two editorial excerpts."""
     @staticmethod
