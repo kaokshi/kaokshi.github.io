@@ -153,16 +153,65 @@ class TestCycle(unittest.TestCase):
             if article != "agent:18/science/1":
                 raise CoreBlocked("scheduled_job_not_due")
             return {"status": "attempt_finished"}
-        with patch.object(runner, "build_receipt", return_value={}):
+        with patch.object(runner, "build_receipt", return_value={}), \
+                patch.object(self.store, "write", wraps=self.store.write) as writes:
             first = runner.dispatch_cycle(SnapshotCore(), "", "", "", guard=None,
                 account=lambda *_: {"production": None}, advance=advance,
                 deliver=lambda *_: self.fail("future jobs must not send receipts"))
+            self.assertEqual(writes.call_count, 1)
+            self.assertEqual(json.loads(self.store.read(runner.DISPATCH_CURSOR)[0]),
+                             {"after": "agent:17/science/1"})
             second = runner.dispatch_cycle(SnapshotCore(), "", "", "", guard=None,
                 account=lambda *_: {"production": None}, advance=advance, deliver=lambda *_: None,
                 per_cycle=1)
         self.assertEqual(first, {"attempted": 0, "receipts": 0})
         self.assertEqual(second, {"attempted": 1, "receipts": 1})
         self.assertEqual(seen[-1], "agent:18/science/1")
+
+    def test_cursor_conflict_does_not_adopt_the_competing_revision_or_start_another_article(self):
+        from src.editorial_zen_cloud import blob_sha
+
+        self.cloud.access(lambda c: c.submit({"id": "agent:zz", "plan": {
+            "items": [{"channel": "legends", "count": 1}], "day": None, "instructions": ""}}), change=True)
+        other = b'{"after": "agent:other/legends/1"}'
+        key = "dispatch-cursor-legends.json"
+        write = self.store.write
+        started = []
+
+        def concurrent(name, raw, previous):
+            self.assertEqual(name, key)
+            write(name, raw, previous)
+            write(name, other, blob_sha(raw))
+            return blob_sha(raw)
+
+        def advance(core, article, token, **kwargs):
+            started.append(article)
+            return {"status": "attempt_finished"}
+
+        with patch.object(self.store, "write", side_effect=concurrent), \
+                patch.object(runner, "build_receipt", return_value={}), \
+                self.assertRaisesRegex(CoreBlocked, "dispatch_cursor_conflict"):
+            runner.dispatch_cycle(self.cloud, "", "", "", guard=None, channel="legends",
+                                  account=lambda *_: {}, advance=advance, deliver=lambda *_: None)
+        self.assertEqual(started, [self.article])
+        self.assertEqual(self.store.read(key)[0], other)
+
+    def test_mixed_scan_keeps_the_active_checkpoint_and_one_future_tail(self):
+        self.cloud.access(lambda c: c.submit({"id": "agent:zz", "plan": {
+            "items": [{"channel": "legends", "count": 3}], "day": None, "instructions": ""}}), change=True)
+
+        def advance(core, article, token, **kwargs):
+            if article != self.article:
+                raise CoreBlocked("scheduled_job_not_due")
+            return {"status": "attempt_finished"}
+
+        with patch.object(self.store, "write", wraps=self.store.write) as writes, \
+                patch.object(runner, "build_receipt", return_value={}):
+            outcome = runner.dispatch_cycle(self.cloud, "", "", "", guard=None, account=lambda *_: {},
+                                            advance=advance, deliver=lambda *_: None)
+        self.assertEqual(outcome, {"attempted": 1, "receipts": 1})
+        self.assertEqual([json.loads(call.args[1])["after"] for call in writes.call_args_list],
+                         [self.article, "agent:zz/legends/3"])
 
     def test_owner_delivery_is_once_per_ready_article_per_run_not_per_pilot_pass(self):
         from contextlib import redirect_stdout
