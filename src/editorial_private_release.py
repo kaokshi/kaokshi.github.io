@@ -7,6 +7,7 @@ There is no provider transport or production dispatch in this module.
 from __future__ import annotations
 
 import json
+import os
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -256,11 +257,18 @@ def stage_checkout(result, root):
             target = root / relative
             target.parent.mkdir(parents=True, exist_ok=True)
             with target.open("xb") as handle:
-                written.append(target)
+                written.append((target, os.fstat(handle.fileno())))
                 handle.write(files[relative])
-    except BaseException:
-        for path in reversed(written):
-            path.unlink(missing_ok=True)
+    except BaseException as exc:
+        # Never unlink a competing writer's replacement on rollback.
+        for path, original in reversed(written):
+            try:
+                if os.path.samestat(path.lstat(), original):
+                    path.unlink()
+            except FileNotFoundError:
+                pass
+        if isinstance(exc, FileExistsError):
+            raise gate.PreflightBlocked("release_checkout_conflict") from exc
         raise
     return {"status": "staged_in_disposable_checkout"}
 
@@ -282,7 +290,6 @@ def recovery_proposal(root, article, records, site, policy, now):
 def main():
     """Trusted runner adapter: read real ledger; optionally build in a disposable checkout."""
     import argparse
-    import os
     import subprocess
     import sys
     from .editorial_zen_cloud import CloudCore, GitHubStore, STATE
@@ -398,8 +405,10 @@ def main():
                 verify_built_release(result, root, site, policy, datetime.now(timezone.utc))
             confirm_snapshot()
             summary["status"] = "existing_release_build_verified" if recovery else "local_build_verified"
-            summary["files"] = [] if recovery else sorted(
-                path for result in proposals for path in result["files"])
+            pins = {} if recovery else {name: gate.sha(raw) for result in proposals
+                                        for name, raw in result["files"].items()}
+            summary["files"] = sorted(pins)
+            summary["file_sha256"] = pins
         print(json.dumps(summary, ensure_ascii=False))
         return 0
     except gate.PreflightBlocked as exc:

@@ -157,3 +157,18 @@ python -m unittest tests.test_editorial_private_release tests.test_editorial_rel
   tests.test_editorial_release_preflight tests.test_editorial_private_transfer \
   tests.test_editorial_release_schedule tests.test_editorial_publish tests.test_editorial_rss_preflight
 ```
+
+### Local commit comparison
+
+The runner also returns SHA-256 per verified file. The detached-checkout helper
+checks the original base, a clean tracked index, expected paths, regular
+added blobs and their exact byte hashes, then checks the commit's only parent
+and tree. It performs no network operation. The existing dormant adapter
+rechecks the remote immediately before the non-force push and verifies the
+exact remote SHA before requesting deployment, including recovery. These are
+independent guards, not an atomic transaction spanning the private store,
+GitHub and Dzen. A changed base or ambiguous delivery must be rechecked.
+
+Offline: python -m unittest tests.test_editorial_release_commit
+uses only a fresh local bare repository and file transport for the
+non-fast-forward case. No production branch is involved.

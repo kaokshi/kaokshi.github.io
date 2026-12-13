@@ -98,9 +98,11 @@ class RunnerTest(unittest.TestCase):
         self.assertFalse(result["publication_authorized"])
         self.assertEqual(len(result["files"]), 9)
         before = {name: (self.out / name).read_bytes() for name in result["files"]}
+        self.assertEqual(result["file_sha256"], {name: gate.sha(raw) for name, raw in before.items()})
         code, replay = self.invoke(store, ("--article", ARTICLE))
         self.assertEqual((code, replay["status"]), (0, "existing_release_build_verified"), replay)
         self.assertEqual(replay["files"], [])
+        self.assertEqual(replay["file_sha256"], {})
         self.assertEqual(before, {name: (self.out / name).read_bytes() for name in result["files"]})
         code, retry = self.invoke(store)
         self.assertEqual((code, retry["status"]), (0, "no_due_release"))
