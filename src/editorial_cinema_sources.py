@@ -255,10 +255,13 @@ def supplement(session, registry, pending, *, fetch=None):
         except failures:
             press_ids = []
         fresh = list(press_ids)
-        try:
-            fresh.extend(r["qid"] for r in recent_releases(fetch=bounded)["films"])
-        except failures:
-            pass
+        # A fresh release list cannot be used without the identity lookup.
+        # Do not mark the separate catalogue host as having refused a request.
+        if urlsplit(WIKIDATA_API).hostname not in stopped:
+            try:
+                fresh.extend(r["qid"] for r in recent_releases(fetch=bounded)["films"])
+            except failures:
+                pass
         fresh = [qid for qid in fresh if qid not in pending and qid not in registry]
         resolve(fresh)
         remaining = [row for row in unused(pending) if row["qid"] not in tried]

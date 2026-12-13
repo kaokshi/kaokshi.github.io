@@ -25,7 +25,7 @@ from .editorial_cinema import (CINEMA_GALLERY_ROUNDS, CREATOR_STUDIO_GALLERY, Ci
 from .editorial_images import ImageIndex
 from .editorial_memory import digest
 from .editorial_length import DEFAULT_POLICY, length_policy
-from .editorial_http import Blocked, check_url
+from .editorial_http import Blocked, ProviderError, check_url
 from .editorial_review import distinct_science_bodies, qa, sources
 from .editorial_no_repeat import topic_duplicate_reason
 from .editorial_plan_contract import has_request_marker
@@ -948,6 +948,8 @@ class Session:
         merge_library(registry, self.core.store.read("sources/cinema-library.json")[0])
         pending = {}
         archive_hosts = {"commons_film": "commons.wikimedia.org", "internet_archive_film": "archive.org"}
+        stopped = self.shared_asset.stopped  # shared with bounded discovery, never persisted
+        identity_host = "www.wikidata.org"
         for qid, row in list(registry.items()):
             if not eligible_year(row["year"]):
                 registry.pop(qid)
@@ -956,8 +958,12 @@ class Session:
             # Only fresh plans reach here. Never charge for an archive kit
             # that already contradicts the source checked again at drafting.
             page = row.get("source_page")
+            checking = identity_host
             try:
                 host = urlsplit(page).hostname if isinstance(page, str) and page else None
+                if page and (identity_host in stopped or host in stopped):
+                    registry.pop(qid)
+                    continue
                 expected = []
                 stills = []
                 for still in registered_stills(film, registry):
@@ -973,8 +979,11 @@ class Session:
                 if page:
                     identity = archive_film_identity(qid, row)["film"]
                     verify_original_year(row["year"], identity)
+                    checking = host
                     archive_source_record(page, expected_rights=expected)
-            except (Blocked, KeyError, ValueError):
+            except (Blocked, KeyError, ValueError) as exc:
+                if checking and isinstance(exc, ProviderError) and exc.stop:
+                    stopped.add(checking)
                 registry.pop(qid)
                 continue
             row["stills"] = stills

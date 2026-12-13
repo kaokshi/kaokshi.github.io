@@ -895,6 +895,90 @@ class FreshArchiveQueueTests(unittest.TestCase):
                 spend.chat.assert_called_once()
                 self.assertIn(ONE["qid"], spend.chat.call_args.args[3])
 
+    def test_identity_refusal_stops_all_dependent_lookups_only_for_this_session(self):
+        entry, files, metadata = self.archive()
+        store = Store()
+        store.data.update(files)
+        key = "sources/cinema.json"
+        store.data[key] = json.dumps({f"Q{n}": entry for n in range(1, 13)}).encode()
+        session = executor(store)
+        with (patch("src.editorial_zen_executor.archive_film_identity",
+                    side_effect=ProviderError("http_429_quota_or_rate_limit", stop=True)) as verify,
+              patch("src.editorial_cinema.request", side_effect=AssertionError("archive")),
+              patch("src.editorial_cinema_sources.request", side_effect=AssertionError("fresh IDs"))):
+            self.assertEqual(session.cinema_registry(), {})
+            self.assertEqual(session.cinema_registry(), {})
+            verify.assert_called_once()
+            self.assertEqual(session.shared_asset.stopped, {"www.wikidata.org"})
+            self.assertIsNone(session.read("inputs/cinema-sources.json"))
+        store.data[key] = json.dumps({ONE["qid"]: entry}).encode()
+        with (patch("src.editorial_zen_executor.archive_film_identity", return_value={"film": {"years": [2024]}}),
+              patch("src.editorial_cinema.request", return_value=json.dumps(metadata).encode()) as read):
+            self.assertIn(ONE["qid"], executor(store).cinema_registry())
+            read.assert_called_once()
+
+    def test_archive_refusal_does_not_hide_existing_independent_material_or_repeat(self):
+        entry, _, _ = self.archive()
+        independent, files = private_entry(TWO)
+        for stop in (True, False):
+            store = Store()
+            store.data.update(files)
+            entries = {f"Q{n}": entry for n in range(1, 13)}
+            entries[TWO["qid"]] = independent
+            store.data["sources/cinema.json"] = json.dumps(entries).encode()
+            session = executor(store)
+            with (self.subTest(stop=stop),
+                  patch("src.editorial_zen_executor.archive_film_identity",
+                        return_value={"film": {"years": [2024]}}) as verify,
+                  patch("src.editorial_cinema.request", side_effect=ProviderError("synthetic", stop=stop)) as read,
+                  patch("src.editorial_cinema_sources.request", side_effect=AssertionError("unexpected discovery"))):
+                result = session.cinema_registry()
+                self.assertEqual(list(result), [TWO["qid"]])
+                self.assertEqual(read.call_count, 1 if stop else 12)
+                self.assertEqual(verify.call_count, read.call_count)
+                self.assertEqual(session.shared_asset.stopped, {"archive.org"} if stop else set())
+
+    def test_one_archive_can_still_supply_the_other_film_after_a_refusal(self):
+        archive, files, archive_doc = self.archive()
+        commons, other_files = private_entry(TWO)
+        commons["source_page"] = "https://commons.wikimedia.org/wiki/File:Second.webm"
+        for row in commons["stills"]:
+            row.update(source_type="commons_film", source_page=commons["source_page"],
+                       asset_url="https://upload.wikimedia.org/wikipedia/commons/a/a1/Second.webm",
+                       license="Public domain", license_url="https://commons.wikimedia.org/wiki/Commons:Licensing#Public_domain")
+        meta = {"ImageDescription": {"value": "Synthetic description of the separate second film."},
+                "LicenseShortName": {"value": "Public domain"}}
+        commons_doc = {"query": {"pages": [{"ns": 6, "title": "File:Second.webm", "imageinfo": [{"extmetadata": meta}]}]}}
+        docs = {"commons.wikimedia.org": commons_doc, "archive.org": archive_doc}
+        for refused, available in ((archive, commons), (commons, archive)):
+            host = urlsplit(refused["source_page"]).hostname
+            allowed = urlsplit(available["source_page"]).hostname
+            store = Store()
+            store.data.update(files)
+            store.data.update(other_files)
+            rows = {refused["qid"]: refused, "Q993": refused, available["qid"]: available}
+            store.data["sources/cinema.json"] = json.dumps(rows).encode()
+            session = executor(store)
+            calls = []
+
+            def metadata(url, *args, **kwargs):
+                calls.append(urlsplit(url).hostname)
+                if calls[-1] == host:
+                    raise ProviderError("http_403_forbidden", stop=True)
+                return json.dumps(docs[calls[-1]]).encode()
+
+            def identity(qid, row):
+                return {"film": {"years": [row["year"]]}}
+
+            with (self.subTest(host=host), patch("src.editorial_zen_executor.archive_film_identity",
+                                                 side_effect=identity) as verify,
+                  patch("src.editorial_cinema.request", side_effect=metadata),
+                  patch("src.editorial_cinema_sources.request", side_effect=AssertionError("unexpected discovery"))):
+                self.assertEqual(list(session.cinema_registry()), [available["qid"]])
+                self.assertEqual(calls, [host, allowed])
+                self.assertEqual(verify.call_count, 2)
+                self.assertEqual(session.shared_asset.stopped, {host})
+
     def test_paid_archive_snapshot_is_not_rechecked_or_rewritten(self):
         entry, _, _ = self.archive()
         frozen = json.dumps({ONE["qid"]: entry}, indent=2).encode()
