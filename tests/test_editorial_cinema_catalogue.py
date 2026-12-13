@@ -290,7 +290,8 @@ class ArchiveSourceRecoveryTests(unittest.TestCase):
                 patch.object(catalogue, "request", return_value=b"synthetic-video") as download:
             result = refresh_catalogue(store, sources=(source,), extract=self.frames)
         self.assertEqual(result["added"], 1)
-        record.assert_called_once_with("https://commons.wikimedia.org/wiki/File:Fixture12.webm")
+        record.assert_called_once_with("https://commons.wikimedia.org/wiki/File:Fixture12.webm",
+                                       expected_rights=(self.lookup("Fixture12.webm"),))
         download.assert_called_once()
         self.assertEqual(set(json.loads(store.data["sources/cinema.json"])), {"Q12"})
         self.assertFalse(any(key.startswith("sources/cinema/Q11/") for key in store.data))
@@ -330,6 +331,35 @@ class ArchiveSourceRecoveryTests(unittest.TestCase):
             "url": "https://upload.wikimedia.org/wikipedia/commons/a/a1/" + component,
             "descriptionurl": "https://commons.wikimedia.org/wiki/File:" + component,
             "extmetadata": {"LicenseShortName": {"value": "Public domain"}}}]}
+
+    def test_changed_archive_metadata_or_rights_stop_before_video_and_writes(self):
+        name = "Fixture12.webm"
+        source = ("commons_film", (catalogue.UPLOAD,), lambda: [self.candidate(12)], catalogue.commons_video)
+        first = json.dumps({"query": {"pages": [self.commons_metadata(name)]}}).encode()
+        for change in ("other", "restricted", "other_license", "same"):
+            page = self.commons_metadata(name)
+            meta = page["imageinfo"][0]["extmetadata"]
+            meta["ImageDescription"] = {"value": "Synthetic movie description for this test only."}
+            if change == "other":
+                page["title"] = "File:Other.webm"
+            if change == "restricted":
+                meta["Restrictions"] = {"value": "Restricted"}
+            if change == "other_license":
+                # Both licences are supported, but not interchangeable between checks.
+                meta["LicenseShortName"] = {"value": "CC0-1.0"}
+                meta["LicenseUrl"] = {"value": "https://creativecommons.org/publicdomain/zero/1.0/"}
+            second = json.dumps({"query": {"pages": [page]}}).encode()
+            store = Store()
+            with (self.subTest(change=change),
+                  patch.object(catalogue, "archive_film_identity", return_value={"film": {"years": [2024]}}),
+                  patch.object(catalogue, "request", side_effect=[first, b"synthetic-video"]) as lookup,
+                  patch("src.editorial_cinema.request", return_value=second) as describe):
+                result = refresh_catalogue(store, sources=(source,), extract=self.frames)
+                self.assertEqual(result["added"], int(change == "same"))
+                self.assertEqual(lookup.call_count, 2 if change == "same" else 1)
+                describe.assert_called_once()
+                if change != "same":
+                    self.assertEqual(store.data, {})
 
     def test_commons_accepts_the_bound_original_with_unicode_spaces_and_confirmed_licence(self):
         for name, mime in (("Фильм 12.webm", "video/webm"), ("Cinéma (2024).ogv", "application/ogg"),

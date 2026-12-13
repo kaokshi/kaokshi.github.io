@@ -315,6 +315,79 @@ class FilmEntityBindingTests(unittest.TestCase):
         self.assertEqual(wikidata_candidates(["Q1"], lambda *args, **kwargs: payload), {})
 
 
+class ArchiveDescriptionBindingTests(unittest.TestCase):
+    commons = "https://commons.wikimedia.org/wiki/File:Film_One.webm"
+    archive = "https://archive.org/details/film-one"
+    description = "A sufficiently long synthetic description for the fixture film."
+
+    def read(self, url, payload, **kwargs):
+        import json
+        from hashlib import sha256
+        from unittest.mock import patch
+        from src.editorial_cinema import archive_source_record
+
+        raw = json.dumps(payload).encode()
+        with patch("src.editorial_cinema.request", return_value=raw) as fetch:
+            try:
+                result = archive_source_record(url, **kwargs)
+                self.assertEqual(result["body_sha256"], sha256(raw).hexdigest())
+                return result
+            finally:
+                fetch.assert_called_once()
+
+    def test_commons_description_requires_one_matching_file_and_one_record(self):
+        info = {"extmetadata": {"ImageDescription": {"value": self.description},
+                                "LicenseShortName": {"value": "Public domain"}}}
+        page = {"ns": 6, "title": "File:Film One.webm", "imageinfo": [info]}
+        for url in (self.commons, self.commons.replace("_", "%20")):
+            result = self.read(url, {"query": {"pages": [page]}})
+            self.assertEqual(result["url"], url)
+            self.assertIn(self.description, result["text"])
+        for pages in ([{**page, "title": "File:Other.webm"}], [page, page], [{**page, "ns": 0}],
+                      [{**page, "imageinfo": [info, info]}], [{**page, "missing": ""}], [], [None]):
+            with self.subTest(pages=pages), self.assertRaisesRegex(Blocked, "film_archive_identity_conflict"):
+                self.read(self.commons, {"query": {"pages": pages}})
+
+    def test_archive_description_requires_matching_movie_identifier(self):
+        data = {"identifier": "film-one", "title": "Film One", "mediatype": "movies",
+                "licenseurl": "https://creativecommons.org/publicdomain/mark/1.0/",
+                "description": self.description}
+        self.assertIn(self.description, self.read(self.archive, {"metadata": data})["text"])
+        for delta in ({"identifier": "other"}, {"identifier": None}, {"mediatype": "texts"}):
+            with self.subTest(delta=delta), self.assertRaisesRegex(Blocked, "film_archive_identity_conflict"):
+                self.read(self.archive, {"metadata": {**data, **delta}})
+
+    def test_rights_are_rechecked_before_use_not_only_on_the_original_lookup(self):
+        for delta in ({"Restrictions": {"value": "Restricted"}}, {"AttributionRequired": {"value": "true"}},
+                      {"LicenseShortName": None}, {"LicenseUrl": {"value": "https://example.invalid"}}):
+            meta = {"ImageDescription": {"value": self.description}, "LicenseShortName": {"value": "Public domain"},
+                    **delta}
+            page = {"ns": 6, "title": "File:Film One.webm", "imageinfo": [{"extmetadata": meta}]}
+            with self.subTest(delta=delta), self.assertRaisesRegex(Blocked, "film_archive_rights_conflict"):
+                self.read(self.commons, {"query": {"pages": [page]}})
+        approved = {"license": "Public Domain Mark", "license_url": "https://creativecommons.org/publicdomain/mark/1.0/"}
+        data = {"identifier": "film-one", "title": "Film One", "mediatype": "movies", "description": self.description}
+        for url in (None, "https://creativecommons.org/licenses/by/4.0/", "https://creativecommons.org/publicdomain/zero/1.0/"):
+            with self.subTest(url=url), self.assertRaisesRegex(Blocked, "film_archive_rights_conflict"):
+                self.read(self.archive, {"metadata": {**data, "licenseurl": url}}, expected_rights=(approved,))
+        data["licenseurl"] = approved["license_url"]
+        self.assertIn(self.description, self.read(self.archive, {"metadata": data}, expected_rights=(approved,))["text"])
+
+    def test_unstated_or_retired_link_cannot_bind_a_film_to_either_archive(self):
+        from src.editorial_cinema import archive_film_identity
+
+        for field, url, name in (("P10", self.commons, "Film One.webm"), ("P724", self.archive, "film-one")):
+            for rank, kind in (("deprecated", "value"), ("unknown", "value"),
+                               ("normal", "novalue"), ("normal", "somevalue")):
+                claims = {"P31": [{"mainsnak": {"datavalue": {"value": {"id": "Q11424"}}}}],
+                          field: [{"rank": rank, "mainsnak": {"snaktype": kind, "datavalue": {"value": name}}}]}
+                payload = {"entities": {"Q1": {"id": "Q1", "claims": claims, "labels": {"en": {"value": "Fixture"}}}}}
+                with self.subTest(field=field, rank=rank, kind=kind), self.assertRaisesRegex(
+                        Blocked, "film_archive_identity_conflict"):
+                    archive_film_identity("Q1", {"source_page": url, "original_title": "Fixture"},
+                                          get_json=lambda *_: payload)
+
+
 class CinemaEvidenceContextTests(unittest.TestCase):
     """The author receives a catalogue record and at most two editorial excerpts."""
     @staticmethod
