@@ -82,4 +82,36 @@ try{
   console.log(JSON.stringify({width,visible,syntheticHistoryLoadMs:elapsed,paidPosts:0,errors}));
   await page.close();
  }
+ // A slow Telegram CDN must not block rendering or access with signed launch data.
+ for(const fromHash of [true,false]){
+  const page=await browser.newPage({viewport:{width:375,height:800}});
+  const errors=[],sessions=[];
+  page.on("pageerror",err=>errors.push(err.message));
+  let releaseSDK;
+  const delayed=new Promise(resolve=>{releaseSDK=resolve;});
+  await page.route("**/*",async route=>{
+   const url=new URL(route.request().url());
+   if(url.origin==="https://telegram.org"){
+    await delayed;
+    return route.fulfill({contentType:"application/javascript",body:'window.Telegram={WebApp:{initData:"synthetic-offline",ready(){window.sdkReady=true},expand(){}}}'});
+   }
+   if(url.origin!=="https://zen-ui.test")return route.abort();
+   if(url.pathname==="/")return route.fulfill({contentType:"text/html",body:HTML});
+   if(url.pathname==="/app.css")return route.fulfill({contentType:"text/css",body:CSS});
+   if(url.pathname==="/app.js")return route.fulfill({contentType:"application/javascript",body:JS});
+   if(url.pathname==="/api/dashboard"){
+    sessions.push(route.request().postDataJSON().initData);
+    return route.fulfill({json:{balance:5,checkedAt:Date.now()}});
+   }
+   return route.fulfill({status:503,json:{}});
+  });
+  await page.goto("https://zen-ui.test/"+(fromHash?"#tgWebAppData=synthetic-offline":""),{waitUntil:"domcontentloaded",timeout:6000});
+  await page.waitForFunction(expected=>document.querySelector("#auth").textContent===expected,fromHash?"Владелец":"Нет входа",{timeout:5000});
+  assert.equal(sessions.length,fromHash?1:0);
+  releaseSDK();
+  await page.waitForFunction(()=>window.sdkReady&&document.querySelector("#auth").textContent==="Владелец",null,{timeout:5000});
+  assert.deepEqual(sessions,["synthetic-offline"]);
+  assert.deepEqual(errors,[]);
+  await page.close();
+ }
 }finally{await browser.close();}
