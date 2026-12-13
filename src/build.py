@@ -62,8 +62,8 @@ def strip_tags(raw):
     return re.sub(r"\s+", " ", text).strip()
 def page_heading(post):
     """Keep the original body intact; only legacy pages need a template title."""
-    heading = re.match(r"\s*<h1(?:\s[^>]*)?>(.*?)</h1\s*>", post["body_html"], re.I | re.S)
-    if heading and html.unescape(strip_tags(heading[1])).split() == post["title"].split():
+    embedded, _ = dzen_feed.split_source_headline(post["title"], post["body_html"])
+    if embedded:
         return ""
     return f'<h1>{esc(post["title"])}</h1>'
 
@@ -318,8 +318,11 @@ def read_posts(now):
         if not re.fullmatch("[a-z0-9][a-z0-9-]{1,100}", post.get("slug", "")):
             raise ValueError("Unsafe slug")
         try:
+            # One malformed headline must not produce a conflicting page or
+            # abort the build for other approved articles.
+            dzen_feed.split_source_headline(post.get("title"), post["body_html"])
             with_attribution(post["body_html"], post.get("image_sources"))
-        except ProvenanceError:
+        except (ProvenanceError, dzen_feed.FeedContractError):
             continue
         post["date"] = date
         post["path"] = "/%s/%s/" % (post["channel"], post["slug"])
