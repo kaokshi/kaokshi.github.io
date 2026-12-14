@@ -39,7 +39,7 @@ from .editorial_review import (
 )
 from .editorial_routerai import SUNBURST, MODELS, UnsafeToTest, call, credits
 from .editorial_visual_matching import PIXEL_MODEL_LOCK, compare_pixels, describe_pixels, load_model
-from .editorial_zen_core import SEEDREAM_EDITOR_PLAN, SEEDREAM_EDITOR_ROUND, SEEDREAM_EDITOR_SLOTS
+from .editorial_zen_core import CoreBlocked, SEEDREAM_EDITOR_PLAN, SEEDREAM_EDITOR_ROUND, SEEDREAM_EDITOR_SLOTS
 
 PRIVATE_REPO = "kaokshi/zen-editorial-review"
 PREFIX = "routerai-validation"
@@ -2790,7 +2790,7 @@ def _saved_text_reply(checkpoints, stage):
         if not raw:
             return False
         try:
-            row = json.loads(raw)
+            row = checkpoint_record(raw, "article_parent_reply_missing")
             if row.get("provider") == "claudy":
                 return (not suffix and row.get("httpStatus") == 200
                         and row["answer"].get("stop_reason") == "end_turn")
@@ -2802,6 +2802,35 @@ def _saved_text_reply(checkpoints, stage):
         if finish != "length":
             return finish == "stop"
     return False
+
+
+EDITORIAL_SELECTION = "inputs/editorial-selection.json"
+
+
+def saved_editorial_selection(checkpoints, *, required_replies=()):
+    """Only an absent pin is unselected. Never rebuild an already selected answer."""
+    raw = checkpoints.read(EDITORIAL_SELECTION)
+    if raw is None:
+        return None
+    reason = "editorial_selection_checkpoint_invalid"
+    selected = checkpoint_record(raw, reason)
+    attempt = selected.get("attempt")
+    hashes = ("text_sha256", "audit_sha256")
+    # 0 means original; 1 is the initial edit, not an audit correction.
+    if (set(selected) != {"attempt", *hashes} or type(attempt) is not int or attempt not in (0, 2, 3, 4, 5)
+            or any(not isinstance(selected[k], str) or not re.fullmatch(r"[0-9a-f]{64}", selected[k])
+                   for k in hashes)):
+        raise CoreBlocked(reason)
+    if required_replies:
+        steps = list(required_replies)
+        if attempt:
+            step = f"audit-correction-{attempt}"
+            steps.extend((step, step + "-qa"))
+        # Only a preflight. The router still verifies fingerprints and billing,
+        # and the pipeline compares both exact digests after replay.
+        if any(not _saved_text_reply(checkpoints, step) for step in steps):
+            raise CoreBlocked("article_parent_reply_missing")
+    return selected
 
 
 def science_source_domains():
@@ -3265,11 +3294,9 @@ def evaluate_channel(channel, spend, save, report, index, path, catalogue, prior
     issues = audit.get("issues")
     if not isinstance(issues, list) or any(not isinstance(issue, str) for issue in issues):
         raise UnsafeToTest("text_audit_invalid")
-    selection_key = "inputs/editorial-selection.json"
     selected_attempt = 0
     if checkpoints:
-        selection_raw = checkpoints.read(selection_key)
-        selection = json.loads(selection_raw) if selection_raw is not None else None
+        selection = saved_editorial_selection(checkpoints)
         replay_state = getattr(checkpoints, "editorial_replay_state", None)
         historical, prose_locked = replay_state() if replay_state else (set(), False)
         passing_replay = None
@@ -3406,7 +3433,7 @@ def evaluate_channel(channel, spend, save, report, index, path, catalogue, prior
             raise UnsafeToTest("editorial_selection_checkpoint_invalid")
         if not selection and not prose_locked and status["text_qa"] == "passed":
             # Pin the selected paid version before any illustration work can begin.
-            checkpoints.save(selection_key, json_bytes(selected))
+            checkpoints.save(EDITORIAL_SELECTION, json_bytes(selected))
     if checkpoints and (prior_audit := checkpoints.read(audit_name)) not in (None, audit_bytes):
         audit_name = f"{channel}/qwen-visual-plan-{digest(audit_bytes)}.json"
     save(audit_name, audit_bytes)

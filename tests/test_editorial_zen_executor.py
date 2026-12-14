@@ -300,6 +300,85 @@ class HistorySnapshotTests(unittest.TestCase):
                         transport.assert_not_called()
                         self.assertEqual(session.core.store.data, before)
 
+    def test_ambiguous_editorial_selection_cannot_restart_an_order(self):
+        from unittest.mock import Mock
+        from src.editorial_zen_executor import execute
+
+        selected = {"attempt": 0, "text_sha256": "1" * 64, "audit_sha256": "2" * 64}
+        bad = [b"null", b"false", b"0", b"{}", b"[]", b"", bytes([255]),
+               b'{"attempt":3,' + json.dumps(selected).encode()[1:],
+               b'{"audit_sha256":"wrong",' + json.dumps(selected).encode()[1:]]
+        for changes in ({"attempt": False}, {"attempt": 0.0}, {"attempt": 1}, {"attempt": 6},
+                        {"text_sha256": "x" * 64}, {"audit_sha256": None}, {"extra": 1}):
+            bad.append(json.dumps({**selected, **changes}).encode())
+        for raw in bad:
+            with self.subTest(raw=raw):
+                session = self.article("legends")
+                session.save("inputs/editorial-selection.json", raw)
+                before = dict(session.core.store.data)
+                transport = Mock(side_effect=AssertionError("provider"))
+                with self.assertRaisesRegex(CoreBlocked, "editorial_selection_checkpoint_invalid"):
+                    execute(session.core, session.article, "fixture", transport=transport,
+                            guard=lambda *_: 0, account=lambda *_: {}, claudy=Mock())
+                transport.assert_not_called()
+                self.assertEqual(session.core.store.data, before)
+
+    def test_selected_article_needs_the_original_and_selected_replies_including_length_retry(self):
+        done = b'{"answer":{"choices":[{"finish_reason":"stop"}]}}'
+        for attempt in (0, 2, 3, 4, 5):
+            session = self.article("legends")
+            selected = {"attempt": attempt, "text_sha256": "1" * 64, "audit_sha256": "2" * 64}
+            session.save("inputs/editorial-selection.json", json.dumps(selected).encode())
+            steps = ["plan", "draft", "edit", "editorial_and_image_plan"]
+            if attempt:
+                step = f"audit-correction-{attempt}"
+                steps.extend((step, step + "-qa"))
+            for step in steps:
+                with self.subTest(attempt=attempt, missing=step):
+                    with self.assertRaisesRegex(CoreBlocked, "article_parent_reply_missing"):
+                        session.check_request_history(has_history=True)
+                    if step == "draft":
+                        session.save("requests/draft.json", done.replace(b"stop", b"length"))
+                        session.save("requests/draft-length-retry.generation.json", b"receipt")
+                        with self.assertRaisesRegex(CoreBlocked, "article_parent_reply_missing"):
+                            session.check_request_history(has_history=True)
+                        session.save("requests/draft-length-retry.json", done)
+                    elif step == "edit":
+                        session.save("requests/edit.json",
+                                     b'{"provider":"claudy","httpStatus":200,"answer":{"stop_reason":"end_turn"}}')
+                    else:
+                        session.save("requests/" + step + ".json", done)
+            session.check_request_history(has_history=True)
+            with self.assertRaisesRegex(CoreBlocked, "paid_history_snapshot_missing"):
+                session.check_request_history(has_history=False)
+
+    def test_approved_selection_requires_its_saved_text_and_audit_but_allows_interrupted_pin(self):
+        from src.editorial_memory import digest
+
+        audit, text = b"synthetic audit", b"synthetic text"
+        answer = b'{"answer":{"choices":[{"finish_reason":"stop"}]}}'
+        for name in ("deepseek-edited.md", "marker-cleanup-edited.md", "marker-cleanup-recovered.md",
+                     "deepseek-correction-3.md", "marker-cleanup-correction-3.md", "deepseek-audit-correction-4.md"):
+            with self.subTest(name=name):
+                session = self.article("legends")
+                selected = {"attempt": 4 if "audit" in name else 0,
+                            "text_sha256": digest(text), "audit_sha256": digest(audit)}
+                session.save("inputs/editorial-selection.json", json.dumps(selected).encode())
+                for step in ("plan", "draft", "edit", "editorial_and_image_plan", "edit-correction-3",
+                             "audit-correction-4", "audit-correction-4-qa"):
+                    session.save(f"requests/{step}.json", answer)
+                session.next_stage = "visual_plan"
+                session.check_request_history(has_history=True)
+                session.next_stage = "images"
+                session.save("legends/qwen-visual-plan.json", b"prior audit")
+                with self.assertRaisesRegex(CoreBlocked, "editorial_selection_checkpoint_invalid"):
+                    session.check_request_history(has_history=True)
+                session.save(f"legends/qwen-visual-plan-{digest(audit)}.json", audit)
+                with self.assertRaisesRegex(CoreBlocked, "editorial_selection_checkpoint_invalid"):
+                    session.check_request_history(has_history=True)
+                session.save(f"legends/{name}", text)
+                session.check_request_history(has_history=True)
+
     def test_later_receipts_require_the_ordered_base_replies_not_every_parallel_slot(self):
         parents = ("plan", "draft", "edit", "editorial_and_image_plan")
         session = self.article("legends")
