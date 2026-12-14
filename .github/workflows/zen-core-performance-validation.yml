@@ -1,39 +1,75 @@
-name: One private optimized Sunburst performance validation
+name: Private-test safety preflight (no inference)
 on:
-  push:
-    branches: [main]
-    paths:
-      - '.github/workflows/zen-core-performance-validation.yml'
-  schedule:
-    - cron: '11,26,41,56 * * * *'
   workflow_dispatch:
     inputs:
       confirm:
-        description: Confirm one separate paid legends article within existing owner budget
+        description: Run read-only safety checks (zero model calls)
         type: boolean
         required: true
         default: false
 permissions:
   contents: read
-  actions: write
-concurrency:
-  group: zen-core-scoped-chat-order
-  cancel-in-progress: false
 jobs:
-  order:
-    if: github.repository == 'kaokshi/kaokshi.github.io' && github.ref == 'refs/heads/main' && github.run_attempt == 1 && ((github.event_name == 'workflow_dispatch' && inputs.confirm) || (github.event_name == 'schedule' && vars.ZEN_CHAT_RESUME_ENABLED == 'true'))
+  verify:
+    if: github.repository == 'kaokshi/kaokshi.github.io' && github.ref == 'refs/heads/dot/routerai-readonly-preflight-20261214' && github.event_name == 'workflow_dispatch' && inputs.confirm && github.run_attempt == 1
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 5
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - env:
+      - name: Check provider and editorial guards without charges
+        env:
           EDITORIAL_PRIVATE_TOKEN: ${{ secrets.EDITORIAL_PRIVATE_TOKEN }}
           ZEN_CORE_INTAKE_SECRET: ${{ secrets.ZEN_CORE_INTAKE_SECRET }}
-          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
-          TELEGRAM_OWNER_ID: ${{ secrets.TELEGRAM_OWNER_ID }}
           ROUTERAI_API_KEY: ${{ secrets.ROUTERAI_API_KEY }}
-          ZEN_CHAT_DISPATCH_TOKEN: ${{ github.token }}
-          ZEN_PROFILE_SCHEDULED: ${{ github.event_name != 'workflow_dispatch' }}
-        run: python -u telegram-control/performance_validation.py
+        run: |
+          python -B - <<'PY'
+          from decimal import Decimal
+          import os
+          from src.editorial_routerai import credits, UnsafeToTest
+          from src.editorial_zen_chat_mailbox import read_data
+          from src.editorial_zen_cloud import GitHubStore
+
+          def stage(label, work):
+              try:
+                  print(label + '=' + work(), flush=True)
+              except UnsafeToTest as exc:
+                  code = str(exc)
+                  known = {"routerai_http_401","routerai_http_402","routerai_http_403",
+                           "routerai_http_429","routerai_http_503"}
+                  print(label + '=' + (code if code in known else 'unavailable'), flush=True)
+              except Exception:
+                  print(label + '=unavailable', flush=True)
+
+          secret = os.environ.get('ZEN_CORE_INTAKE_SECRET', '')
+          scope = GitHubStore(os.environ.get('EDITORIAL_PRIVATE_TOKEN', ''))
+          token = os.environ.get('ROUTERAI_API_KEY', '')
+
+          stage('provider_balance', lambda: ('positive' if credits(token) > 0 else 'not_positive') if token else 'missing_binding')
+
+          def status():
+              value = read_data(scope, 'get_status', secret)
+              if not value['privateExecutionConfigured'] or value['stopped']:
+                  return 'stopped_or_unconfigured'
+              if value['productionHold'] or value['claudyHold'] or value['chatHold'] or any(value['laneHolds'].values()):
+                  return 'account_hold'
+              return 'clear'
+
+          def budget():
+              row = read_data(scope, 'get_budget', secret)['budget']
+              if any(row.get(flag) is not False for flag in ('unsettledRequest','overrun','rollingOverrun')):
+                  return 'blocked_by_ledger'
+              if not all(Decimal(row[k]) > 0 for k in ('mainRemainingRub','rollingRemainingRub')):
+                  return 'insufficient'
+              return 'positive'
+
+          def route():
+              row = read_data(scope, 'get_models', secret)
+              return 'matches' if row['policyMatches'] is True and row['catalogueVerified'] is True else 'mismatch_or_unverified'
+
+          stage('editorial_control', status)
+          stage('editorial_budget', budget)
+          stage('premium_model_route', route)
+          print('scope=read_only_no_inference_no_ledger_write_no_delivery', flush=True)
+          PY
