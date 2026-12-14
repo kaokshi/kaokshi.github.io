@@ -2611,6 +2611,13 @@ def carry_correction(revised, article, checks, issues, reviewed, candidate, cand
     return reviewed, candidate, candidate_checks, issues + remaining
 
 
+def legends_clear_verdict(channel, issues):
+    """Only the existing exact, single positive verdict; no fuzzy matching."""
+    return channel in LEGENDS_CHANNELS and issues == [
+        "Отсутствуют существенные проблемы, мешающие публикации в жанре художественной городской мистики."
+    ]
+
+
 def improves_review(previous, previous_facts, candidate, candidate_facts):
     return (len(candidate) <= len(previous) and len(candidate_facts) <= len(previous_facts)
             and (len(candidate) < len(previous) or len(candidate_facts) < len(previous_facts)))
@@ -3276,7 +3283,7 @@ def evaluate_channel(channel, spend, save, report, index, path, catalogue, prior
                     break
             else:
                 raise UnsafeToTest("paid_checkpoint_input_changed")
-            if not paid and not (issues or replay_facts):
+            if not paid and not replay_facts and (not issues or legends_clear_verdict(channel, issues)):
                 break
             # A rejected recheck may not have replaced the previous draft.
             # Do not buy the same edit again on the strength of a broken audit.
@@ -3324,10 +3331,14 @@ def evaluate_channel(channel, spend, save, report, index, path, catalogue, prior
             replay_candidate = (attempt, reviewed, candidate, candidate_checks, fresh)
             if selection and selection["attempt"] == attempt:
                 pinned_replay = replay_candidate
-            if (paid and not selection and not prose_locked and not fresh_issues
+            cleared = legends_clear_verdict(channel, fresh_issues)
+            if (paid and not selection and not prose_locked and (not fresh_issues or cleared)
                     and (not records or not fact_evidence(canonical(candidate), fresh, records)[1])):
                 passing_replay = replay_candidate
-            if (not fresh_issues and not fresh_facts) or ((patch_contract or cinema_source_contract >= 2) and
+            # Reconstruct later paid prompts against the historical version.
+            # A fresh clean recheck can finish immediately, even after one real issue.
+            clean_review = not fresh_issues or (cleared and not paid)
+            if (clean_review and not fresh_facts) or ((patch_contract or cinema_source_contract >= 2) and
                     improves_review(issues, replay_facts, fresh_issues, fresh_facts)):
                 selected_attempt, revised, article, checks, audit = replay_candidate
                 issues = fresh_issues
@@ -3346,9 +3357,7 @@ def evaluate_channel(channel, spend, save, report, index, path, catalogue, prior
             checks["edited_from_sha256"] = digest(draft)
             checks["text_changed"] = digest(draft) != digest(revised)
     claims, fact_issues = fact_evidence(canonical(article), audit, records) if records else ([], [])
-    acceptance = (channel in LEGENDS_CHANNELS and issues == [
-        "Отсутствуют существенные проблемы, мешающие публикации в жанре художественной городской мистики."
-    ])
+    acceptance = issues == audit.get("issues") and legends_clear_verdict(channel, issues)
     checks.update(editorial_issues=[] if acceptance else issues,
                   editorial_verdict=issues[0] if acceptance else None,
                   fact_evidence=claims, fact_issues=fact_issues)
@@ -3744,7 +3753,10 @@ def evaluate_channel(channel, spend, save, report, index, path, catalogue, prior
             title, audit, title_evidence = recover_science_title(
                 spend, article, title, audit, title_issues, history_titles, previews[0], reserve)
             checkpoints.save("quality/title-recovery.json", json_bytes(title_evidence))
-        checkpoints.quality(revised, audit, records, history_text, rows)
+        # The selected audit and its hash stay untouched. Final QA receives
+        # the same finding list as the text gate; the verdict is in text-qa.
+        qa_audit = {**audit, "issues": []} if acceptance else audit
+        checkpoints.quality(revised, qa_audit, records, history_text, rows)
     cover, pictures = arrange(article, reviewed_layout_rows(rows))
     if checkpoints:
         checkpoints.document(title, article, checks, rows, path / channel / "images")
@@ -3888,9 +3900,7 @@ def evaluate(prefix, token, secret, report, resume_id=""):
                 report["resumed_edited_text"] = True
             if rejected_acceptance or cover_rejected or lost_image:
                 audit = json.loads(github_private(old, token, "legends/qwen-visual-plan.json"))
-                if audit.get("issues") != [
-                    "Отсутствуют существенные проблемы, мешающие публикации в жанре художественной городской мистики."
-                ]:
+                if not legends_clear_verdict("legends", audit.get("issues")):
                     raise UnsafeToTest("private_resume_editorial_pass_unverified")
                 resume["audit"] = audit
                 report["resumed_visual_plan"] = True
