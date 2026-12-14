@@ -2081,7 +2081,9 @@ class CinemaSourcesTest(unittest.TestCase):
         for bad in ("Film still from Another Movie", "Film still from The North II",
                     "Кадр из фильма «The North: Часть вторая»", "Frame from The North 3",
                     "Movie still from The North (2001)", "Still of The North II (2024)",
-                    "The North II (2024), film still", "Кинокадр из фильма «The North 2» (2024)"):
+                    "The North II (2024), film still", "Кинокадр из фильма «The North 2» (2024)",
+                    "The North (2001), film still", "The North [2001], movie still",
+                    "«The North» (２００１), кинокадр"):
             with self.subTest(bad=bad):
                 self.assertEqual(parse_gallery(valid + slide(7, bad) + slide(8, alt=bad)), expected)
                 self.assertIsNone(parse_gallery(valid.replace("Film still from The North", bad)))
@@ -2100,6 +2102,31 @@ class CinemaSourcesTest(unittest.TestCase):
         self.assertTrue(still_title_consistent("Été", "Scene on the beach © 2024", 2024))
         self.assertTrue(still_title_consistent("The North", "Film still from the 2024 film The North", 2024))
         self.assertTrue(still_title_consistent("The North", "The North (2024), film still", 2024))
+
+    def test_title_year_conflict_beats_copyright_before_any_commons_asset_request(self):
+        from src.editorial_cinema import still_title_consistent
+
+        entry = film(ONE["qid"], "The North", 2024)
+        for note in ("The North (2001), film still", "The North [2001], movie still",
+                     "«The North» (２００１), кинокадр"):
+            item = page(entry, 1, description=note + " © 2024")
+            calls = []
+
+            def fetch(url, *args, **kwargs):
+                calls.append(urlsplit(url).hostname)
+                self.assertEqual(calls, ["commons.wikimedia.org"])
+                return json.dumps({"query": {"pages": {"1": item}}}).encode()
+
+            with self.subTest(note=note):
+                self.assertEqual(list(commons_stills(entry, fetch)), [])
+                self.assertEqual(calls, ["commons.wikimedia.org"])
+
+        for title, caption in (("The North", "The North (2024), film still | Photo by Another (2001)"),
+                               ("The North", "Archive (2001), The North (2024), film still"),
+                               ("Moon 2049", "Moon 2049, film still © 2024"),
+                               ("Room (1984)", "Room (1984) [2024], film still")):
+            with self.subTest(title=title):
+                self.assertTrue(still_title_consistent(title, caption, 2024))
 
     def test_incomplete_slides_never_borrow_a_neighboring_image_or_label(self):
         root = "https://lumiere-a.akamaihd.net/v1/images/"
