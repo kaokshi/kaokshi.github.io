@@ -1,39 +1,308 @@
-name: One private optimized Sunburst performance validation
+name: Check key and account shortfalls in private only
 on:
   push:
-    branches: [main]
-    paths:
-      - '.github/workflows/zen-core-performance-validation.yml'
-  schedule:
-    - cron: '11,26,41,56 * * * *'
-  workflow_dispatch:
-    inputs:
-      confirm:
-        description: Confirm one separate paid legends article within existing owner budget
-        type: boolean
-        required: true
-        default: false
+    branches: ['dot/routerai-private-margin-20261214']
+    paths: ['.github/workflows/zen-core-performance-validation.yml']
 permissions:
   contents: read
-  actions: write
 concurrency:
-  group: zen-core-scoped-chat-order
+  group: private-margin-91ebb7ff
   cancel-in-progress: false
 jobs:
-  order:
-    if: github.repository == 'kaokshi/kaokshi.github.io' && github.ref == 'refs/heads/main' && github.run_attempt == 1 && ((github.event_name == 'workflow_dispatch' && inputs.confirm) || (github.event_name == 'schedule' && vars.ZEN_CHAT_RESUME_ENABLED == 'true'))
+  audit:
+    if: >-
+      github.repository == 'kaokshi/kaokshi.github.io' &&
+      github.ref == 'refs/heads/dot/routerai-private-margin-20261214' &&
+      github.actor == 'kaokshi' && github.triggering_actor == 'kaokshi' &&
+      github.event_name == 'push' && github.run_attempt == 1 &&
+      github.event.before == '4751e14b02e2a0b8ef5d3bc7fc228fe13710abdc' &&
+      github.event.after == github.sha && github.event.forced == false &&
+      github.event.created == false && github.event.deleted == false &&
+      github.event.head_commit.message == 'Record one private shortfall proof without inference'
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 4
     steps:
       - uses: actions/checkout@v4
         with:
+          ref: 4751e14b02e2a0b8ef5d3bc7fc228fe13710abdc
           persist-credentials: false
-      - env:
+      - name: Store a single private snapshot without changing budget or provider settings
+        env:
+          ROUTERAI_API_KEY: ${{ secrets.ROUTERAI_API_KEY }}
           EDITORIAL_PRIVATE_TOKEN: ${{ secrets.EDITORIAL_PRIVATE_TOKEN }}
           ZEN_CORE_INTAKE_SECRET: ${{ secrets.ZEN_CORE_INTAKE_SECRET }}
-          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
-          TELEGRAM_OWNER_ID: ${{ secrets.TELEGRAM_OWNER_ID }}
-          ROUTERAI_API_KEY: ${{ secrets.ROUTERAI_API_KEY }}
-          ZEN_CHAT_DISPATCH_TOKEN: ${{ github.token }}
-          ZEN_PROFILE_SCHEDULED: ${{ github.event_name != 'workflow_dispatch' }}
-        run: python -u telegram-control/performance_validation.py
+        run: |
+          python -I -B - <<'PY'
+          """Only a private, write-once finance proof. No inference or budget mutation."""
+          from pathlib import Path
+          from time import time
+          import sys, io
+          from contextlib import redirect_stdout, redirect_stderr
+          import json
+          import os
+          import re
+          import urllib.request
+          from decimal import Decimal, localcontext
+
+
+          class Blocked(Exception):
+              pass
+
+
+          def require(ok):
+              if not ok:
+                  raise Blocked
+
+
+          def unique(pairs):
+              obj = dict(pairs)
+              require(len(obj) == len(pairs))
+              return obj
+
+
+          class NoRedirect(urllib.request.HTTPRedirectHandler):
+              def redirect_request(self, *args, **kwargs):
+                  return None
+
+
+          def provider_amount(value):
+              # Both endpoints specify JSON numbers in RUB. Reject booleans, coercions,
+              # NaN, infinity or precision beyond our validated decimal context.
+              require(type(value) is Decimal and value.is_finite() and
+                      -28 <= value.as_tuple().exponent <= 16 and value.adjusted() <= 16)
+              return value
+
+
+          def available(key, opener):
+              require(isinstance(key, str) and not key.startswith("rmcp_")
+                      and re.fullmatch("[!-~]{8,512}", key))
+
+              def read(path):
+                  require(path in ("key", "credits"))
+                  request = urllib.request.Request(
+                      "https://routerai.ru/api/v1/" + path,
+                      headers={"Authorization": "Bearer " + key, "Accept": "application/json",
+                               "Cache-Control": "no-store"}, method="GET")
+                  with opener.open(request, timeout=15) as response:
+                      require(response.status == 200 and
+                              response.headers.get("Content-Type", "").split(";")[0].strip().lower() == "application/json")
+                      raw = response.read(65537)
+                  require(len(raw) <= 65536)
+                  doc = json.loads(raw, parse_float=Decimal, parse_int=Decimal, object_pairs_hook=unique,
+                                   parse_constant=lambda _: require(False))
+                  require(isinstance(doc, dict) and "error" not in doc and isinstance(doc.get("data"), dict))
+                  return doc["data"]
+
+              # router-ai/bb-plugin-routerai src/routerai/api.ts, RouterAiKeyInfo.
+              # null for BOTH members (not a missing field) denotes a key with no limit.
+              info = read("key")
+              require(info.get("disabled") is False)
+              usage = provider_amount(info["usage"])
+              require(usage >= 0 and info["limit_reset"] in (None, "daily", "weekly", "monthly"))
+              limit, remaining = info["limit"], info["limit_remaining"]
+              if limit is None and remaining is None:
+                  mode, ceiling = "no_key_limit", None
+              else:
+                  limit, remaining = provider_amount(limit), provider_amount(remaining)
+                  require(limit >= 0 and 0 <= remaining <= limit)
+                  with localcontext() as ctx:
+                      ctx.prec = 64
+                      calculated = max(Decimal(0), limit - usage)
+                      # The provider may return a larger remainder than its current-period
+                      # limit less its usage. A discrepancy can only lower our spend ceiling.
+                      # Explicitly valid, finite, nonnegative values above are still mandatory.
+                      ceiling = min(calculated, remaining)
+                  mode = "limited"
+              credits = provider_amount(read("credits")["credits"])
+              return {"credits":credits, "keyMode":mode, "keyLimit":limit, "keyReportedRemaining":remaining,
+                      "keyUsage":usage,"keyCalculatedRemaining":None if limit is None else calculated,
+                      "keyConservative":ceiling,"limitReset":info["limit_reset"]}
+
+
+
+          sys.path[:0] = [os.path.join(os.getcwd(),"telegram-control"), os.getcwd()]
+          from chat_order import ENDPOINT
+          from settings_client import owner_budget
+          from src.editorial_memory import digest
+          from src.editorial_zen_cloud import GitHubStore, CloudCore, STATE, REPO, blob_sha
+          from src.editorial_zen_core import amount, CoreBlocked
+          from src.editorial_zen_chat_mailbox import bridge_read, read_data, model_readiness
+          from src.editorial_routerai import SUNBURST
+
+          BASE = "4751e14b02e2a0b8ef5d3bc7fc228fe13710abdc"
+          PROOF="private-finance/91ebb7ff-cf27-456f-a82d-8097f96fadc5/observed.json"
+          CAP, CHAT = Decimal(300), Decimal(15)
+          # Offline 43-operation first-pass trace (real executor accounting on synthetic inputs):
+          # role, bounded input tokens incl. overhead and thumbnails, output cap, other unspent image slots.
+          TRACE = {
+              "legends": [["brain",1333,1200,7],["draft",4622,3600,7],["edit",12592,8000,7],["visual_plan",12950,7500,7],["image",807,0,6],["visual_plan",8381,1000,6],["image",807,0,5],["visual_plan",8434,1000,5],["image",807,0,4],["visual_plan",8444,1000,4],["image",807,0,3],["visual_plan",8432,1000,3],["image",807,0,2],["visual_plan",8426,1000,2],["image",807,0,1],["visual_plan",8446,1000,1],["image",807,0,0],["visual_plan",8512,1000,0],["visual_plan",4488,1000,0]],
+              "cinema": [["brain",2661,2000,0],["draft",9236,3600,0],["edit",17345,8000,0],["visual_plan",15331,7500,0],["visual_plan",10401,1000,0],["visual_plan",10331,1000,0],["visual_plan",10331,1000,0],["visual_plan",10333,1000,0],["visual_plan",10321,1000,0],["visual_plan",10329,1000,0],["visual_plan",10395,1000,0],["visual_plan",4494,1000,0]],
+              "science": [["brain",1459,1200,0],["draft",7587,3600,0],["edit",16463,8000,0],["visual_plan",16058,7500,0],["visual_plan",10705,1000,0],["visual_plan",10612,1000,0],["visual_plan",10622,1000,0],["visual_plan",10604,1000,0],["visual_plan",10618,1000,0],["visual_plan",10608,1000,0],["visual_plan",10684,1000,0],["visual_plan",4522,1000,0]],
+          }
+          EXPECTED = {"plan":"anthropic/claude-sonnet-5.5","edit":"anthropic/claude-sonnet-5.5",
+                      "visual_plan":"anthropic/claude-sonnet-5.5","draft":"google/gemini-3.5-flash","images":SUNBURST}
+          def need(ok, reason):
+              if not ok:
+                  raise CoreBlocked("scope_" + reason)
+
+
+          def stamp(value):
+              return digest(json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":")))
+
+
+
+          def account_clear(secret):
+              status = bridge_read(secret, "account")
+              observed = status.get("observedAt")
+              need(status.get("schema") == "zen-core/account-status-v1"
+                   and type(observed) is int and -5000 <= int(time()*1000)-observed <= 30000
+                   and status.get("executionEnabled") is True
+                   and all(status[k] is None for k in ("production", "chat", "claudyEditorial"))
+                   and status["productionLanes"] == dict.fromkeys(("legends", "science", "cinema")), "held")
+
+
+
+          def get_catalogue(token, opener):
+              def read(path):
+                  require(path in ("models", "models/" + SUNBURST + "/endpoints"))
+                  req = urllib.request.Request("https://routerai.ru/api/v1/" + path,
+                              headers={"Authorization":"Bearer "+token,"Accept":"application/json","Cache-Control":"no-store"},
+                              method="GET")
+                  with opener.open(req, timeout=20) as reply:
+                      require(reply.status == 200 and reply.headers.get("Content-Type","").split(";")[0].strip().lower()=="application/json")
+                      raw = reply.read(8000001)
+                  require(len(raw)<=8000000)
+                  obj=json.loads(raw, parse_float=Decimal, object_pairs_hook=unique, parse_constant=lambda _:require(False))
+                  require(isinstance(obj,dict) and "error" not in obj)
+                  return obj
+              catalog = read("models")
+              require(isinstance(catalog["data"],list))
+              route = read("models/"+SUNBURST+"/endpoints")["data"]
+              require(isinstance(route["endpoints"],list) and any(x["provider_name"]=="OpenAI" for x in route["endpoints"]))
+              return catalog
+
+
+          def rates(catalog):
+              verified = {}
+              for model in sorted(set(EXPECTED.values())):
+                  matches=[r for r in catalog["data"] if r.get("id")==model]
+                  require(len(matches)==1)
+                  row=matches[0]
+                  if model==SUNBURST:
+                      for key, val in (("supported_aspect_ratios","16:9"),("supported_image_sizes","1K"),("supported_qualities","medium")):
+                          require(isinstance(row[key],list) and val in row[key])
+                  fields = ["prompt", "image_output" if model==SUNBURST else "completion"]
+                  if model != SUNBURST:
+                      fields += [k for k in ("input_cache_write","input_cache_write_1h") if k in row["pricing"]]
+                  verified[model] = {}
+                  for k in fields:
+                      require(row["pricing_units"][k]=="token")
+                      v=row["pricing"][k]
+                      require(type(v) in (str,int,Decimal) and len(str(v))<60 and
+                              re.fullmatch(r"[0-9]+(?:\.[0-9]+)?(?:[eE][+-]?\d{1,2})?", str(v)))
+                      d=provider_amount(Decimal(str(v)))
+                      require(d>=0 if k.startswith("input_cache_") else d>0)
+                      verified[model][k]=d
+              return verified
+
+
+          def quote(pricing):
+              # Exactly the existing MeteredRouter.text_bound and image_bound, no price discounts.
+              def cost(role,n,cap):
+                  p=pricing[EXPECTED[{"brain":"plan","image":"images"}.get(role,role)]]
+                  if role=="image":
+                      return Decimal(2700)*p["image_output"]+n*p["prompt"]
+                  prompt=max(p["prompt"],p.get("input_cache_write",0),p.get("input_cache_write_1h",0))
+                  return n*prompt+cap*p["completion"]
+              with localcontext() as ctx:
+                  ctx.prec=64
+                  unit=cost("image",256,0)
+                  total=peak=Decimal(0)
+                  for ch in ("legends","cinema","science"):
+                      for role,n,tokens,slots in TRACE[ch]:
+                          total+=cost(role,n,tokens)
+                          peak=max(peak,total+unit*slots)
+                  return peak.quantize(Decimal("0.01"),rounding="ROUND_CEILING")
+
+
+
+          def finance(store, secret, key, opener):
+              require(REPO=="kaokshi/zen-editorial-review" and store.branch=="main" and
+                      store.verified_path(PROOF)=="zen-core/v1/"+PROOF and store.read(PROOF)==(None,None))
+              started=int(time())
+              sha=os.environ["GITHUB_SHA"]
+              require(re.fullmatch("[0-9a-f]{40}",sha) and os.environ["GITHUB_RUN_ATTEMPT"]=="1")
+              account_clear(secret)
+              main=owner_budget(ENDPOINT,secret)
+              snap=read_data(store,"get_budget",secret)
+              b=snap["budget"]
+              require(amount(b["mainDailyRub"])==amount(main) and amount(b["rollingCapRub"])==amount(main)*30 and
+                      b["timezone"]=="Europe/Moscow" and all(b[k] is False for k in ("overrun","rollingOverrun","unsettledRequest")))
+              def unpaid(c):
+                  require(c.day()==b["day"] and not c.outstanding_charge_bound())
+                  return sum((amount(x[0])+amount(x[1]) for x in c.db.execute(
+                              "SELECT main,reserve FROM spend WHERE actual IS NULL")),Decimal(0))
+              pending=CloudCore(store).access(unpaid,expected_revision=snap["ledgerRevision"])
+              require(pending>=amount(b["rollingBoundedUncertainRub"]))
+              fields=available(key,opener)
+              cat=get_catalogue(key,opener)
+              def cached(path,token,**kw):
+                  require(path=="/models" and token==key)
+                  return cat
+              cfg=json.loads(Path("config/zen_core.json").read_bytes())
+              require(cfg["future_order_models"]==EXPECTED and cfg["seedream_channels"]==["legends"]
+                      and cfg["image_sources"]=="licensed_photos")
+              settings=model_readiness(store,secret,EXPECTED,provider=cached)
+              require(settings["policyMatches"] is True and settings["catalogueVerified"] is True
+                      and settings["requested"]==settings["executorSnapshot"] and not settings["requested"].get("providers")
+                      and settings["requested"]["models"]["value"]==EXPECTED
+                      and settings["publicationAuthorized"] is False and settings["rssEnabled"] is False)
+              price=rates(cat)
+              baseline=quote(price)
+              require(baseline>0)
+              route=stamp(settings["requested"])
+              def rub(n):
+                  return format(n,"f") if type(n) is Decimal else n
+              credits, ceiling=fields["credits"],fields["keyConservative"]
+              with localcontext() as ctx:
+                  ctx.prec=64
+                  provider=credits if ceiling is None else min(credits,ceiling)
+                  daily=amount(b["mainRemainingRub"])
+                  rolling=amount(b["rollingRemainingRub"])
+                  def gap(expected):
+                      target=expected+CHAT+pending
+                      return {"providerNeeded":rub(target),"creditsShort":rub(max(Decimal(0),target-credits)),
+                              "keyShort":rub(max(Decimal(0),target-ceiling)) if ceiling is not None else "0",
+                              "combinedGapNotSum":rub(max(Decimal(0),target-provider)),
+                              "dailyShort":rub(max(Decimal(0),expected-daily)),
+                              "rollingShort":rub(max(Decimal(0),expected-rolling))}
+                  data={"schema":"private-three-screen-v1","base":BASE,"sourceSha":sha,"routeSha256":route,
+                        "traceSha256":stamp(TRACE),"rateSha256":stamp({m:{k:str(v) for k,v in obj.items()} for m,obj in price.items()}),
+                        "observedStart":started,"observedEnd":int(time()),"currency":"RUB","approval":False,
+                        "inference":False,"externalDelivery":False,"budgetChange":False,
+                        **{k:rub(n) for k,n in fields.items()},
+                        "dailyRemaining":rub(daily),"rollingRemaining":rub(rolling),"uncertainHeld":rub(pending),
+                        "accountNetAfterHolds":rub(max(Decimal(0),provider-pending)),
+                        "chatMaximum":rub(CHAT),"batchMaximum":rub(CAP),"syntheticTraceCeiling":rub(baseline),
+                        "baseline":gap(baseline),"full":gap(CAP)}
+              raw=json.dumps(data,sort_keys=True,ensure_ascii=True,allow_nan=False,separators=(",",":")).encode()
+              require(len(raw)<4096 and snap["ledgerRevision"]==store.read(STATE)[1] and owner_budget(ENDPOINT,secret)==main)
+              account_clear(secret)
+              require(store.read(PROOF)==(None,None) and store.verified_path(PROOF)=="zen-core/v1/"+PROOF)
+              require(int(time())-started < 120)
+              receipt=store.write(PROOF,raw,None)
+              require(receipt==blob_sha(raw) and store.read(PROOF)==(raw,receipt))
+
+
+          if __name__=="__main__":
+              try:
+                  with redirect_stdout(io.StringIO()),redirect_stderr(io.StringIO()):
+                      require(1797230580<=time()<1797235200)
+                      finance(GitHubStore(os.environ["EDITORIAL_PRIVATE_TOKEN"]),os.environ["ZEN_CORE_INTAKE_SECRET"],
+                              os.environ["ROUTERAI_API_KEY"],urllib.request.build_opener(NoRedirect))
+              except Exception:
+                  print("private_receipt=not_confirmed")
+                  raise SystemExit(1)
+              print("private_receipt=verified_no_inference")
+          PY
+
