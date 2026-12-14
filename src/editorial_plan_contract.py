@@ -36,15 +36,19 @@ def checkpoint_record(raw, reason, *, kind=dict):
     return record
 
 
+def request_artifact_names(*stages):
+    # A partial restore may leave only a follow-up or a settlement receipt.
+    # This is presence evidence, never authority to reconstruct a paid reply.
+    return tuple(f"requests/{operation}{suffix}" for stage in stages
+                 for operation in ((stage,) if stage.endswith("-length-retry") else (stage, stage + "-length-retry"))
+                 for suffix in (".json", ".generation.json", ".claudy-before.json",
+                                ".claudy-after.json", ".claudy-settlement.json"))
+
+
 def has_request_marker(checkpoints, *stages):
     """A provider dispatch without a durable reply still freezes its inputs."""
     stages = stages or ("plan", "draft", "edit", "editorial_and_image_plan")
-    # A partial restore may leave only a follow-up or a settlement receipt.
-    # This is presence evidence, never authority to reconstruct a paid reply.
-    names = tuple(f"requests/{operation}{suffix}" for stage in stages
-                  for operation in ((stage,) if stage.endswith("-length-retry") else (stage, stage + "-length-retry"))
-                  for suffix in (".json", ".generation.json", ".claudy-before.json",
-                                 ".claudy-after.json", ".claudy-settlement.json"))
+    names = request_artifact_names(*stages)
     if callable(getattr(type(checkpoints), "has_request_artifacts", None)):
         return checkpoints.has_request_artifacts(names)
     return any(checkpoints.read(name) is not None for name in names)

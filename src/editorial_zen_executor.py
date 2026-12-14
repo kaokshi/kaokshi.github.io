@@ -28,10 +28,10 @@ from .editorial_length import DEFAULT_POLICY, length_policy
 from .editorial_http import Blocked, ProviderError, check_url
 from .editorial_review import distinct_science_bodies, qa, sources
 from .editorial_no_repeat import topic_duplicate_reason
-from .editorial_plan_contract import checkpoint_record, has_request_marker
+from .editorial_plan_contract import checkpoint_record, has_request_marker, request_artifact_names
 from .editorial_routerai import SUNBURST, WRITE_MODELS, UnsafeToTest, call, credits
 from .editorial_routerai_receipts import reply_proof, verified_reply
-from .editorial_routerai_two_articles import (ARCHIVED_DIAGRAM_ROUND, ARCHIVED_PHOTO_ROUND, MODELS, ROOT,
+from .editorial_routerai_two_articles import (ARCHIVED_DIAGRAM_ROUND, ARCHIVED_PHOTO_ROUND, CINEMA_SOURCE_REPLACEMENT, MODELS, ROOT,
                                               SCIENCE_ORDERED_VISUAL_REVIEW, SCIENCE_SOURCE_EDITOR, SCIENCE_SOURCE_EDITOR_FINAL,
                                               SCIENCE_SOURCE_REVIEW, SCIENCE_SOURCE_REVIEW_FINAL,
                                               SCIENCE_SOURCE_SECOND_OPINION, SEEDREAM_ASSIGNMENT,
@@ -65,6 +65,12 @@ def private_photo_provenance(row):
 
 class Pause(CoreBlocked):
     pass
+
+
+CINEMA_CORRECTION_INPUTS = {
+    "film-plan-correction": "inputs/cinema-correction-options.json",
+    "film-source-plan-correction": CINEMA_SOURCE_REPLACEMENT,
+}
 
 
 def classify(step, role):
@@ -768,12 +774,27 @@ class Session:
         """Check exact names afresh; never cache the absence of a receipt."""
         if any(name in self._checkpoint_reads for name in names):
             return True
+        return any(self._present_requests(names))
+
+    def _present_requests(self, names):
         if not isinstance(self.core.store, GitHubStore):
-            return any(self.read(name) is not None for name in names)
+            return (name for name in names if self.read(name) is not None)
         # One verified directory GET instead of up to ten reads per stage.
         # Only presence may be inferred; replay still reads and verifies the blob.
         paths = set(self.core.store.list(self.prefix + "requests/", require_complete=True))
-        return any(self.prefix + name in paths for name in names)
+        return (name for name in names if name in self._checkpoint_reads or self.prefix + name in paths)
+
+    def check_cinema_corrections(self):
+        # A partial restore can leave one of two independent corrections
+        # behind. Never build new inputs under an existing dispatch.
+        present = set(self._present_requests(request_artifact_names(*CINEMA_CORRECTION_INPUTS)))
+        for operation, key in CINEMA_CORRECTION_INPUTS.items():
+            if present.isdisjoint(request_artifact_names(operation)):
+                continue
+            if self.read(key) is None:
+                raise CoreBlocked("cinema_paid_correction_snapshot_missing")
+            if self.read("requests/plan.json") is None:
+                raise CoreBlocked("cinema_correction_parent_reply_missing")
 
     def save(self, name, data):
         # No writes are suppressed: preserve live privacy, immutable conflict
@@ -1128,7 +1149,7 @@ class Session:
             "cinema", cinema_key(row), used, original_titles=original_titles)]
 
     def cinema_correction_options(self, film, options):
-        key = "inputs/cinema-correction-options.json"
+        key = CINEMA_CORRECTION_INPUTS["film-plan-correction"]
         prior = self.read(key)
         if prior is not None:
             return checkpoint_record(prior, "cinema_correction_options_invalid", kind=list)
@@ -1512,10 +1533,14 @@ def execute(core, article, token, *, target=None, transport=call, balance=credit
     if raw is None:
         # Science history also binds source URLs once writing starts.
         stages = () if science else ("plan",)
+        if session.channel == "cinema":
+            stages += tuple(CINEMA_CORRECTION_INPUTS)
         if (science and session.next_stage != "plan") or has_request_marker(session, *stages):
             raise CoreBlocked("paid_history_snapshot_missing")
     else:
         history = _article_history(raw)
+        if session.channel == "cinema":
+            session.check_cinema_corrections()
     frozen = session.cinema_plan_titles() if session.channel == "cinema" else None
     catalogue = session.science_options(history, fresh=False) if science and raw is not None else []
     if (session.seedream_only and session.pinned_image_model() == MODELS["image"]
