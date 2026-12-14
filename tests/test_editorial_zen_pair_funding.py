@@ -138,3 +138,34 @@ class WalletTest(unittest.TestCase):
                     {"structuredContent": {**self.account, "balance_rub": "176"}, "content": content}):
             with self.assertRaises(CoreBlocked):
                 self.observation(mcp_raw=json_bytes(row))
+
+    def test_native_key_shape_requires_exactly_one_mirror(self):
+        native = dict(self.account)
+        native["key"] = native.pop("key_limit_rub")
+        self.assertEqual(self.observation(mcp_raw=json_bytes({"structuredContent": native})), self.observation())
+        with self.assertRaises(CoreBlocked):
+            self.observation(mcp_raw=json_bytes({"structuredContent": {**native, **self.account}}))
+
+    def test_serialized_remainder_cannot_increase_headroom(self):
+        key = dict(self.key)
+        del key["usage_daily"]
+        raw = json_bytes({"data": key})
+        observed = self.observation(key_raw=raw, known_other_today="26.000000000000001")
+        self.assertEqual(observed.rounding_hold, Decimal("1e-15"))
+        self.assertEqual(observed.external_hold, Decimal(9))
+        with self.assertRaises(CoreBlocked):
+            self.observation(known_other_today="26.000000000000001")
+        for value in ("26.00000000000004", "26.000000000001", "16.999999999999999"):
+            with self.assertRaises(CoreBlocked):
+                self.observation(key_raw=raw, known_other_today=value)
+
+    def test_native_mirror_disagreement_cannot_get_rounding_relief(self):
+        native = dict(self.account)
+        native["key"] = native.pop("key_limit_rub")
+        mirror = dict(native, key={**native["key"], "limit_remaining_rub": "350.000000000000001"})
+        raw = json_bytes({"data": {k: v for k, v in self.key.items() if k != "usage_daily"}})
+        for data in ({"structuredContent": mirror},
+                     {"structuredContent": native, "content": [{"type": "text", "text": json.dumps(mirror)}]},
+                     {"structuredContent": {"balance_rub": "175.187"}}):
+            with self.assertRaises(CoreBlocked):
+                self.observation(key_raw=raw, mcp_raw=json_bytes(data), known_other_today="26.000000000000001")

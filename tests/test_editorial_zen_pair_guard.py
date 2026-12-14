@@ -217,6 +217,14 @@ def verify_pair(Fixture, Store, job, channels):
                         replace(q, wallet=replace(w, credits=Decimal("58.999")), mcp_credits=Decimal("58.999")),
                         replace(q, wallet=replace(w, key_remaining=Decimal(58)), mcp_remaining=Decimal(58)),
                         replace(q, wallet=replace(w, credits=Decimal("NaN"))),
+                        # The exact boundary must fail if even a serialization
+                        # gap was retained, on either side of the wallet.
+                        replace(q, rounding_hold=Decimal("1e-15")),
+                        replace(q, wallet=replace(w, credits=Decimal(100), key_remaining=Decimal(59)),
+                                mcp_credits=Decimal(100), mcp_remaining=Decimal(59),
+                                rounding_hold=Decimal("1e-15")),
+                        replace(q, rounding_hold=Decimal("-1e-15")),
+                        replace(q, rounding_hold=Decimal("1e-12")), replace(q, rounding_hold=False),
                         replace(q, external_hold=Decimal(0)), replace(q, evidence_sha256="f" * 64)):
                 rejected(observe=lambda _: bad)
             # Give each case an exact fresh pin: the failure must be the
