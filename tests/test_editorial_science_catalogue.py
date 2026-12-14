@@ -22,9 +22,13 @@ def page(title, description, body="Source body " * 120):
             f"<div class='entry-content'><p>{body}</p></div></body></html>").encode()
 
 
+def independent_page(url):
+    return page("Publisher", url, ("Observation from " + url + ". ") * 20)
+
+
 def records(urls, domains, status="accessible", text="Source body " * 120):
-    return [{"url": url, "status": status, "body_sha256": digest((text + url).encode()), "text": text}
-            for url in urls]
+    return [{"url": url, "status": status, "body_sha256": digest((text + url).encode()),
+             "text": f"Observation {i}. " + text} for i, url in enumerate(urls)]
 
 
 class ScienceCatalogueTest(unittest.TestCase):
@@ -77,6 +81,22 @@ class ScienceCatalogueTest(unittest.TestCase):
         ask.assert_not_called()
         open_store.assert_not_called()
 
+    def test_different_html_with_the_same_writer_excerpt_stops_before_photos_or_a_paid_angle(self):
+        entry = {"url": "https://science.nasa.gov/synthetic/a", "confirm": "https://www.nps.gov/other",
+                 "query": "synthetic"}
+        visible = "The same measurement. " * 110
+        first = page("Publisher A", "One", visible)
+        for suffix in ("", " Facts outside the excerpt."):
+            second = page("Publisher B", "Two", "<strong>" + visible + "</strong>" + suffix)
+            self.assertNotEqual(digest(first), digest(second))
+            with (self.subTest(suffix=suffix), patch("src.editorial_review.request", side_effect=[first, second]) as read,
+                  patch("src.editorial_science_catalogue.commons_photos", side_effect=AssertionError("photos"))):
+                result = refresh_catalogue(DOMAINS, token="fixture", source_list=[entry],
+                                           ask=Mock(side_effect=AssertionError("paid angle")),
+                                           open_store=Mock(side_effect=AssertionError("private catalogue")))
+                self.assertEqual(result, {"candidates": 0, "written": 0, "topics": []})
+                self.assertEqual(read.call_count, 2)
+
     def test_duplicate_or_missing_fingerprints_cannot_be_supplied_by_a_custom_verifier(self):
         entry = {"url": "https://science.nasa.gov/synthetic/a", "confirm": "https://www.nps.gov/second",
                  "query": "synthetic"}
@@ -122,7 +142,7 @@ class ScienceCatalogueTest(unittest.TestCase):
             requested.append(urlsplit(url).hostname)
             if requested[-1] == denied:
                 raise ProviderError("http_429_quota_or_rate_limit", stop=True)
-            return page("Publisher", url)
+            return independent_page(url)
 
         with (patch("src.editorial_review.request", side_effect=answer),
               patch("src.editorial_science_catalogue.request", side_effect=AssertionError("second fetch"))):
@@ -157,7 +177,7 @@ class ScienceCatalogueTest(unittest.TestCase):
         entry = {"url": "https://science.nasa.gov/first", "confirm": "https://www.nps.gov/second",
                  "query": "synthetic"}
         with patch("src.editorial_science_catalogue.source_reader",
-                   return_value=Mock(side_effect=[page("v1", "a"), page("other", "b"), page("v2", "c")])):
+                   return_value=Mock(side_effect=[page("v1", "a"), independent_page(entry["confirm"]), page("v2", "c")])):
             self.assertEqual(build_candidates(DOMAINS, [entry], photos=lambda q: self.fail("photo search")), [])
         for bad in ([None, {}], list(reversed(records([entry["url"], entry["confirm"]], DOMAINS)))):
             self.assertEqual(build_candidates(DOMAINS, [entry], verify=lambda *_: bad,
@@ -185,7 +205,7 @@ class ScienceCatalogueTest(unittest.TestCase):
         one = self.photo(1)
         other = dict(one, asset_url="https://upload.wikimedia.org/thumb/preview.jpg")
         ask = Mock(side_effect=AssertionError("paid angle"))
-        with (patch("src.editorial_review.request", side_effect=lambda url, *a, **k: page("Publisher", url)),
+        with (patch("src.editorial_review.request", side_effect=lambda url, *a, **k: independent_page(url)),
               patch("src.editorial_science_catalogue.commons_photos", return_value=[one, other]) as photos):
             report = refresh_catalogue(DOMAINS, token="fixture", ask=ask)
         self.assertTrue(photos.called)
@@ -198,7 +218,7 @@ class ScienceCatalogueTest(unittest.TestCase):
         ask = Mock(side_effect=AssertionError("paid angle"))
         for code in ("http_401_authorization", "http_402_payment_required", "http_403_forbidden",
                      "http_429_quota_or_rate_limit"):
-            with (patch("src.editorial_review.request", side_effect=lambda url, *a, **k: page("Publisher", url)),
+            with (patch("src.editorial_review.request", side_effect=lambda url, *a, **k: independent_page(url)),
                   patch("src.editorial_science_catalogue.commons_photos",
                         side_effect=[[self.photo(1), self.photo(2)], ProviderError(code, stop=True)]) as photos,
                   self.assertRaisesRegex(ProviderError, code)):
@@ -214,7 +234,7 @@ class ScienceCatalogueTest(unittest.TestCase):
         def read(url, *args, **kwargs):
             if urlsplit(url).hostname == "science.nasa.gov":
                 raise ProviderError("http_403_forbidden", stop=True)
-            return page("Publisher", url)
+            return independent_page(url)
 
         with (patch("src.editorial_review.request", side_effect=read),
               patch("src.editorial_science_catalogue.commons_photos", return_value=[self.photo(1), self.photo(2)])):

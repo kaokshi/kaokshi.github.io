@@ -526,7 +526,7 @@ class ScienceSourceCheckpointTests(unittest.TestCase):
                 "items": [{"channel": "science", "count": 1}], "day": None, "instructions": ""}}), change=True)
         self.urls = ["https://www.usgs.gov/synthetic-a", "https://www.usgs.gov/synthetic-b"]
         self.domains = ["www.usgs.gov"]
-        self.good = [{"url": url, "status": "accessible", "text": "Test source. " * 40,
+        self.good = [{"url": url, "status": "accessible", "text": f"Test source {i}. " * 40,
                       "body_sha256": str(i + 1) * 64} for i, url in enumerate(self.urls)]
         self.failed = [self.good[0], {"url": self.urls[1], "status": "unavailable", "reason": "temporary"}]
 
@@ -787,12 +787,39 @@ class ScienceSourceCheckpointTests(unittest.TestCase):
         spend.chat.assert_not_called()
         spend.generate.assert_not_called()
 
+    def test_duplicate_visible_excerpt_does_not_freeze_new_inputs_or_rewrite_paid_ones(self):
+        from src.editorial_routerai import UnsafeToTest
+        from src.editorial_routerai_two_articles import json_bytes
+
+        duplicate = [self.good[0], {**self.good[1], "text": self.good[0]["text"].replace(" ", "   ")}]
+        session = self.session()
+        with patch("src.editorial_zen_executor.sources", return_value=duplicate) as fetch:
+            with self.assertRaisesRegex(UnsafeToTest, "science_distinct_sources_unconfirmed"):
+                session.source_records(self.urls, self.domains)
+            fetch.assert_called_once()
+        self.assertIsNone(session.read("inputs/sources.json"))
+        self.assertIsNone(session.read("science/sources.json"))
+        # An order which already paid for a draft keeps its exact original evidence.
+        session.save("inputs/sources.json", json_bytes(duplicate))
+        session.save("science/sources.json", json_bytes(duplicate))
+        session.save("requests/draft.json", b"fixture")
+        before = self.store.data.copy()
+        with patch("src.editorial_zen_executor.sources", side_effect=AssertionError("new lookup")):
+            self.assertEqual(self.session().source_records(self.urls, self.domains), duplicate)
+        self.assertEqual(self.store.data, before)
+
     def test_source_confirmation_must_be_in_the_window_the_writer_will_see(self):
         from src.editorial_review import distinct_science_bodies
 
         first, other = self.good
         self.assertTrue(distinct_science_bodies([first, first, other]))
         self.assertFalse(distinct_science_bodies([first, first, first, other]))
+        same = {**other, "text": first["text"]}
+        self.assertFalse(distinct_science_bodies([first, same]))
+        self.assertTrue(distinct_science_bodies([first, same, other]))
+        self.assertFalse(distinct_science_bodies([first, {**other, "text": " "}]))
+        for left, right in (("CO", "Co"), ("−10", "+10")):
+            self.assertTrue(distinct_science_bodies([{**first, "text": left}, {**other, "text": right}]))
 
     def test_legacy_failure_survives_recovery_before_and_after_a_stuck_input_write(self):
         from src.editorial_memory import digest
