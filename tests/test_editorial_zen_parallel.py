@@ -20,18 +20,48 @@ class ParallelRegression(unittest.TestCase):
         from tests.test_editorial_three_channels import ThreeChannelRegression
         self.assertEqual(ThreeChannelRegression.run_fixture(self, "private-batch"), "private batch verified")
 
+    def test_rehearsal_accepts_no_external_order_or_keys_and_returns_counts_only(self):
+        from pathlib import Path
+        import subprocess
+        import sys
+        import tempfile
+        from scripts.zen_private_batch_offline import BLOCKED, EXPECTED
+
+        main = Path(__file__).resolve().parents[1] / "scripts/zen_private_batch_offline.py"
+        with tempfile.TemporaryDirectory() as work:
+            env = dict(HOME=work, USERPROFILE=work, TMPDIR=work, TEMP=work, TMP=work)
+            if os.name == "nt":
+                env["SystemRoot"] = os.environ["SystemRoot"]
+            isolated = ["-I", "-B"]
+            for opts, flags, extra in (
+                    (["-B"], [], {}), (isolated + ["-O"], [], {}), (isolated, ["--live"], {}),
+                    (isolated, [], {"ROUTERAI_API_KEY": "forbidden"}),
+                    (isolated, [], {"GITHUB_TOKEN": "forbidden"}),
+                    (isolated, [], {"ZEN_CORE_PRODUCTION_ENABLED": "true"}), (isolated, [], {})):
+                r = subprocess.run([sys.executable, *opts, str(main), *flags], env={**env, **extra},
+                                   cwd=work, capture_output=True, timeout=175)
+                authorized = opts == isolated and not flags and not extra
+                self.assertEqual(r.returncode, 0 if authorized else 1)
+                self.assertEqual(r.stderr, b"")
+                self.assertEqual(json.loads(r.stdout), EXPECTED if authorized else BLOCKED)
+            self.assertFalse(os.listdir(work))
+
 
 def now():
     return int(time.time() * 1000)
 
 
-def approve(cloud, articles):
+def fixture_steps(article):
     steps = {"plan", "draft", "edit", "editorial_and_image_plan", "article_visual_review"}
     steps.update(f"image-{i:02d}-attempt-1-qas" for i in range(7))
+    if "/legends/" in article:
+        steps.update(f"image-{i:02d}-attempt-1" for i in range(7))
+    return frozenset(steps)
 
+
+def approve(cloud, articles):
     def grant(c, article):
-        extra = {f"image-{i:02d}-attempt-1" for i in range(7)} if "/legends/" in article else set()
-        return Grant(article, plan_hash(c.article_work(article)[0]), frozenset(steps | extra))
+        return Grant(article, plan_hash(c.article_work(article)[0]), fixture_steps(article))
 
     return cloud.access(lambda c: Approval(c.day(), Decimal("25"), tuple(grant(c, a) for a in articles)))
 
@@ -100,6 +130,71 @@ class Provider:
         return run_private_batch(self.fixture.cloud, "fixture", self.scope, **{**args, **overrides})
 
 
+def snapshots(stack, fixture):
+    # List a snapshot even while another lane adds a checkpoint.
+    def listing(name, *, require_complete=False):
+        assert require_complete
+        return [p for p in fixture.store.data.copy() if p.startswith(name) and "/" not in p[len(name):]]
+    stack.enter_context(patch.object(fixture.store, "list", side_effect=listing))
+
+
+def rehearse(Fixture, Store, job, channels):
+    """The only grant accepted here is this committed synthetic fixture."""
+    from datetime import datetime, timezone
+    from tests.test_editorial_zen_executor import Store as Memory
+
+    assert Store is Memory and job == "agent:01010101-1212-4242-a232-900090009000"
+    assert channels == ("cinema", "science", "legends")
+    fixed_time = datetime(2026, 1, 14, 12, tzinfo=timezone.utc)
+    # This pin was computed on the reviewed fixture, never on an incoming job.
+    pin = "fdc3d70e7a2db59bda71c76c32f2afa01fd0086382db576f60f22fa569a4a0e1"
+    review = "article_visual_review-length-retry"
+    articles = {ch: f"{job}/{ch}/1" for ch in channels}
+    scope = Approval("2026-01-14", Decimal("25"), tuple(
+        Grant(a, pin, fixture_steps(a) | ({review} if ch == "legends" else set()))
+        for ch, a in articles.items()))
+
+    class MemoryOnly(CloudCore):
+        def access(self, operation, **options):
+            assert type(self.store) is Memory
+            def fixture_only(c):
+                assert all(c.policy[k] is False for k in ("execution_enabled", "publication_enabled", "rss_enabled"))
+                # Simulate an authorized local worker without setting a live
+                # environment flag or changing the file or persisted settings.
+                c.policy = {**c.policy, "execution_enabled": True}
+                return operation(c)
+            return super().access(fixture_only, **options)
+
+    with ExitStack() as stack:
+        stack.enter_context(patch("time.time", return_value=fixed_time.timestamp()))
+        f = Fixture()
+        assert type(f.store) is Memory
+        f.cloud = MemoryOnly(f.store, clock=lambda: fixed_time)
+        f.bad_score = False
+        f.install(stack)
+        snapshots(stack, f)
+        provider = Provider(f, scope, channels)
+        provider.truncate = ("legends", "article_visual_review")
+        f.replies[review] = {"passed": True, "issues": [], "best_cover_slot": 0}
+        target = dict.fromkeys(articles.values(), "sealed")
+        assert provider.run() == target
+        assert provider.current is None and provider.claims == provider.closed
+        assert len(provider.claims) == provider.calls and set(provider.claims) == {
+            g.article + "/" + step for g in scope.grants for step in g.steps}
+        assert not any("/delivery/" in name or "telegram" in name for name in f.store.data)
+        frozen, count = dict(f.store.data), provider.calls
+        provider.barrier = None
+        assert provider.run() == target and frozen == f.store.data
+        manifests = {ch: json.loads(f.store.data["private-batches/" + digest(a) + "/manifest.json"])
+                     for ch, a in articles.items()}
+        return {"schema": "zen-core/private-rehearsal-v1", "synthetic": True,
+                "sealed": {ch: m["images"] for ch, m in manifests.items()},
+                "publicationAuthorized": any(m["publication_authorized"] for m in manifests.values()),
+                "parallelReaders": len(provider.readers), "simulatedCharges": count,
+                "authorizedReviewRetries": provider.closed.count(articles["legends"] + "/" + review),
+                "newCallsOnResume": provider.calls - count}
+
+
 def verify_batches(Fixture, job, channels):
     articles = {ch: f"{job}/{ch}/1" for ch in channels}
 
@@ -107,11 +202,7 @@ def verify_batches(Fixture, job, channels):
         f = Fixture()
         f.bad_score = False
         f.install(stack)
-        # List a snapshot even while another lane adds a checkpoint.
-        def listing(name, *, require_complete=False):
-            assert require_complete
-            return [p for p in f.store.data.copy() if p.startswith(name) and "/" not in p[len(name):]]
-        stack.enter_context(patch.object(f.store, "list", side_effect=listing))
+        snapshots(stack, f)
         stack.enter_context(patch.dict(os.environ, ZEN_CORE_PRODUCTION_ENABLED="true"))
         return f, Provider(f, approve(f.cloud, articles.values()), channels)
 
