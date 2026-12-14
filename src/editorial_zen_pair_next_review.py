@@ -33,6 +33,7 @@ TOPICS = (("long-period", "tides", "tidal range"),
           ("semidiurnal", "diurnal", "high tide"),
           ("bay", "shoreline", "shallow"),
           ("navigating", "coastal zone engineering"))
+_TIDE_CYCLE = re.compile(r"\b(semi[\s\u00ad\u2010-\u2015-]*)?diurnal\b", re.I)
 REVISION = "draft-source-revision-1"
 MODEL = "google/gemini-3.5-flash"
 NOTE = (" Правило точности: два прилива характерны для многих побережий, но не для всех. "
@@ -164,6 +165,16 @@ def _clips(records, windows, expected):
             prior = end
         visible = " … ".join(fragments)
         _check(len(visible) <= WRITER_EXCERPT and all(word in visible.casefold() for word in words))
+        # Test matches on the full page, but count only complete spans the
+        # author can see. A cut through "semidiurnal" cannot manufacture a
+        # second, diurnal regime. Nor may ellipses assemble a missing cause.
+        def shown(match):
+            return any(a <= match.start() and match.end() <= b for a, b in selected)
+
+        if i <= 2:
+            _check(any(shown(m) for m in _TIDE_CAUSE.finditer(text)))
+        if i == 3:
+            _check({bool(m[1]) for m in _TIDE_CYCLE.finditer(text) if shown(m)} == {True, False})
         lines.append(f"S{i} {url}\n{visible}")
     return "\n\n".join(lines)
 
