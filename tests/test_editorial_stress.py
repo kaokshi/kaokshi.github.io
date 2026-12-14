@@ -186,6 +186,12 @@ class Drills(unittest.TestCase):
             self.assertEqual(matched["sampleSize"], 6)
             self.assertFalse(matched["highCost"])
             self.assertEqual(matched["typicalMinutesLeft"], len(STAGES) - 1)
+            without_eta = {k: v for k, v in matched.items() if k != "typicalMinutesLeft"}
+            for revision, mode in enumerate(("manual", "autonomous", "semi_autonomous", "autonomous"), 1):
+                c.apply_mode("current", mode, revision)
+                before = c.db.total_changes
+                self.assertEqual(forecast(), without_eta)
+                self.assertEqual(c.db.total_changes, before)
 
         self.cloud.access(seed)
 
