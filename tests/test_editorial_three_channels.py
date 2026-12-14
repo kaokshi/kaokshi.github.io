@@ -741,6 +741,13 @@ if __name__ == "__main__":
     from tests.test_editorial_cinema_sources import ONE, jpg, private_entry
     from tests.test_editorial_zen_executor import Store
 
+    if sys.argv[1:] == ["private-batch"]:
+        from tests.test_editorial_zen_parallel import verify_batches
+        verify_batches(Fixture, JOB, CHANNELS)
+        assert not forbidden
+        print("private batch verified")
+        sys.exit(0)
+
     if sys.argv[1:] == ["package-replay"]:
         verify_package_replay()
         assert not forbidden
