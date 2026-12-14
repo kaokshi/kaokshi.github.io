@@ -781,6 +781,24 @@ class CommonsThumbnailTests(unittest.TestCase):
 
         return list(commons_stills(ONE, fetch)), attempts
 
+    def test_only_visible_description_can_confirm_a_frame_before_download(self):
+        title, year = ONE["original_title"], ONE["year"]
+        good = f"Film still from {title} ({year})"
+        labels = (f"<template>{good}</template>", f"<script>Film still from</script> {title} ({year})",
+                  f"Film still from <span hidden>{title}</span> ({year})",
+                  f'Film still from {title} <span aria-hidden="true">({year})</span>',
+                  f"<span hidden>Poster</span>{good}", good, good,
+                  f"<p>Film still from <i>{title}</i> ({year})</p>")
+        rows = [thumbnail(ONE, n) for n in range(len(labels))]
+        for row, text in zip(rows, labels):
+            row["imageinfo"][0]["extmetadata"]["ImageDescription"]["value"] = text
+        rows[5]["imageinfo"][0]["extmetadata"]["Restrictions"] = {"value": "<span hidden>Limited use</span>"}
+        rows[6]["imageinfo"][0]["extmetadata"]["Credit"] = {"value": "<span hidden>All rights reserved</span>"}
+        visible = rows[-1]["imageinfo"][0]["thumburl"]
+        accepted, attempts = self.collect(rows, {visible: jpg(8)})
+        self.assertEqual(attempts, [visible])
+        self.assertEqual([row["scene"] for row, _ in accepted], [good])
+
     def test_science_rejects_other_file_metadata_before_scoring_or_a_paid_replan(self):
         from src import editorial_routerai_two_articles as pipeline
 

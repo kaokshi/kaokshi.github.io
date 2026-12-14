@@ -14,7 +14,7 @@ from . import editorial_commons_images as commons
 from .editorial_cinema import (COMMONS_DOMAINS, CinemaAssets, eligible_year, prepare_fresh_stills, press_scene_candidate,
                                read_cinema_index, recent_releases, registered_press_ids, registered_stills,
                                reviewed_source, still_title_consistent)
-from .editorial_cinema_press import searchlight_stills
+from .editorial_cinema_press import _visible_markup, searchlight_stills
 from .editorial_http import Blocked, ProviderError, check_url, request
 from .editorial_images import LICENSES, NONPHOTO, RESTRICTED, decode_candidate
 from .editorial_memory import digest
@@ -96,6 +96,15 @@ def _matching_original(hit):
         return False
 
 
+def visible_still_description(value):
+    if not isinstance(value, str):
+        return ""
+    try:
+        return commons.plain(_visible_markup(value[:12000]))
+    except ValueError:
+        return ""
+
+
 def commons_stills(film, fetch):
     """Search Commons Structured Data by depicts, not an ambiguous title.
     Require positive description evidence as P180 also returns non-scene art."""
@@ -104,10 +113,16 @@ def commons_stills(film, fetch):
     if not title or not re.fullmatch(r"Q[1-9][0-9]*", qid) or not eligible_year(film["year"]):
         return
     query = "haswbstatement:P180=" + qid + " filetype:bitmap"
-    hits = commons.search(query, limit=24, opener=lambda req, timeout: io.BytesIO(
-        fetch(req.full_url, ("commons.wikimedia.org",), timeout=8, limit=3_000_000)))
+    hits = commons.search(query, limit=24, description_reader=visible_still_description,
+                          opener=lambda req, timeout: io.BytesIO(
+                              fetch(req.full_url, ("commons.wikimedia.org",), timeout=8, limit=3_000_000)))
     seen, attempted, decoded_pages = set(), set(), set()
     fallback = []
+
+    def describes_film(label):
+        return (" " + title + " " in " " + cinema_search_key(label) + " "
+                and still_title_consistent(title, label, film["year"])
+                and re.search(rf"\b{film['year']}\b", label) and MARKER.search(label))
 
     def candidates():
         # Keep every existing first-choice opportunity under the shared URL
@@ -122,13 +137,17 @@ def commons_stills(film, fetch):
     for hit, url in candidates():
         if len(attempted) >= MAX_CANDIDATES:
             break
-        description = hit["description"]
-        meta = " ".join((hit["title"], description, hit["categories"]))
+        description = hit["visible_description"]
+        original = hit["description"]
+        meta = " ".join((hit["title"], original, hit["categories"]))
+        # Visibility is an additional requirement, not a way to erase a
+        # contradictory title or an exclusion present in the full metadata.
+        if description != original:
+            if not describes_film(original):
+                continue
+            meta += " " + description
         terms = hit["license_url"].replace("http://", "https://").removesuffix("/deed.en").rstrip("/") + "/"
-        if (" " + title + " " not in " " + cinema_search_key(description) + " "
-                or not still_title_consistent(title, description, film["year"])
-                or not re.search(rf"\b{film['year']}\b", description)
-                or not MARKER.search(description) or EXCLUDE.search(meta) or NONPHOTO.search(meta)
+        if (not describes_film(description) or EXCLUDE.search(meta) or NONPHOTO.search(meta)
                 or not press_scene_candidate(url, meta) or hit["restrictions"]
                 or not hit["artist"] or RESTRICTED.search(hit["credit"])
                 or LICENSES.get(hit["license_claimed"]) != terms):
