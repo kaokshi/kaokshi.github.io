@@ -10,10 +10,12 @@ import time
 import urllib.request
 from urllib.error import HTTPError
 from urllib.parse import urlsplit
+from src.editorial_plan_contract import checkpoint_record
 from src.editorial_zen_transport import bridge_opener
 from src.editorial_zen_core import CoreBlocked
 
 
+PAGE_LIMIT = 20
 # Match the worker's ASCII cursor alphabet, including its 15 timestamp digits.
 CURSOR = re.compile(r"production:index:[0-9]{15}:[-a-zA-Z0-9:]{1,120}")
 
@@ -82,7 +84,7 @@ def pull(endpoint, secret, job_id):
         data = response.read(16385)
         if len(data) > 16384:
             raise ValueError("intake_too_large")
-        return json.loads(data)
+        return checkpoint_record(data, "unsafe_intake_envelope")
 
 
 def build_receipt(core, job_id, observed_at=None, command_id=None, *, production=False):
@@ -141,7 +143,7 @@ def push_receipt(endpoint, secret, receipt):
                                               "Content-Type": "application/json"}, method="POST")
     with bridge_opener().open(request, timeout=15) as response:
         raw = response.read(1025)
-        if len(raw) > 1024 or json.loads(raw).get("accepted") is not True:
+        if len(raw) > 1024 or checkpoint_record(raw, "receipt_not_confirmed").get("accepted") is not True:
             raise ValueError("receipt_not_confirmed")
 
 
@@ -161,14 +163,14 @@ def discover(endpoint, secret, cursor=None):
         raw = response.read(8193)
         if len(raw) > 8192:
             raise ValueError("queue_response_too_large")
-        row = json.loads(raw)
-    if (not isinstance(row, dict) or row.get("schema") != "zen-core/queue-v1" or "nextCursor" not in row
+        row = checkpoint_record(raw, "invalid_queue_response")
+    if (row.get("schema") != "zen-core/queue-v1" or "nextCursor" not in row
             or row.get("mode") != "intents_only" or type(row.get("stopped")) is not bool
             or any(row.get(k) is not False for k in ("executionEnabled", "publicationAuthorized", "rssEnabled"))):
         raise ValueError("unsafe_queue_response")
     ids = row.get("ids")
     nxt = row.get("nextCursor")
-    if (not isinstance(ids, list) or len(ids) > 20
+    if (not isinstance(ids, list) or len(ids) > PAGE_LIMIT
             or any(not isinstance(i, str) or not re.fullmatch(r"[-a-zA-Z0-9:]{1,120}", i) for i in ids)
             or len(set(ids)) != len(ids) or row["stopped"] and (ids or nxt is not None)):
         raise ValueError("invalid_queue_response")

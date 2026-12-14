@@ -10,7 +10,8 @@ import re
 import sys
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from intake_client import CURSOR, drain
+from intake_client import CURSOR, PAGE_LIMIT, drain
+from src.editorial_plan_contract import checkpoint_record
 from src.editorial_zen_cloud import CloudCore, GitHubStore, STATE
 from src.editorial_zen_core import CoreBlocked
 
@@ -20,13 +21,10 @@ CHECKPOINT = "intake-runner.json"
 def validate_checkpoint(raw):
     if raw is None:
         return None
-    if len(raw) > 2048:
+    if not isinstance(raw, (str, bytes, bytearray)) or len(raw) > 2048:
         raise CoreBlocked("intake_checkpoint_invalid")
-    try:
-        row = json.loads(raw)
-    except (ValueError, UnicodeError):
-        raise CoreBlocked("intake_checkpoint_invalid") from None
-    if (not isinstance(row, dict) or set(row) != {"schema", "cursor"}
+    row = checkpoint_record(raw, "intake_checkpoint_invalid")
+    if (set(row) != {"schema", "cursor"}
             or row["schema"] != "zen-core/intake-runner-v1"
             or row["cursor"] is not None and (not isinstance(row["cursor"], str) or not CURSOR.fullmatch(row["cursor"]))):
         raise CoreBlocked("intake_checkpoint_invalid")
@@ -48,6 +46,11 @@ def cycle(store, endpoint, secret, *, consume=partial(drain, enforce_future_mode
     raw, previous = store.read(CHECKPOINT)
     cursor = validate_checkpoint(raw)
     result = consume(core, endpoint, secret, max_pages=max_pages, cursor=cursor)
+    # An invalid completion summary must not advance (or clear) a valid cursor.
+    if (not isinstance(result, dict) or "nextCursor" not in result
+            or any(type(result.get(k)) is not int or result[k] < 0 for k in ("delivered", "skipped"))
+            or result["delivered"] + result["skipped"] > max_pages * PAGE_LIMIT):
+        raise CoreBlocked("intake_result_invalid")
     nxt = result["nextCursor"]
     if nxt is not None and (not isinstance(nxt, str) or not CURSOR.fullmatch(nxt) or cursor is not None and nxt <= cursor):
         raise CoreBlocked("intake_checkpoint_invalid")
