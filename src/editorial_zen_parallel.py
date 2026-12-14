@@ -19,7 +19,7 @@ from .editorial_routerai import UnsafeToTest
 from .editorial_routerai_receipts import decode_evidence, recorded_cost, verified_reply
 from .editorial_zen_cloud import GitHubStore
 from .editorial_zen_core import STAGES, CoreBlocked, amount, validate_editorial_settings
-from .editorial_zen_dispatch import dispatch_one
+from .editorial_zen_dispatch import dispatch_one, select_stage
 from .editorial_zen_executor import execute
 
 
@@ -30,6 +30,16 @@ LOCAL_FAILURES = frozenset({
     "quality_gate_incomplete", "image_decision_ambiguous", "image_semantic_review_rejected",
     "cinema_verified_stills_unavailable", "verified_photo_unavailable", "qwen_text_or_source_qa_failed",
 })
+# Only article-local source failures on a durably blocked plan. An exception
+# string alone never proves that the ledger, controls and other lanes are safe.
+SOURCE_HOLDS = {
+    "cinema_review_title_outside_excerpt": "cinema",
+    "cinema_review_excerpt_duplicate": "cinema",
+    "cinema_review_source_depth_missing": "cinema",
+    "film_independent_source_unavailable": "cinema",
+    "science_distinct_sources_unconfirmed": "science",
+    "science_primary_sources_unavailable": "science",
+}
 SHARED_REASONS = frozenset({
     "batch_account_not_clear", "batch_budget_exhausted", "batch_close_unverified",
     "batch_unsettled", "batch_scope_changed", "batch_headroom_unverified",
@@ -402,6 +412,20 @@ class _Lane:
         following = STAGES[STAGES.index(target) + 1:]
         require(stage == (following[0] if following else None), "batch_stage_not_completed")
 
+    def dispatch(self, article):
+        try:
+            return dispatch_one(self, article, self.batch.token, guard=self.guard, execute=self.attempt)
+        except (CoreBlocked, Blocked, UnsafeToTest) as exc:
+            # Execute persists the blocker before propagating it. Re-read only
+            # the selector, never dispatch again or clear an existing hold.
+            if SOURCE_HOLDS.get(str(exc)) != article.split("/")[1]:
+                raise
+            self.batch.active()
+            step = self.access(lambda c: select_stage(c, article))
+            if step.get("status") != "blocked" or step.get("recovery", {}).get("reason") != str(exc):
+                raise
+            return step
+
     def run(self):
         with localcontext() as ctx:
             ctx.prec = 64
@@ -409,7 +433,7 @@ class _Lane:
                 article = self.grant.article
                 for _ in range(len(STAGES) + 1):
                     self.batch.active()
-                    step = dispatch_one(self, article, self.batch.token, guard=self.guard, execute=self.attempt)
+                    step = self.dispatch(article)
                     if step["status"] == "complete":
                         self.store.check_seal(article)
                         return "sealed"
@@ -420,6 +444,14 @@ class _Lane:
                             # Surface the same allowlisted stop as the first run.
                             # Never convert a shared hold to an article-local skip.
                             raise CoreBlocked(reason)
+                        if reason in SOURCE_HOLDS:
+                            state = step["recovery"]
+                            require(article.split("/")[1] == SOURCE_HOLDS[reason]
+                                    and state.get("stage") == "plan"
+                                    and state.get("modeRevision") == self.revision and state.get("status") == "blocked"
+                                    and not any((self.pending, self.owns_payer, self.claimed, self.armed, self.sent)),
+                                    "batch_recovery_required")
+                            return reason
                         require(reason in LOCAL_FAILURES, "batch_recovery_required")
                         return reason
                     require(step["status"] == "attempt_finished")
