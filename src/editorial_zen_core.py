@@ -58,8 +58,18 @@ def _check_spend_article(request_id, article):
         raise CoreBlocked("ledger_operation_mismatch")
 
 
+def _image_phash(row):
+    # The producer stores str(imagehash.phash(image)): 64 bits, including
+    # leading zeros. Bare int(..., 16) also accepts signs and truncated hashes.
+    value = row.get("perceptual_hash") if isinstance(row, dict) else None
+    if not isinstance(value, str) or not re.fullmatch(r"[a-fA-F0-9]{16}", value):
+        raise ValueError("image_perceptual_hash_invalid")
+    return value
+
+
 def image_evidence(row):
     """The full, immutable registration shared by admission and recovery."""
+    _image_phash(row)
     fields = ("sha256", "original_sha256", "perceptual_hash", "match_model", "image_embedding")
     return json.dumps({key: row[key] for key in fields}, sort_keys=True)
 
@@ -369,7 +379,10 @@ class Core:
 
         if type(slot) is not int or not 0 <= slot <= 7:
             raise CoreBlocked("invalid_image_slot")
-        encoded = image_evidence(row)
+        try:
+            encoded = image_evidence(row)
+        except (ValueError, KeyError, TypeError, RecursionError):
+            raise CoreBlocked("image_evidence_invalid") from None
         with self.db:
             self.db.execute("BEGIN IMMEDIATE")
             stages = self.check_stage(article, "images")
@@ -381,9 +394,18 @@ class Core:
                 return
             if json.loads(stages.get("images", "{}")).get("status") == "passed":
                 raise CoreBlocked("stage_already_passed")
-            others = [json.loads(r[0]) for r in self.db.execute("SELECT evidence FROM images")]
-            hashes = [(r[key], r["perceptual_hash"]) for r in others for key in ("sha256", "original_sha256")]
-            vectors = [r["image_embedding"] for r in others if r["match_model"] == row["match_model"]]
+            hashes, vectors = [], []
+            try:
+                # A damaged older entry is not permission to skip that image
+                # or silently rebuild its evidence during a new registration.
+                for (raw,) in self.db.execute("SELECT evidence FROM images"):
+                    saved = json.loads(raw)
+                    phash = _image_phash(saved)
+                    hashes.extend(((saved["sha256"], phash), (saved["original_sha256"], phash)))
+                    if saved["match_model"] == row["match_model"]:
+                        vectors.append(saved["image_embedding"])
+            except (ValueError, KeyError, TypeError, RecursionError):
+                raise CoreBlocked("image_evidence_invalid") from None
             reason = duplicate_reason(row["sha256"], row["original_sha256"], row["perceptual_hash"],
                                       row["image_embedding"], hashes, vectors)
             if reason:

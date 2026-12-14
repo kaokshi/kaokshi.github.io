@@ -90,6 +90,40 @@ class CoreTest(unittest.TestCase):
         with self.assertRaisesRegex(CoreBlocked, "already_passed"):
             self.core.reserve_call("approved", article, "images", "missing_image", "2", slot=5)
 
+    def test_a_bad_first_phash_cannot_poison_later_registrations(self):
+        article = self.started()
+        row = {"sha256": "a" * 64, "original_sha256": "b" * 64,
+               "perceptual_hash": "0000ABCDEF123456", "match_model": "fixture", "image_embedding": []}
+        for broken in (None, [], 123, True, "", "f", "-000000000000001", "0" * 15, "g" * 16,
+                       "a" * 17, " 000000000000001", "0x00000000000000", "1" * 16 + "\n"):
+            with self.subTest(broken=broken), self.assertRaisesRegex(CoreBlocked, "image_evidence_invalid"):
+                self.core.register_image(article, 0, {**row, "perceptual_hash": broken})
+        self.assertEqual(self.core.db.execute("SELECT COUNT(*) FROM images").fetchone()[0], 0)
+        self.core.register_image(article, 0, row)
+        self.core.register_image(article, 0, row)
+        self.assertEqual(self.core.db.execute("SELECT evidence FROM images").fetchone()[0],
+                         json.dumps(row, sort_keys=True))
+        for distance in (6, 7):
+            phash = int(row["perceptual_hash"], 16) ^ ((1 << distance) - 1)
+            other = {**row, "sha256": "c" * 64, "original_sha256": "d" * 64, "perceptual_hash": f"{phash:016x}"}
+            if distance == 6:
+                with self.assertRaisesRegex(CoreBlocked, "image_duplicate"):
+                    self.core.register_image(article, 1, other)
+            else:
+                self.core.register_image(article, 1, other)
+
+    def test_bad_historical_phash_blocks_instead_of_skipping_or_rewriting_history(self):
+        article = self.started()
+        row = {"sha256": "a" * 64, "original_sha256": "b" * 64,
+               "perceptual_hash": "1" * 16, "match_model": "fixture", "image_embedding": []}
+        old = json.dumps({**row, "perceptual_hash": "bad"}, sort_keys=True)
+        with patch("src.editorial_zen_core.image_evidence", return_value=old):
+            self.core.register_image(article, 0, row)
+        other = {**row, "sha256": "c" * 64, "original_sha256": "d" * 64, "perceptual_hash": "c" * 16}
+        with self.assertRaisesRegex(CoreBlocked, "image_evidence_invalid"):
+            self.core.register_image(article, 1, other)
+        self.assertEqual([r[0] for r in self.core.db.execute("SELECT evidence FROM images")], [old])
+
     def test_other_worker_cannot_reserve_a_correction_once_the_slot_is_registered(self):
         article = self.started()
         other = Core(self.path, clock=lambda: self.now)
