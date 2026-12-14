@@ -38,7 +38,7 @@ from src.editorial_channels import CHANNEL_KEYS
 from src.editorial_dzen_feed import MIN_IMAGE_WIDTH, jpeg_size
 from src.editorial_length import check_length
 from src.editorial_image_provenance import image_source, image_record, audit as provenance_audit, ProvenanceError
-from src.editorial_memory import digest
+from src.editorial_memory import digest, install_new_file
 from src.editorial_manifest import delivery_hashes
 from src.editorial_plan_contract import checkpoint_record
 from src.editorial_review import canonical, is_working_heading, is_working_paragraph
@@ -332,12 +332,13 @@ def public_article(store, article_id, *, owner_approved=False, publish_at=None):
 def write_once(path, raw):
     """Expose complete bytes only; another writer never loses its file."""
     path.parent.mkdir(parents=True, exist_ok=True)
-    with NamedTemporaryFile(dir=path.parent, prefix=".tmp-", delete=False) as handle:
-        temp = Path(handle.name)
-        handle.write(raw)
+    handle = NamedTemporaryFile(dir=path.parent, prefix=".tmp-", delete=False)
+    temp = Path(handle.name)
     try:
+        with handle:
+            handle.write(raw)
         try:
-            path.hardlink_to(temp)
+            install_new_file(temp, path)
         except FileExistsError:
             if path.read_bytes() != raw:
                 raise PublishBlocked("existing_release_conflict") from None

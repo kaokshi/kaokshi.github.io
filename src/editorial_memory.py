@@ -40,6 +40,19 @@ def read_json(path, default=None):
     return json.loads(path.read_text(encoding="utf-8"))
 
 
+def install_new_file(staged, target):
+    """Expose a complete file on the same volume without replacing any winner.
+
+    The caller cleans up the staging path if it still exists.
+    """
+    if os.name == "nt":
+        # Windows rename refuses an existing destination, even where hard
+        # links are disabled. POSIX rename would overwrite another writer.
+        os.rename(staged, target)
+    else:
+        os.link(staged, target)
+
+
 def write(path, data):
     path.parent.mkdir(parents=True, exist_ok=True)
     temp = path.with_name(path.name + "." + uuid4().hex + ".tmp")

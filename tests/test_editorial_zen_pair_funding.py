@@ -78,6 +78,50 @@ class WalletTest(unittest.TestCase):
             with self.assertRaises(CoreBlocked):
                 self.observation(credits_raw=raw)
 
+    def test_receipt_identity_survives_repinning(self):
+        # Synthetic independent runs can share prices and model names.
+        files = {}
+        for i, key in enumerate(("t1-X", "t2-X")):
+            identity = dict(scene=key[:2], label=key[-1], model="fixture", run=str(i),
+                            scope="test", base="a", commit=str(i), referenceSha256="b", maxRub="20")
+            files[key + "-claim.json"] = json_bytes(dict(identity, quoteRub="7"))
+            files[key + "-billing.json"] = json_bytes(dict(
+                identity, quotedRub="7", costRub="4", generationId=f"fixture-{i}"))
+
+        def verify(rows):
+            return benchmark_exposure(rows, self.fingerprint(rows), 20)
+
+        self.assertEqual(verify(files).settled, 8)
+        self.assertEqual(verify(dict(reversed(files.items()))).settled, 8)
+        with self.assertRaises(CoreBlocked):
+            verify({**files, "t3-X-claim.json": json_bytes({"quoteRub": "1"})})
+        name = "t2-X-billing.json"
+        for field in (*identity, "generationId"):
+            for value in (None, "unexpected" if field != "generationId" else "fixture-0"):
+                with self.subTest(field=field, value=value), self.assertRaises(CoreBlocked):
+                    bill = json.loads(files[name])
+                    if value is None:
+                        del bill[field]
+                    else:
+                        bill[field] = value
+                    verify({**files, name: json_bytes(bill)})
+
+    def test_impossible_grid_is_not_a_complete_inventory(self):
+        for key in ("t3-W", "u3-Y"):
+            rows = {**self.files, key + "-claim.json": json_bytes({"quoteRub": "1"})}
+            with self.subTest(key=key), self.assertRaises(CoreBlocked):
+                benchmark_exposure(rows, self.fingerprint(rows), 40)
+
+    def test_malformed_provider_data_fails_closed(self):
+        for data in (dict(day="2026-02-29"), dict(day="0000-01-01"),
+                     dict(credits_raw=b'{"data":{"credits":1e9999999999999999999999}}'),
+                     dict(mcp_raw=json.dumps({"content": [{"type": "text", "text": "\ud800"}]}).encode()),
+                     dict(key_raw=json_bytes({"data": {**self.key, "error": "failed"}})),
+                     dict(credits_raw=b'{"data":{"credits":175.187,"isError":true}}')):
+            with self.subTest(data=data), self.assertRaises(CoreBlocked):
+                self.observation(**data)
+        self.assertEqual(self.observation(day="2028-02-29").wallet.day, "2028-02-29")
+
     def test_missing_identity_or_invalid_prior_amount_is_not_coverage(self):
         sample = benchmark_exposure(self.files, self.pin, "40")
         for row in (replace(sample, evidence_sha256=""), replace(sample, settled=Decimal("-1")),
@@ -90,6 +134,7 @@ class WalletTest(unittest.TestCase):
         for row in ({"content": content}, {"content": content, "structuredContent": self.account}):
             self.assertEqual(self.observation(mcp_raw=json_bytes(row)), self.observation())
         for row in ({"isError": True, "content": content}, {"content": content * 2},
+                    {"structuredContent": None, "content": content},
                     {"structuredContent": {**self.account, "balance_rub": "176"}, "content": content}):
             with self.assertRaises(CoreBlocked):
                 self.observation(mcp_raw=json_bytes(row))

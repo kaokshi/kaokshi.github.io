@@ -662,6 +662,31 @@ class PublishTest(unittest.TestCase):
             with self.assertRaises(CoreBlocked):
                 classify("assistant-semantic-recheck-1", "brain")
 
+    def test_concurrent_writers_preserve_one_complete_file(self):
+        from concurrent.futures import ThreadPoolExecutor
+        from threading import Barrier
+
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "fixture.bin"
+            start = Barrier(2)
+
+            def save(raw):
+                start.wait(timeout=10)
+                try:
+                    publish.write_once(path, raw)
+                except publish.PublishBlocked as exc:
+                    self.assertEqual(str(exc), "existing_release_conflict")
+                    return None
+                return raw
+
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                results = list(pool.map(save, [b"A" * 8192, b"B" * 8192]))
+            self.assertEqual(results.count(None), 1)
+            winner = path.read_bytes()
+            self.assertIn(winner, results)
+            publish.write_once(path, winner)
+            self.assertEqual(list(path.parent.iterdir()), [path])
+
     def test_release_is_not_written_on_partial_image_upload(self):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)

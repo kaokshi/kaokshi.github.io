@@ -89,7 +89,7 @@ def reviewed_layout(blocks, rows, channel, article, facts, *, release=False, exp
     return image_blocks
 
 
-def preflight(article_id, word, report_bytes, rows, image_bytes, *, release=False):
+def preflight(article_id, word, report_bytes, rows, image_bytes, *, release=False, title_sha256=None):
     """Validate a single fresh package; callers must obtain all bytes privately.
 
     The result is a non-authorizing preview and an integrity record, not proof
@@ -132,6 +132,9 @@ def preflight(article_id, word, report_bytes, rows, image_bytes, *, release=Fals
         with ZipFile(io.BytesIO(transfer_zip(word, len(rows), channel=channel))) as archive:
             blocks = json.loads(archive.read("manifest.json"))["blocks"]
             image_blocks = reviewed_layout(blocks, rows, channel, article, report["facts"], release=release)
+            # The canonical prose digest excludes the headline.
+            if title_sha256 is not None and digest(blocks[0]["text"]) != title_sha256:
+                raise PreflightBlocked("article_title_mismatch")
             if any(digest(archive.read(b["file"])) != b["sha256"] for b in image_blocks):
                 raise PreflightBlocked("embedded_image_mismatch")
         feed = rss_article(word, len(rows), channel, rows, namespace=digest(article_id))
@@ -183,7 +186,7 @@ def inspect_private(store, article_id, quality_sha256):
                for name in names) or len(set(names)) != count:
             raise PreflightBlocked("image_filename_invalid")
         images = [read(f"{channel}/images/{name}") for name in names]
-        result = preflight(article_id, word, report, rows, images)
+        result = preflight(article_id, word, report, rows, images, title_sha256=manifest.get("title_sha256"))
         if visible is not None and visible != result["text_sha256"]:
             raise PreflightBlocked("private_manifest_mismatch")
         result["source_markdown_sha256"] = source_hash

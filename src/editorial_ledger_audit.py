@@ -9,7 +9,7 @@ from pathlib import Path
 import sqlite3
 from tempfile import TemporaryDirectory
 
-from .editorial_memory import digest
+from .editorial_memory import digest, install_new_file
 from .editorial_zen_core import Core, CoreBlocked, amount
 from .editorial_zen_finance_recovery import audit
 
@@ -53,7 +53,7 @@ def verified_backup(source, directory):
             staged = Path(tmp) / "snapshot.sqlite"
             copy_verified(source, staged, sha)
             try:
-                os.link(staged, target)
+                install_new_file(staged, target)
             except FileExistsError:
                 pass
         copy_verified(target, Path(tmp) / "restored.sqlite", sha)

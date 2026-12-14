@@ -53,6 +53,12 @@ class ThreeChannelRegression(unittest.TestCase):
 
 def install_isolation():
     forbidden = []
+    if os.name == "nt":
+        # NumPy queries platform.machine() lazily during image checks. Prime
+        # the Windows uname cache without reading the host or allowing sockets.
+        import platform
+        with patch("socket.gethostname", return_value="offline"):
+            platform.uname()
 
     def guard(event, args):
         if event.startswith("socket.") or event in {
