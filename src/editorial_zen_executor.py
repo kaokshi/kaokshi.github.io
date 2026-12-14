@@ -316,47 +316,67 @@ class MeteredRouter(Spend):
                     and all(different(raw) for raw in session.registered_images.values()))
         return False
 
-    def _package_receipts(self):
+    def _package_receipts(self, *, science_review=None):
         session = self.session
         invalid = "package_receipt_invalid"
+        scoped = science_review is not None
+        if scoped:
+            # This argument is NOT wired to the constructor or dispatcher.
+            # Only the future explicit no-spend package route may supply it.
+            from .editorial_science_package_scope import SciencePackageScope, STEMS as revision_steps
+            from .editorial_science_draft_revision_review import STAGE as revision_stage
+            if type(science_review) is not SciencePackageScope or self.package_only is not True:
+                raise CoreBlocked(invalid)
 
         def settled(core):
             plan, stage = core.article_work(session.article)
             if stage != "package" or plan != session.plan:
                 raise CoreBlocked("package_article_changed")
-            return list(core.db.execute(
+            witness = science_review.inspect(core, session) if scoped else None
+            rows = list(core.db.execute(
                 "SELECT s.*, b.evidence_sha, b.maximum FROM spend s LEFT JOIN bounded_uncertain_charges b "
                 "ON b.request=s.id WHERE s.article=?", (session.article,)))
+            return rows, witness
 
         if not isinstance(getattr(session, "package_requests", None), frozenset):
             raise CoreBlocked(invalid)
         if (len(session.registered_images) not in (7, 8)
                 or set(session.registered_images) != set(range(len(session.registered_images)))):
             raise CoreBlocked("image_slots_incomplete")
-        rows = session.core.access(settled)
+        rows, witness = (session.core.access(settled, expected_revision=science_review.ledger)
+                         if scoped else session.core.access(settled))
         expected = {name.removeprefix("requests/").split(".", 1)[0] for name in session.package_requests
                     if _required_replies(name) is not None}
+        if witness is not None:
+            expected.add(revision_stage)
         if not {session.article + "/" + step for step in expected} <= {row["id"] for row in rows}:
             raise CoreBlocked(invalid)
         proofs = {}
         for row in rows:
             operation = row["id"]
             step = operation.rsplit("/", 1)[-1]
-            for role in ("brain", "draft", "edit", "image"):
-                try:
-                    phase, reason, slot = classify(step, role)
-                    break
-                except CoreBlocked:
-                    continue
+            if witness is not None and step == revision_stage:
+                if operation != witness.article + "/" + revision_stage:
+                    raise CoreBlocked(invalid)
+                role, phase, reason, slot = "draft", "draft", "new_article", None
             else:
-                raise CoreBlocked(invalid)
+                for role in ("brain", "draft", "edit", "image"):
+                    try:
+                        phase, reason, slot = classify(step, role)
+                        break
+                    except CoreBlocked:
+                        continue
+                else:
+                    raise CoreBlocked(invalid)
             if (operation != session.article + "/" + step or
                     (phase, reason, slot) != (row["stage"], row["reason"], row["slot"])):
                 raise CoreBlocked(invalid)
             if role == "brain" and "visual_plan" in self.models and phase != "plan":
                 role = "visual_plan"
             key = "requests/" + step
-            raw = session.read(key + ".json")
+            pinned_revision_receipt = witness is not None and step in revision_steps
+            raw = (session._science_revision_bytes(key + ".json") if pinned_revision_receipt
+                   else session.read(key + ".json"))
             if row["actual"] is None:
                 if (raw is not None or not re.fullmatch(r"[a-f0-9]{64}", str(row["evidence_sha"]))
                         or money(row["maximum"]) > money(row["main"]) + money(row["reserve"])
@@ -365,15 +385,23 @@ class MeteredRouter(Spend):
                 continue
             if step not in expected or raw is None:
                 raise CoreBlocked("package_required_reply_missing")
-            actual = self._package_cost(role, operation, key, raw)
+            if pinned_revision_receipt:
+                receipt = session._science_revision_bytes(key + ".generation.json")
+                witness.check_bytes(step, raw, receipt)
+                actual = self._package_cost(role, operation, key, raw, generation_receipt=receipt)
+            else:
+                actual = self._package_cost(role, operation, key, raw)
             if money(row["actual"]) != actual or money(row["main"]) + money(row["reserve"]) != actual:
                 raise CoreBlocked(invalid)
             proofs[step] = digest(raw)
-        if not {*ARTICLE_REPLIES, "article_visual_review"} <= proofs.keys():
+        required = {*ARTICLE_REPLIES, "article_visual_review"}
+        if witness is not None:
+            required.add(revision_stage)
+        if not required <= proofs.keys():
             raise CoreBlocked("package_required_reply_missing")
         return proofs
 
-    def _package_cost(self, role, operation, key, raw):
+    def _package_cost(self, role, operation, key, raw, *, generation_receipt=None):
         session = self.session
         model = self.models[role]
         invalid = "package_receipt_invalid"
@@ -382,7 +410,8 @@ class MeteredRouter(Spend):
         if not isinstance(fingerprint, str) or not re.fullmatch("[a-f0-9]{64}", fingerprint):
             raise CoreBlocked(invalid)
         if self.providers.get(role) == "claudy":
-            if reply.get("provider") != "claudy" or key + ".generation.json" in session.package_requests:
+            if (generation_receipt is not None or reply.get("provider") != "claudy"
+                    or key + ".generation.json" in session.package_requests):
                 raise CoreBlocked(invalid)
             before, after = (session.read(key + ".claudy-" + moment + ".json") for moment in ("before", "after"))
             bound = money(checkpoint_record(before, invalid).get("boundRub"))
@@ -396,7 +425,7 @@ class MeteredRouter(Spend):
             if any(key + ".claudy-" + label + ".json" in session.package_requests
                    for label in ("before", "after", "settlement")):
                 raise CoreBlocked(invalid)
-            receipt = session.read(key + ".generation.json")
+            receipt = generation_receipt if generation_receipt is not None else session.read(key + ".generation.json")
             if receipt is not None:
                 checkpoint_record(receipt, invalid)
             if not verified_reply(reply, receipt, operation, model, fingerprint):
@@ -956,6 +985,48 @@ class Session:
             self._checkpoint_reads[name] = raw
         self._remember_media(name, raw)
         return raw
+
+    def _science_revision_bytes(self, name):
+        """Read only known science-lineage artifacts, bypassing normal replay cache."""
+        from .editorial_science_package_scope import NAMES
+        from .editorial_zen_cloud import blob_sha
+
+        if (self.channel != "science"
+                or not (name in {"requests/" + key for key in NAMES}
+                        or name == "inputs/editorial-selection.json"
+                        or name == "science/qwen-visual-plan.json"
+                        or re.fullmatch(r"science/deepseek-(?:edited|audit-correction-[2-5])\.md", name)
+                        or re.fullmatch(r"quality/[a-f0-9]{64}\.json", name)
+                        or re.fullmatch(r"reports/[a-f0-9]{64}/science/text-qa\.json", name))):
+            raise CoreBlocked("science_revision_read_scope_invalid")
+        raw, revision = self.core.store.read(self.prefix + name)
+        if not isinstance(raw, bytes) or len(raw) > 2_000_000 or blob_sha(raw) != revision:
+            raise CoreBlocked("science_revision_read_scope_invalid")
+        return raw
+
+    def read_scoped_science_draft(self, *, selection, ledger, snapshot=None):
+        """No normal caller. Read the single revised draft; never release or bill."""
+        from .editorial_science_draft_revision_review import select_draft
+        from .editorial_science_package_scope import NAMES
+        from .editorial_zen_cloud import blob_sha
+
+        if (self.channel != "science" or self.next_stage not in {"draft", "edit", "visual_plan", "images", "qa", "package"}
+                or type(selection) is not dict or "replies" in selection):
+            raise CoreBlocked("science_revision_read_scope_invalid")
+
+        def verified(core):
+            if (blob_sha(core.db.serialize()) != ledger
+                    or core.article_work(self.article) != (self.plan, self.next_stage)):
+                raise CoreBlocked("resume_ledger_changed")
+            names = {"requests/" + key for key in NAMES}
+            if not names <= self._request_inventory():
+                raise CoreBlocked("science_revision_read_scope_invalid")
+            replies = {key: self._science_revision_bytes("requests/" + key) for key in NAMES}
+            return select_draft(core, self.article, replies=replies, **selection), replies
+
+        # The package receipt transaction supplies its already-pinned Core
+        # snapshot. An isolated draft read gets its own equivalent read view.
+        return (self.core.access(verified, expected_revision=ledger) if snapshot is None else verified(snapshot))
 
     def has_request_artifacts(self, names):
         """Check exact names afresh; never cache the absence of a receipt."""
