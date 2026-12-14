@@ -20,10 +20,10 @@ class PreflightBlocked(ValueError):
     pass
 
 
-def _subscription_link_matches(last, channel):
+def _subscription_link_matches(last, channel, *, require_invitation=True):
     target = approved_url(channel)
     split = split_cta(last["text"], channel, target)
-    if not split or not CTA.search(last["text"]):
+    if not split or (require_invitation and not CTA.search(last["text"])):
         return False
     before, name, after = split
     # Checking just the label and URL would accept the wrong occurrence
@@ -31,6 +31,60 @@ def _subscription_link_matches(last, channel):
     expected = f'<p>{escape(before)}<a href="{escape(target, quote=True)}">{escape(name)}</a>{escape(after)}</p>'
     rendered = last["html"].replace("<strong>", "").replace("</strong>", "")
     return last["links"] == [{"url": target, "text": name}] and rendered == expected
+
+
+def reviewed_layout(blocks, rows, channel, article, facts, *, release=False, expected_title=None):
+    """Match the transfer's ordered blocks to the reviewed article, without authorizing release."""
+    sections, intro = article["sections"], article["intro"]
+    if expected_title is not None and (not blocks or blocks[0].get("text") != expected_title):
+        raise PreflightBlocked("article_title_mismatch")
+    kinds = [block["kind"] for block in blocks]
+    first_image = kinds.index("image")
+    if (first_image < 2 or kinds[0] != "title" or
+            kinds[1] != "heading" or blocks[1].get("text") != "Оглавление"
+            or any(k != "paragraph" for k in kinds[2:first_image])):
+        raise PreflightBlocked("layout_contents_invalid")
+    headings = [section["heading"] for section in sections]
+    if [b.get("text") for b in blocks[2:first_image]] != headings:
+        raise PreflightBlocked("layout_contents_invalid")
+    position = first_image + 1
+    for paragraph in intro:
+        if (position >= len(blocks) or kinds[position] != "paragraph"
+                or blocks[position].get("text") != paragraph):
+            raise PreflightBlocked("layout_intro_invalid")
+        position += 1
+    for section in sections:
+        if (position + 1 >= len(blocks) or blocks[position].get("kind") != "heading"
+                or blocks[position].get("text") != section["heading"]
+                or blocks[position + 1].get("kind") != "image"):
+            raise PreflightBlocked("layout_section_invalid")
+        position += 2
+        for paragraph in section["paragraphs"]:
+            if (position >= len(blocks) or kinds[position] != "paragraph"
+                    or blocks[position].get("text") != paragraph):
+                raise PreflightBlocked("layout_prose_invalid")
+            position += 1
+    # A sources appendix is derived from the exact QA evidence, never
+    # arbitrary extra paragraphs appended after the reviewed prose.
+    urls = list(dict.fromkeys(r["source"] for r in facts.get("evidence", [])))
+    if release and channel not in LEGENDS_CHANNELS and (
+            not urls or any(urlsplit(url).scheme != "https" or not urlsplit(url).hostname for url in urls)):
+        raise PreflightBlocked("fact_sources_missing")
+    expected = ([("heading", "Научные источники")] + [("paragraph", u) for u in urls]
+                if urls else [])
+    if [(b["kind"], b.get("text")) for b in blocks[position:]] != expected:
+        raise PreflightBlocked("layout_appendix_invalid")
+    if release or expected_title is not None:
+        last = blocks[position - 1]
+        # Restoration checks that the original named link is still in place.
+        # The editorial wording requirement remains mandatory for release.
+        if (not _subscription_link_matches(last, channel, require_invitation=release)
+                or any(b.get("links") for b in blocks if b is not last)):
+            raise PreflightBlocked("article_subscription_link_invalid")
+    image_blocks = [block for block in blocks if block["kind"] == "image"]
+    if [b["sha256"] for b in image_blocks] != [r["sha256"] for r in rows]:
+        raise PreflightBlocked("image_order_mismatch")
+    return image_blocks
 
 
 def preflight(article_id, word, report_bytes, rows, image_bytes, *, release=False):
@@ -74,49 +128,7 @@ def preflight(article_id, word, report_bytes, rows, image_bytes, *, release=Fals
                 raise PreflightBlocked("image_digest_mismatch")
         with ZipFile(io.BytesIO(transfer_zip(word, len(rows), channel=channel))) as archive:
             blocks = json.loads(archive.read("manifest.json"))["blocks"]
-            kinds = [block["kind"] for block in blocks]
-            first_image = kinds.index("image")
-            if (first_image < 2 or kinds[0] != "title" or
-                    kinds[1] != "heading" or blocks[1].get("text") != "Оглавление"
-                    or any(k != "paragraph" for k in kinds[2:first_image])):
-                raise PreflightBlocked("layout_contents_invalid")
-            headings = [section["heading"] for section in sections]
-            if [b.get("text") for b in blocks[2:first_image]] != headings:
-                raise PreflightBlocked("layout_contents_invalid")
-            position = first_image + 1
-            for paragraph in intro:
-                if (position >= len(blocks) or kinds[position] != "paragraph"
-                        or blocks[position].get("text") != paragraph):
-                    raise PreflightBlocked("layout_intro_invalid")
-                position += 1
-            for section in sections:
-                if (position + 1 >= len(blocks) or blocks[position].get("kind") != "heading"
-                        or blocks[position].get("text") != section["heading"]
-                        or blocks[position + 1].get("kind") != "image"):
-                    raise PreflightBlocked("layout_section_invalid")
-                position += 2
-                for paragraph in section["paragraphs"]:
-                    if (position >= len(blocks) or kinds[position] != "paragraph"
-                            or blocks[position].get("text") != paragraph):
-                        raise PreflightBlocked("layout_prose_invalid")
-                    position += 1
-            # A sources appendix is derived from the exact QA evidence, never
-            # arbitrary extra paragraphs appended after the reviewed prose.
-            urls = list(dict.fromkeys(r["source"] for r in report["facts"].get("evidence", [])))
-            if release and channel not in LEGENDS_CHANNELS and (
-                    not urls or any(urlsplit(url).scheme != "https" or not urlsplit(url).hostname for url in urls)):
-                raise PreflightBlocked("fact_sources_missing")
-            expected = ([("heading", "Научные источники")] + [("paragraph", u) for u in urls]
-                        if urls else [])
-            if [(b["kind"], b.get("text")) for b in blocks[position:]] != expected:
-                raise PreflightBlocked("layout_appendix_invalid")
-            if release:
-                last = blocks[position - 1]
-                if not _subscription_link_matches(last, channel) or any(b.get("links") for b in blocks if b is not last):
-                    raise PreflightBlocked("article_subscription_link_invalid")
-            image_blocks = [block for block in blocks if block["kind"] == "image"]
-            if [b["sha256"] for b in image_blocks] != [r["sha256"] for r in rows]:
-                raise PreflightBlocked("image_order_mismatch")
+            image_blocks = reviewed_layout(blocks, rows, channel, article, report["facts"], release=release)
             if any(digest(archive.read(b["file"])) != b["sha256"] for b in image_blocks):
                 raise PreflightBlocked("embedded_image_mismatch")
         feed = rss_article(word, len(rows), channel, rows, namespace=digest(article_id))

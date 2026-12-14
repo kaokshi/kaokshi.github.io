@@ -11,6 +11,7 @@ from unittest.mock import patch
 
 from src.editorial_review import canonical
 from src.editorial_subscription import CHANNELS
+from src.editorial_zen_core import CoreBlocked
 from src.editorial_zen_executor import Session, json_bytes
 from pathlib import Path
 
@@ -52,7 +53,8 @@ PREFIX = "articles/" + publish.digest(ARTICLE) + "/"
 
 @lru_cache(maxsize=12)
 def packaged(images=7, width=1440, chars=4200, reason=None, *, original_graphics=False,
-             first_heading="Место и порядок", final_paragraph=None, first_paragraph=None):
+             first_heading="Место и порядок", final_paragraph=None, first_paragraph=None,
+             expect_replay_block=False):
     """Use the actual private DOCX/RSS assembly and content-addressed paths."""
     headings = [first_heading, "Первая подмена", "Правила, выведенные опытным путём",
                 "Цена любопытства", "Объяснение изнутри мира", "Утренний рейс", "Последняя смена"]
@@ -99,7 +101,12 @@ def packaged(images=7, width=1440, chars=4200, reason=None, *, original_graphics
         original = dict(data)
         # Replaying QA with new diagnostic metadata must not change paid pins.
         report["diagnostic"] = "changed"
-        Session.document(session, "Тест & проверка", article, checks, rows, Path(folder))
+        try:
+            Session.document(session, "Тест & проверка", article, checks, rows, Path(folder))
+        except CoreBlocked as exc:
+            assert expect_replay_block and str(exc) == "docx_quality_version_mismatch"
+        else:
+            assert not expect_replay_block
         assert original == data
     return data
 
@@ -146,7 +153,6 @@ class PublishTest(unittest.TestCase):
 
     def test_package_resume_checks_cached_rss_before_sealing_or_rewriting(self):
         from src.editorial_rss_body import rss_article
-        from src.editorial_zen_core import CoreBlocked
 
         data = artifacts(images=8)
         key = PREFIX + "delivery/rss-article.json"
@@ -194,7 +200,6 @@ class PublishTest(unittest.TestCase):
 
     def test_package_resume_checks_cached_upload_before_sealing_or_rewriting(self):
         from zipfile import ZipFile, ZipInfo
-        from src.editorial_zen_core import CoreBlocked
 
         data = artifacts()
         key = PREFIX + "delivery/dzen-upload.zip"
@@ -259,6 +264,50 @@ class PublishTest(unittest.TestCase):
         del data[PREFIX + "delivery/rss-article.json"]
         with self.assertRaisesRegex(CoreBlocked, "delivery_upload_conflict"):
             resume()
+
+    def test_interrupted_word_must_match_review_before_deriving_an_upload_or_feed(self):
+        from docx import Document
+        from docx.oxml.ns import qn
+
+        data = artifacts()
+        word = PREFIX + "delivery/article.docx"
+        original = data[word]
+        manifest = json.loads(data.pop(PREFIX + "delivery/manifest.json"))
+        del data[PREFIX + "delivery/dzen-upload.zip"]
+        del data[PREFIX + "delivery/rss-article.json"]
+        report = json.loads(data[PREFIX + "quality/" + manifest["quality_sha256"] + ".json"])
+        checks = json.loads(data[PREFIX + "reports/" + manifest["text_qa_sha256"] + "/legends/text-qa.json"])
+        rows = [json.loads(data[PREFIX + f"accepted/{i}.json"]) for i in range(7)]
+        session = SimpleNamespace(quality_report=report, channel="legends", article=ARTICLE,
+                                  read=lambda name: data.get(PREFIX + name),
+                                  save=lambda name, raw: self.fail("unexpected write: " + name))
+        for change in ("title", "contents", "intro", "body", "link", "url", "order", "appendix"):
+            doc = Document(io.BytesIO(original))
+            paragraphs = doc.paragraphs
+            if change in ("title", "contents"):
+                paragraphs[0 if change == "title" else 2].text = "Чужой заголовок"
+            elif change in ("intro", "body"):
+                prose = [p for p in paragraphs if p.style.name == "Normal" and p.text]
+                prose[0 if change == "intro" else 1].text = "Подменённый абзац."
+            elif change == "link":
+                paragraphs[-1].text = paragraphs[-1].text
+            elif change == "url":
+                rid = paragraphs[-1]._p.xpath(".//w:hyperlink")[0].get(qn("r:id"))
+                doc.part.rels[rid]._target = "https://dzen.ru/sciencebox"
+            elif change == "order":
+                pictures = [p._p.xpath(".//a:blip")[0] for p in paragraphs if p._p.xpath(".//a:blip")]
+                left, right = pictures[:2]
+                key = qn("r:embed")
+                a, b = left.get(key), right.get(key)
+                left.set(key, b)
+                right.set(key, a)
+            else:
+                doc.add_paragraph("Посторонний материал")
+            output = io.BytesIO()
+            doc.save(output)
+            data[word] = output.getvalue()
+            with self.subTest(change=change), self.assertRaisesRegex(CoreBlocked, "docx_quality_version_mismatch"):
+                Session.document(session, "Тест & проверка", report["article"], checks, rows, None)
 
     def test_legacy_nested_reports_and_missing_rss_use_the_exact_docx(self):
         data = artifacts(images=8)
@@ -341,7 +390,7 @@ class PublishTest(unittest.TestCase):
         # Both packages have matching pins, the same visible text and the
         # same destination. Only the linked occurrence in the DOCX changed.
         with patch("src.editorial_package.split_cta", return_value=final.partition(name)):
-            misplaced = packaged.__wrapped__(final_paragraph=final)
+            misplaced = packaged.__wrapped__(final_paragraph=final, expect_replay_block=True)
         for cached in (True, False):
             data = dict(misplaced)
             if not cached:
@@ -352,10 +401,16 @@ class PublishTest(unittest.TestCase):
                     publish.public_article(Store(data), ARTICLE, owner_approved=True)
                 self.assertEqual(data, snapshot)
 
+    def test_preserving_a_private_named_link_is_not_release_approval(self):
+        data = packaged(final_paragraph="Вы читаете «" + CHANNELS["legends"] + "».")
+        with self.assertRaisesRegex(publish.PublishBlocked, "subscription_link_invalid"):
+            publish.public_article(Store(data), ARTICLE, owner_approved=True)
+
     def test_the_draft_cta_must_still_point_to_the_chosen_channel(self):
+        data = artifacts()
         with patch("src.editorial_rss_preflight.approved_url", return_value="https://dzen.ru/sciencebox"):
             with self.assertRaisesRegex(publish.PublishBlocked, "subscription_link_invalid"):
-                publish.public_article(Store(artifacts()), ARTICLE, owner_approved=True)
+                publish.public_article(Store(data), ARTICLE, owner_approved=True)
 
     def test_real_offline_article_cli_accepts_package_and_rejects_wrong_channel(self):
         import subprocess
@@ -489,7 +544,6 @@ class PublishTest(unittest.TestCase):
 
     def test_revision_lanes_never_charge_a_sixth_agent_edit(self):
         from src.editorial_zen_executor import classify
-        from src.editorial_zen_core import CoreBlocked
         for step in ("edit-correction-6", "audit-correction-6", "assistant-semantic-recheck-1"):
             with self.assertRaises(CoreBlocked):
                 classify(step, "edit")

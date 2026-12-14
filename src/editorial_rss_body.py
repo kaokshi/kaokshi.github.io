@@ -23,7 +23,7 @@ except ImportError:  # imported flat from src/
     from editorial_dzen_transfer import transfer_zip
 
 
-def rss_body_html(word, image_count, assets, channel=None):
+def rss_body_html(word, image_count, assets, channel=None, *, check_blocks=None):
     """Full article HTML with the images inline at their exact positions.
 
     `assets` maps the SHA-256 of every image to its published path, for
@@ -38,6 +38,8 @@ def rss_body_html(word, image_count, assets, channel=None):
     with ZipFile(io.BytesIO(transfer_zip(word, image_count, channel=channel))) as archive:
         manifest = json.loads(archive.read("manifest.json"))
         blocks = manifest["blocks"]
+        if check_blocks is not None:
+            check_blocks(blocks)
         parts, titles, seen = [], [], set()
         for block in blocks:
             if block["kind"] == "image":
@@ -82,7 +84,7 @@ def asset_path(channel, name, namespace=None):
     return "/assets/" + channel + "/" + (namespace + "/" if namespace else "") + name
 
 
-def rss_article(word, image_count, channel, rows, *, namespace=None):
+def rss_article(word, image_count, channel, rows, *, namespace=None, check_blocks=None):
     """RSS-ready body plus the asset list it references.
 
     `rows` are the accepted image records of the article; each one must
@@ -100,7 +102,7 @@ def rss_article(word, image_count, channel, rows, *, namespace=None):
         if path in assets.values() or row["sha256"] in assets:
             raise ValueError("rss_body_rows_invalid")
         assets[row["sha256"]] = path
-    body = rss_body_html(word, image_count, assets, channel=channel)
+    body = rss_body_html(word, image_count, assets, channel=channel, check_blocks=check_blocks)
     paths = image_paths(body)
     return {"body_html": body, "image_paths": paths,
             "image_files": ["content" + path for path in paths]}
