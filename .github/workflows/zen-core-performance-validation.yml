@@ -1,39 +1,356 @@
-name: One private optimized Sunburst performance validation
+name: Compare key period with one existing chat receipt
 on:
   push:
-    branches: [main]
-    paths:
-      - '.github/workflows/zen-core-performance-validation.yml'
-  schedule:
-    - cron: '11,26,41,56 * * * *'
-  workflow_dispatch:
-    inputs:
-      confirm:
-        description: Confirm one separate paid legends article within existing owner budget
-        type: boolean
-        required: true
-        default: false
+    branches: ['dot/routerai-period-readonly-20261214']
+    paths: ['.github/workflows/zen-core-performance-validation.yml']
 permissions:
   contents: read
-  actions: write
 concurrency:
-  group: zen-core-scoped-chat-order
+  group: private-period-91ebb7ff
   cancel-in-progress: false
 jobs:
-  order:
-    if: github.repository == 'kaokshi/kaokshi.github.io' && github.ref == 'refs/heads/main' && github.run_attempt == 1 && ((github.event_name == 'workflow_dispatch' && inputs.confirm) || (github.event_name == 'schedule' && vars.ZEN_CHAT_RESUME_ENABLED == 'true'))
+  audit:
+    if: >-
+      github.repository == 'kaokshi/kaokshi.github.io' &&
+      github.ref == 'refs/heads/dot/routerai-period-readonly-20261214' &&
+      github.actor == 'kaokshi' && github.triggering_actor == 'kaokshi' &&
+      github.event_name == 'push' && github.run_attempt == 1 &&
+      github.event.before == '4751e14b02e2a0b8ef5d3bc7fc228fe13710abdc' &&
+      github.event.after == github.sha && github.event.forced == false &&
+      github.event.created == false && github.event.deleted == false &&
+      github.event.head_commit.message == 'Compare observed key period and existing fixed receipt once' &&
+      vars.ZEN_CORE_PRODUCTION_ENABLED != 'true' && vars.ZEN_CORE_TELEGRAM_DOCX_JOB != 'agent:91ebb7ff-cf27-456f-a82d-8097f96fadc5' &&
+      vars.ZEN_CORE_TELEGRAM_DOCX_JOB != 'agent:e4ecfc46-cf44-4970-9659-03d92f4abae8'
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 4
+    env:
+      ZEN_ONCE_UNATTENDED_DISABLED: ${{ vars.ZEN_CORE_PRODUCTION_ENABLED != 'true' && vars.ZEN_CORE_TELEGRAM_DOCX_JOB != 'agent:91ebb7ff-cf27-456f-a82d-8097f96fadc5' && vars.ZEN_CORE_TELEGRAM_DOCX_JOB != 'agent:e4ecfc46-cf44-4970-9659-03d92f4abae8' && 'true' || 'false' }}
     steps:
       - uses: actions/checkout@v4
         with:
+          ref: 4751e14b02e2a0b8ef5d3bc7fc228fe13710abdc
           persist-credentials: false
-      - env:
+      - name: Observe only daily usage names and matched charges without amounts
+        env:
+          ROUTERAI_API_KEY: ${{ secrets.ROUTERAI_API_KEY }}
           EDITORIAL_PRIVATE_TOKEN: ${{ secrets.EDITORIAL_PRIVATE_TOKEN }}
           ZEN_CORE_INTAKE_SECRET: ${{ secrets.ZEN_CORE_INTAKE_SECRET }}
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_OWNER_ID: ${{ secrets.TELEGRAM_OWNER_ID }}
-          ROUTERAI_API_KEY: ${{ secrets.ROUTERAI_API_KEY }}
-          ZEN_CHAT_DISPATCH_TOKEN: ${{ github.token }}
-          ZEN_PROFILE_SCHEDULED: ${{ github.event_name != 'workflow_dispatch' }}
-        run: python -u telegram-control/performance_validation.py
+        run: |
+          python -I -B - <<'PY'
+          """Diagnostic only. Cannot spend, create a key, change limits, or authorize execution."""
+          from pathlib import Path
+          from time import time
+          import sys, io
+          from contextlib import redirect_stdout, redirect_stderr
+          import json
+          import os
+          import re
+          import urllib.request
+          from decimal import Decimal, localcontext
+
+
+          class Blocked(Exception):
+              pass
+
+
+          def require(ok):
+              if not ok:
+                  raise Blocked
+
+
+          def unique(pairs):
+              obj = dict(pairs)
+              require(len(obj) == len(pairs))
+              return obj
+
+
+          class NoRedirect(urllib.request.HTTPRedirectHandler):
+              def redirect_request(self, *args, **kwargs):
+                  return None
+
+
+          def provider_amount(value):
+              # Both endpoints specify JSON numbers in RUB. Reject booleans, coercions,
+              # NaN, infinity or precision beyond our validated decimal context.
+              require(type(value) is Decimal and value.is_finite() and
+                      -28 <= value.as_tuple().exponent <= 16 and value.adjusted() <= 16)
+              return value
+
+
+          def key_facts(key, opener):
+              require(isinstance(key, str) and not key.startswith("rmcp_")
+                      and re.fullmatch("[!-~]{8,512}", key))
+
+              def read(path):
+                  require(path=="key")
+                  request = urllib.request.Request(
+                      "https://routerai.ru/api/v1/" + path,
+                      headers={"Authorization": "Bearer " + key, "Accept": "application/json",
+                               "Cache-Control": "no-store"}, method="GET")
+                  with opener.open(request, timeout=15) as response:
+                      require(response.status == 200 and
+                              response.headers.get("Content-Type", "").split(";")[0].strip().lower() == "application/json")
+                      raw = response.read(65537)
+                  require(len(raw) <= 65536)
+                  doc = json.loads(raw, parse_float=Decimal, parse_int=Decimal, object_pairs_hook=unique,
+                                   parse_constant=lambda _: require(False))
+                  require(isinstance(doc, dict) and "error" not in doc and isinstance(doc.get("data"), dict))
+                  return doc["data"]
+
+              info=read("key")
+              require(info["disabled"] is False and info["limit_reset"]=="daily")
+              limit,remaining,usage=(provider_amount(info[k]) for k in ("limit","limit_remaining","usage"))
+              require(0<=remaining<=limit and usage>=0)
+              return info
+
+
+          import http.client
+          from datetime import datetime
+          from zoneinfo import ZoneInfo
+          sys.path[:0]=[os.path.join(os.getcwd(),"telegram-control"),os.getcwd()]
+          from chat_order import owner_request
+          from src.editorial_zen_cloud import GitHubStore, STATE
+          from src.editorial_zen_chat_mailbox import read_data
+
+          FIXED = "e4ecfc46-cf44-4970-9659-03d92f4abae8"
+          # Only static keys are ever printed, not arbitrary payload or metadata.
+          DAILY={"usage_daily","usage_today","today_usage","daily_usage","day_usage","current_day_usage",
+                 "spent_today","daily_spend","spend_daily","spent_daily","used_daily","daily_used","daily_spent"}
+          WEEKLY={"usage_weekly","usage_week","weekly_usage","week_usage","spent_weekly","weekly_spent"}
+          MONTHLY={"usage_monthly","usage_month","monthly_usage","month_usage","spent_monthly","monthly_spent"}
+          PERIOD={"spent","spend","usage","used","usage_current","current_usage","period_usage","period_spend",
+                  "usage_period","usage_this_period","spent_this_period","spent_in_period","spent_in_current_period",
+                  "limit_usage","limit_spent","limit_used","spent_period","used_period","spent_current_period","current_period_usage",
+                  "current_period_spent","usage_current_period","usage_in_period","spend_period","spend_current_period",
+                  "spend_this_period","spent_for_period","limit_spend","limit_consumed","consumed","spent_since_reset",
+                  "usage_since_reset","spent_all_time","spent_lifetime","usage_lifetime","used_this_period","usage_total","total_usage","spent_total","total_spent","usage_all_time"}
+          REMAINING={"remaining","limit_remaining","remaining_limit","left","available","balance_remaining"}
+          CAPS={"limit","spending_limit","spend_limit"}
+          def variants(fields):
+              return {prefix+label+suffix for label in fields for prefix in ("","key_","api_key_") for suffix in ("","_rub")}
+          NAMES=variants(DAILY|WEEKLY|MONTHLY|PERIOD|REMAINING|CAPS)|{"balance_rub","balance","credits"}
+          CONTAINERS={"key_limit_rub","key_limit","api_key","key","data","limit","usage","account","period","current_period","result"}
+          def number(x):
+              if type(x) is int:
+                  x=Decimal(x)
+              if type(x) is str:
+                  require(re.fullmatch(r"[0-9]{1,17}(?:\.[0-9]{1,28})?",x))
+                  x=Decimal(x)
+              require(provider_amount(x)>=0)
+              return x
+
+
+          def decode(raw):
+              return json.loads(raw,parse_float=Decimal,object_pairs_hook=unique,parse_constant=lambda _:require(False))
+
+
+          def mcp(token, connect, flags):
+              # Schema must be read first. No tool name, argument, token or URL comes from service text.
+              require(re.fullmatch("[!-~]{8,512}",token) and not token.startswith("rmcp_"))
+              session=None
+              version="2025-03-26"
+              def rpc(method, args, ident=None):
+                  nonlocal session
+                  require(method in ("initialize","notifications/initialized","tools/list","tools/call"))
+                  if method=="tools/call":
+                      require(args=={"name":"get_balance","arguments":{}})
+                  headers={"Authorization":"Bearer "+token, "Content-Type":"application/json",
+                           "Accept":"application/json, text/event-stream","MCP-Protocol-Version":version}
+                  if session:
+                      headers["Mcp-Session-Id"]=session
+                  payload={"jsonrpc":"2.0","method":method,"params":args}
+                  if ident is not None:
+                      payload["id"]=ident
+                  conn=connect("routerai.ru",timeout=15)
+                  try:
+                      conn.request("POST","/api/v1/mcp",body=json.dumps(payload),headers=headers)
+                      resp=conn.getresponse()
+                      require(resp.status in (200,202,204))
+                      sid=resp.getheader("Mcp-Session-Id")
+                      if sid:
+                          require(re.fullmatch("[!-~]{1,180}",sid) and session in (None,sid))
+                          session=sid
+                      if ident is None:
+                          return None
+                      mime=resp.getheader("Content-Type","").split(";")[0].strip().lower()
+                      limit=1048576
+                      if mime=="text/event-stream":
+                          consumed=0
+                          for _ in range(64):
+                              line=resp.readline(limit+1)
+                              consumed+=len(line)
+                              require(line and consumed<=limit)
+                              if line.startswith(b"data:"):
+                                  row=decode(line[5:])
+                                  if row.get("id")==ident:
+                                      break
+                          else:
+                              raise Blocked
+                      else:
+                          require(mime=="application/json")
+                          raw=resp.read(limit+1)
+                          require(len(raw)<=limit)
+                          row=decode(raw)
+                      require(row.get("jsonrpc")=="2.0" and type(row.get("id")) is int and row["id"]==ident and
+                              "error" not in row and isinstance(row["result"],dict))
+                      return row["result"]
+                  finally:
+                      conn.close()
+              start=rpc("initialize", {"protocolVersion":version,"capabilities":{},
+                              "clientInfo":{"name":"editorial-read-only","version":"1"}},1)
+              version=start["protocolVersion"]
+              require(version in ("2025-03-26","2025-06-18","2025-11-25"))
+              rpc("notifications/initialized",{})
+              catalogue=rpc("tools/list",{},2)
+              tools=[t for t in catalogue["tools"] if t.get("name")=="get_balance"]
+              require(len(tools)==1 and not tools[0].get("inputSchema",{}).get("required") and
+                      tools[0].get("annotations",{}).get("readOnlyHint",True) is True)
+              flags["mcp_tools_list"]=True
+              schema=tools[0].get("outputSchema")
+              require(type(schema) is dict)
+              flags["mcp_output_schema"]=True
+              named=set()
+              def collect(node,depth=0):
+                  if depth>6 or not isinstance(node,dict):
+                      return
+                  for key,desc in node.get("properties",{}).items():
+                      if key in NAMES:
+                          named.add(key)
+                          text=str(desc.get("description","")).lower()[:500] if isinstance(desc,dict) else ""
+                          if key in variants(DAILY|PERIOD):
+                              flags["schema_"+key+"_mentions_day"]=bool(re.search(r"daily|today|per.day|сегодн|сутк|день|дневн",text))
+                              flags["schema_"+key+"_mentions_period"]=bool(re.search(r"period|период",text))
+                              flags["schema_"+key+"_mentions_total"]=bool(re.search(r"lifetime|all.time|total|за всё время|за все время|суммар|всего",text))
+                      if key in CONTAINERS:
+                          collect(desc,depth+1)
+                  for k in ("oneOf","anyOf","allOf"):
+                      for sub in node.get(k,[]):
+                          collect(sub,depth+1)
+                  for sub in node.get("$defs",{}).values():
+                      collect(sub,depth+1)
+              collect(schema)
+              flags["mcp_schema_fields"]=sorted(named)
+              # A missing schema or an unrecognized tool never triggers a call.
+              require(named)
+              result=rpc("tools/call",{"name":"get_balance","arguments":{}},3)
+              require(result.get("isError",False) is False)
+              data=result.get("structuredContent")
+              if data is None:
+                  records=[decode(x["text"]) for x in result.get("content",[]) if
+                           isinstance(x,dict) and x.get("type")=="text" and type(x.get("text")) is str]
+                  require(len(records)==1)
+                  data=records[0]
+              require(isinstance(data,dict))
+              found={}
+              def pick(obj,depth=0):
+                  if depth>4:
+                      return
+                  for k,v in obj.items():
+                      if k in CONTAINERS and isinstance(v,dict):
+                          pick(v,depth+1)
+                      elif k in named and k in NAMES and v is not None:
+                          try:
+                              value=number(v)
+                          except (Blocked,ArithmeticError,ValueError):
+                              continue
+                          require(k not in found)
+                          found[k]=value
+              pick(data)
+              flags["mcp_numeric_fields"]=sorted(found)
+              return found
+
+
+          def same(x,y):
+              # Binary64 Worker JSON serialization can trim decimal digits. This is a comparison
+              # label only, never available money, never a budget adjustment or a payment permit.
+              return abs(x-y)<=Decimal("0.0000000001")
+
+
+          def diagnostic(store,secret,key,owner,opener,connect,flags):
+              info=key_facts(key,opener)
+              known={k:provider_amount(v) for k,v in info.items() if k in NAMES and type(v) is Decimal}
+              flags["key_numeric_fields"]=sorted(known)
+              require(all(x>=0 for x in known.values()))
+              observed=info["limit"]-info["limit_remaining"]
+              flags["usage_matches_current_gap"]=same(info["usage"],observed)
+              flags["usage_above_limit"]=info["usage"]>info["limit"]
+              try:
+                  aux=mcp(key,connect,flags)
+                  flags["mcp_observed"]=True
+              except Exception:
+                  flags["mcp_observed"]=False
+                  aux={}
+              for name,source in (("key",known),("mcp",aux)):
+                  for k,v in source.items():
+                      if k in variants(DAILY|WEEKLY|MONTHLY|PERIOD):
+                          flags[name+"_"+k+"_matches_gap"]=same(v,observed)
+                          flags[name+"_"+k+"_matches_usage"]=same(v,info["usage"])
+                      elif k in variants(REMAINING):
+                          flags[name+"_"+k+"_matches_remaining"]=same(v,info["limit_remaining"])
+                      elif k in variants(CAPS):
+                          flags[name+"_"+k+"_matches_limit"]=same(v,info["limit"])
+              flags["key_observed"]=True
+              snap=read_data(store,"get_budget",secret)
+              budget=snap["budget"]
+              now=datetime.now(ZoneInfo("Europe/Moscow"))
+              require(budget["day"]==now.date().isoformat() and budget["timezone"]=="Europe/Moscow" and
+                      budget["unsettledRequest"] is False and store.read(STATE)[1]==snap["ledgerRevision"])
+              today=amount_local(budget["meteredRub"])
+              flags["today_editorial_zero"]=today==0
+              flags["today_bounded_uncertain_zero"]=amount_local(budget["boundedUncertainRub"])==0
+              view=owner("/api/core/agent",{})
+              require(view["provider"]=="routerai" and view["independentBalance"] is False and
+                      view["chargeHold"] is False and view["productionHold"] is False)
+              matches=[r for r in view["messages"] if r.get("id")==FIXED]
+              require(len(matches)==1)
+              m=matches[0]
+              require(m["status"]=="complete" and m["costVerified"] is True and type(m["cost"]) in (int,float)
+                      and type(m["reserved"]) in (int,float) and 0<m["cost"]<=m["reserved"]<=15)
+              when=datetime.fromisoformat(m["at"].replace("Z","+00:00"))
+              require(when.tzinfo is not None)
+              flags["fixed_receipt_verified"]=True
+              flags["fixed_receipt_today_moscow"]=when.astimezone(now.tzinfo).date()==now.date()
+              flags["fixed_receipt_today_utc"]=when.astimezone(ZoneInfo("UTC")).date()==now.astimezone(ZoneInfo("UTC")).date()
+              cost=amount_local(m["cost"])
+              flags["exact_fixed_cost_equals_gap"]=cost==observed
+              flags["fixed_cost_matches_gap_within_serialization"]=same(cost,observed)
+              if flags["fixed_receipt_today_moscow"]:
+                  flags["known_today_metered_plus_fixed_matches_gap"]=same(today+cost,observed)
+                  flags["known_today_exact_equal"]=today+cost==observed
+                  for k,v in known.items():
+                      if k in variants(DAILY):
+                          flags["key_"+k+"_matches_known_today"]=same(v,today+cost)
+                  for k,v in aux.items():
+                      if k in variants(DAILY|PERIOD):
+                          flags["mcp_"+k+"_matches_known_today"]=same(v,today+cost)
+              flags["comparison_complete"]=True
+
+
+          def amount_local(x):
+              require(type(x) in (str,int,float))
+              return number(Decimal(str(x)))
+
+
+          def probe():
+              flags={"permit":False,"inference":False,"previous_provider_requests_exhaustively_audited":False,
+                     "observed_only":True,"comparison_complete":False,"mcp_output_schema":False}
+              try:
+                  with redirect_stdout(io.StringIO()),redirect_stderr(io.StringIO()),localcontext() as context:
+                      context.prec=64
+                      require(1797230580<=time()<1797235200)
+                      owner=owner_request(os.environ.pop("TELEGRAM_BOT_TOKEN"),os.environ.pop("TELEGRAM_OWNER_ID"))
+                      diagnostic(GitHubStore(os.environ["EDITORIAL_PRIVATE_TOKEN"]),os.environ["ZEN_CORE_INTAKE_SECRET"],
+                                 os.environ["ROUTERAI_API_KEY"],owner,urllib.request.build_opener(NoRedirect),
+                                 http.client.HTTPSConnection,flags)
+              except Exception:
+                  pass
+              print("period_check="+json.dumps(flags,sort_keys=True))
+              return 0 if flags["comparison_complete"] else 1
+
+
+          if __name__=="__main__":
+              raise SystemExit(probe())
+          PY
+
