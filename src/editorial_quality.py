@@ -10,10 +10,12 @@ from datetime import datetime, timezone
 from difflib import SequenceMatcher
 import hashlib
 from html.parser import HTMLParser
+from io import BytesIO
 import json
 from os import getpid
 import re
 from pathlib import Path
+from stat import S_ISREG
 from threading import local
 from urllib.parse import urlparse
 
@@ -187,15 +189,31 @@ def article_urls(article, *, factual=False):
     return sorted({x for x in urls if web_link(x, factual=factual)})
 
 
+def image_slots(article):
+    """Preserve original slot numbers, even around malformed references."""
+    rows = article.get("image_files", [])
+    if not isinstance(rows, list):
+        return [], [(None, "invalid_image_list")]
+    valid, invalid = [], []
+    for slot, filename in enumerate(rows):
+        if (not isinstance(filename, str) or not filename.strip() or "\x00" in filename
+                or Path(filename).is_absolute() or ".." in Path(filename).parts):
+            invalid.append((slot, "invalid_image_reference"))
+        else:
+            valid.append((slot, filename))
+    return valid, invalid
+
+
 def inspect_article(path):
     article = json.loads(path.read_text(encoding="utf-8"))
     channel = article.get("channel")
     text = extract_text(article.get("body_html", ""))
     chars, length_issue = check_article_length(article.get("body_html", ""), article.get("length_exception_reason"))
-    imgs = article.get("image_files") or []
+    slots, invalid = image_slots(article)
+    imgs = [name for _, name in slots]
     sources = source_items(article, "image_sources")
     photo_refs = [item.get("file") for item in sources if isinstance(item, dict)]
-    problems = []
+    problems = [reason for _, reason in invalid]
     if channel not in CHANNELS:
         problems.append("unknown_channel")
     if length_issue:
@@ -258,15 +276,49 @@ def similarity_report(entries):
 
 
 def image_hash_audit(paths):
-    """Exact hashes for all files; perceptual distance if Pillow is installed."""
-    records, repeated = [], []
-    references = {}
+    """Hash the same bytes once per path and report incomplete coverage."""
+    try:
+        from PIL import Image
+        import imagehash
+    except ImportError:
+        imagehash = None
+
+    def fingerprints(path):
+        try:
+            info = path.stat()
+            if not S_ISREG(info.st_mode):
+                return None, None, "read_failed"
+            raw = path.read_bytes()
+        except FileNotFoundError:
+            return None, None, "missing_file"
+        except (OSError, ValueError):
+            return None, None, "read_failed"
+        if len(raw) != info.st_size:
+            return None, None, "incomplete_read"
+        if not raw:
+            return None, None, "empty_file"
+        exact = hashlib.sha256(raw).hexdigest()
+        if imagehash is None:
+            return exact, None, None
+        try:
+            with Image.open(BytesIO(raw)) as image:
+                return exact, imagehash.phash(image), None
+        except ImportError:  # Optional numerical dependency loaded by phash.
+            return exact, None, "visual_hash_unavailable"
+        except (OSError, ValueError, Image.DecompressionBombError):
+            return exact, None, "decode_failed"
+
+    repeated, duplicates, hashes, unverified = [], [], [], []
+    references, seen, by_path = {}, {}, {}
     # Only declared editorial slots count. The first slot also appears in
     # cover metadata, RSS enclosures and credits; these are not new usages.
     for path in dict.fromkeys(paths):
         a = json.loads(path.read_text(encoding="utf-8"))
         slug, channel = a.get("slug", path.stem), a.get("channel")
-        for slot, filename in enumerate(a.get("image_files") or []):
+        slots, invalid = image_slots(a)
+        unverified.extend({"article": slug, "channel": channel, "slot": slot, "image": None, "reason": reason}
+                          for slot, reason in invalid)
+        for slot, filename in slots:
             if filename in references:
                 other, prior_slug, prior_channel, prior_slot = references[filename]
                 # A repeated reference is not proof of duplicate bytes. It
@@ -277,29 +329,30 @@ def image_hash_audit(paths):
                                  "slots": [prior_slot, slot], "images": [filename, filename]})
             references[filename] = (path, slug, channel, slot)
             f = ROOT / filename
-            if f.is_file():
-                records.append((slug, filename, f))
-    duplicates = []
-    seen = {}
-    for slug, name, path in records:
-        digest = hashlib.sha256(path.read_bytes()).hexdigest()
-        if digest in seen and seen[digest][1] != name:
-            duplicates.append({"method": "sha256", "articles": [seen[digest][0], slug],
-                               "images": [seen[digest][1], name]})
-        seen[digest] = (slug, name)
-    try:
-        from PIL import Image
-        import imagehash
-    except ImportError:
-        return {"duplicates": repeated + duplicates, "sha256_duplicates": duplicates,
-                "near_duplicate_status": "unavailable (Pillow/imagehash not installed)"}
-    hashes = []
-    for slug, name, path in records:
-        try:
-            with Image.open(path) as img:
-                hashes.append((slug, name, imagehash.phash(img)))
-        except (OSError, ValueError):
-            continue
+            # Keep only signatures for this audit, not the underlying bytes.
+            if f not in by_path:
+                by_path[f] = fingerprints(f)
+            digest, visual, failure = by_path[f]
+            if failure:
+                unverified.append({"article": slug, "channel": channel, "slot": slot,
+                                   "image": filename, "reason": failure})
+            if digest is not None:
+                if digest in seen and seen[digest][1] != filename:
+                    duplicates.append({"method": "sha256", "articles": [seen[digest][0], slug],
+                                       "images": [seen[digest][1], filename]})
+                seen[digest] = (slug, filename)
+            if visual is not None:
+                hashes.append((slug, filename, visual))
+
+    report = {"duplicates": repeated + duplicates, "sha256_duplicates": duplicates}
+    if unverified:
+        report["unverified"] = unverified
+    if imagehash is None:
+        report["near_duplicate_status"] = "unavailable (Pillow/imagehash not installed)"
+        return report
+    if not hashes and any(row["reason"] == "visual_hash_unavailable" for row in unverified):
+        report["near_duplicate_status"] = "unavailable (visual hash dependency not installed)"
+        return report
     perceptual = []
     for i, (slug, name, h) in enumerate(hashes):
         for slug2, name2, h2 in hashes[i + 1:]:
@@ -307,8 +360,10 @@ def image_hash_audit(paths):
             if name != name2 and dist <= 5:
                 perceptual.append({"method": "perceptual_hash", "distance": dist,
                                    "articles": [slug, slug2], "images": [name, name2]})
-    return {"duplicates": repeated + duplicates + perceptual, "sha256_duplicates": duplicates,
-            "near_duplicate_status": "completed", "scanned_images": len(hashes)}
+    report["duplicates"].extend(perceptual)
+    report["near_duplicate_status"] = "partial" if unverified else "completed"
+    report["scanned_images"] = len(hashes)
+    return report
 
 
 def main():
@@ -347,6 +402,8 @@ def main():
                       "warnings": sum(len(x["warnings"]) for x in results),
                       "similarity_pairs": len(report["internal_similar_articles"]),
                       "links": len(urls), "image_duplicates": len(report["image_duplicates"].get("duplicates", [])),
+                      "near_duplicate_status": report["image_duplicates"]["near_duplicate_status"],
+                      "unverified_image_slots": len(report["image_duplicates"].get("unverified", [])),
                       "publication_authorized": False}, ensure_ascii=False))
 
 
