@@ -202,6 +202,22 @@ class TwoArticleTest(unittest.TestCase):
             with self.subTest(invalid=invalid), self.assertRaisesRegex(two.UnsafeToTest, "editorial_patch_invalid"):
                 two.apply_editorial_patches(text, two.json_bytes({"patches": invalid}).decode())
 
+    def test_duplicate_patch_fields_are_not_retryable_or_applied_last_value_wins(self):
+        from src.editorial_zen_core import CoreBlocked
+
+        text = "Keep this. Change here."
+        valid = '{"patches":[{"before":"Change here.", "after":"Updated."}]}'
+        for bad in ('{"patches":[], ' + valid[1:], '{"p\\u0061tches":[], ' + valid[1:],
+                    valid.replace('"before":', '"before":"Keep this.", "before":'),
+                    valid.replace('"after":', '"after":"", "after":'),
+                    valid[:-1] + ', "patches":[]}'):
+            with self.subTest(body=bad), self.assertRaisesRegex(CoreBlocked, "editorial_patch_ambiguous"):
+                two.apply_editorial_patches(text, bad)
+        self.assertEqual(two.apply_editorial_patches(text, "```json\n" + valid + "\n```"),
+                         "Keep this. Updated.")
+        with self.assertRaisesRegex(two.UnsafeToTest, "editorial_patch_invalid"):
+            two.apply_editorial_patches(text, '{"patches":[]}')
+
     def test_editorial_patch_contract_keeps_paid_legacy_plans(self):
         stored = {}
         checkpoint = Mock()
