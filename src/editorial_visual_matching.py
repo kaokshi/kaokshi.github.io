@@ -1,4 +1,5 @@
 """Opt-in scene ranking, with pinned CPU models and independent caption evidence."""
+from collections import OrderedDict
 from dataclasses import dataclass
 from functools import lru_cache
 import math
@@ -138,9 +139,8 @@ def configured_visual_cache_capacity():
         return 1
 
 
-@lru_cache(maxsize=configured_visual_cache_capacity())
 @timed("pixel_model_load")
-def load_model(kind):
+def _load_model(kind):
     try:
         from transformers import AutoProcessor, CLIPModel, Florence2ForConditionalGeneration, SiglipModel
 
@@ -156,6 +156,28 @@ def load_model(kind):
 
 
 PIXEL_MODEL_LOCK = RLock()
+
+
+@lru_cache(maxsize=1)
+def _resident_models(channel, profile, pins):
+    # Do not retain a separate cache for each old lane or model revision.
+    return OrderedDict()
+
+
+def load_model(kind):
+    """Resolve the lane after import and shrink before loading under pressure."""
+    with PIXEL_MODEL_LOCK:
+        channel = os.getenv("ZEN_CORE_CHANNEL")
+        profile = os.getenv("ZEN_CORE_PROFILE") == "true"
+        models = _resident_models(channel, profile, (CLIP, SIGLIP, FLORENCE))
+        capacity = 2 if channel in CHANNEL_KEYS and configured_visual_cache_capacity() == 2 else 1
+        # A hit also rechecks current RAM. Evict *before* loading a third
+        # model; an exception must never install a failed load or a fallback.
+        hit = models.pop(kind, None)
+        while len(models) >= capacity:
+            models.popitem(last=False)
+        models[kind] = hit if hit is not None else _load_model(kind)
+        return models[kind]
 
 
 def validate_visual_result(scores, embedding, count):

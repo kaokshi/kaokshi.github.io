@@ -218,3 +218,91 @@ class StorageVisualPerformanceTest(unittest.TestCase):
             self.assertIsNone(cgroup_headroom(root, "0::/unknown", mem))
             (root / "memory.max").unlink()
             self.assertIsNone(cgroup_headroom(root, "0::/runner/job", mem))
+
+
+class VisualResidencyTest(unittest.TestCase):
+    def setUp(self):
+        from src import editorial_visual_matching as visual
+        self.visual = visual
+        env = patch.dict(os.environ, ZEN_CORE_PROFILE="true")
+        env.start()
+        self.addCleanup(env.stop)
+        os.environ.pop("ZEN_CORE_CHANNEL", None)
+        visual._resident_models.cache_clear()
+        self.addCleanup(visual._resident_models.cache_clear)
+
+    def test_late_channel_uses_two_only_with_known_memory_and_drops_old_scope(self):
+        v = self.visual
+        with patch.object(v, "_load_model", side_effect=lambda _: object()) as load, \
+             patch.object(v, "configured_visual_cache_capacity", return_value=2) as capacity:
+            # The worker may assign its lane only after the executor imports.
+            v.load_model("florence")
+            v.load_model("siglip")
+            v.load_model("florence")
+            self.assertEqual(load.call_count, 3)
+            os.environ["ZEN_CORE_CHANNEL"] = "legends"
+            caption, compare = v.load_model("florence"), v.load_model("siglip")
+            for _ in range(6):
+                self.assertIs(v.load_model("florence"), caption)
+                self.assertIs(v.load_model("siglip"), compare)
+            self.assertEqual(load.call_count, 5)
+            self.assertEqual(capacity.call_count, 14)
+            os.environ["ZEN_CORE_CHANNEL"] = "science"
+            self.assertIsNot(v.load_model("siglip"), compare)
+            old = v.load_model("florence")
+            with patch.object(v, "FLORENCE", ("fixture", "new-revision")):
+                self.assertIsNot(v.load_model("florence"), old)
+            self.assertIsNot(v.load_model("florence"), old)
+
+    def test_shrink_on_hit_and_evict_before_loading_another_kind(self):
+        import weakref
+        v = self.visual
+        class Token:
+            pass
+        living = []
+        def load(kind):
+            self.assertLess(sum(ref() is not None for ref in living), capacity.return_value)
+            model = Token()
+            living.append(weakref.ref(model))
+            return model
+        os.environ["ZEN_CORE_CHANNEL"] = "legends"
+        with patch.object(v, "_load_model", new=load), \
+             patch.object(v, "configured_visual_cache_capacity", return_value=2) as capacity:
+            for kind in ("siglip", "florence", "clip"):
+                v.load_model(kind)
+            self.assertEqual([x() is not None for x in living], [False, True, True])
+            capacity.return_value = 1
+            v.load_model("florence")
+            self.assertEqual([x() is not None for x in living], [False, True, False])
+            v.load_model("siglip")
+            self.assertEqual([x() is not None for x in living], [False, False, False, True])
+
+    def test_failure_is_not_swallowed_or_cached(self):
+        from types import SimpleNamespace
+        v = self.visual
+        proc, model = Mock(), Mock()
+        proc.from_pretrained.side_effect = [OSError("fixture"), object()]
+        fake = SimpleNamespace(AutoProcessor=proc, CLIPModel=None, Florence2ForConditionalGeneration=model,
+                               SiglipModel=None)
+        with patch.dict("sys.modules", {"transformers": fake}):
+            with self.assertRaisesRegex(v.Blocked, "florence_unavailable_OSError"):
+                v.load_model("florence")
+            loaded = v.load_model("florence")
+            self.assertIs(v.load_model("florence"), loaded)
+            self.assertEqual(proc.from_pretrained.call_count, 2)
+            path, revision = v.FLORENCE
+            proc.from_pretrained.assert_called_with(path, revision=revision, trust_remote_code=False, use_fast=False)
+            model.from_pretrained.assert_called_once_with(path, revision=revision, use_safetensors=True)
+
+    def test_parallel_waiters_do_not_repeat_a_cold_load(self):
+        from concurrent.futures import ThreadPoolExecutor
+        from threading import Barrier
+        v = self.visual
+        ready = Barrier(3, timeout=10)
+        def fetch(_):
+            ready.wait()
+            return v.load_model("siglip")
+        with patch.object(v, "_load_model", side_effect=lambda _: object()) as loader, ThreadPoolExecutor(3) as pool:
+            first, *others = pool.map(fetch, range(3))
+            self.assertTrue(all(obj is first for obj in others))
+            loader.assert_called_once_with("siglip")
