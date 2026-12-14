@@ -192,6 +192,74 @@ class PublishTest(unittest.TestCase):
             with self.assertRaisesRegex(CoreBlocked, "delivery_feed_conflict"):
                 resume()
 
+    def test_package_resume_checks_cached_upload_before_sealing_or_rewriting(self):
+        from zipfile import ZipFile, ZipInfo
+        from src.editorial_zen_core import CoreBlocked
+
+        data = artifacts()
+        key = PREFIX + "delivery/dzen-upload.zip"
+        manifest = json.loads(data[PREFIX + "delivery/manifest.json"])
+        report = json.loads(data[PREFIX + "quality/" + manifest["quality_sha256"] + ".json"])
+        checks = json.loads(data[PREFIX + "reports/" + manifest["text_qa_sha256"] + "/legends/text-qa.json"])
+        rows = [json.loads(data[PREFIX + f"accepted/{i}.json"]) for i in range(7)]
+        session = SimpleNamespace(quality_report=report, channel="legends", article=ARTICLE,
+                                  read=lambda name: data.get(PREFIX + name),
+                                  save=lambda name, raw: self.fail("unexpected write: " + name))
+
+        def resume():
+            Session.document(session, "Тест & проверка", report["article"], checks, rows, None)
+
+        def unpack(raw):
+            with ZipFile(io.BytesIO(raw)) as archive:
+                return {name: archive.read(name) for name in archive.namelist()}
+
+        def pack(parts):
+            buf = io.BytesIO()
+            with ZipFile(buf, "w") as archive:
+                for name, value in parts.items():
+                    if value is not None:
+                        archive.writestr(ZipInfo(name), value)
+            return buf.getvalue()
+
+        parts = unpack(data[key])
+        text = "Текст для вставки.docx"
+        xml = unpack(parts[text])
+        # Timestamps and compression in either container are not content.
+        data[key] = pack({**parts, text: pack(xml)})
+        resume()
+        # The first JPEG-only export had sparse shared credits and no
+        # clipboard file or individual licences. Its guide pins that format.
+        legacy = {name: raw for name, raw in parts.items()
+                  if not name.endswith((".html", ".license.json"))}
+        legacy["Перенос в Дзен.txt"] = (
+            "Вставьте содержимое файла «Текст для вставки.docx» в черновик Дзена.\n"
+            "Добавьте отдельные JPEG кнопкой загрузки файлов в редакторе.\n"
+            "00.jpg — обложка после оглавления, 01.jpg и далее — после соответствующих подзаголовков.\n"
+            "Сведения об источниках и условиях использования хранятся в отдельном JSON.\n").encode()
+        credits = json.loads(legacy["Источники и права.json"])
+        sparse = [{k: v for k, v in entry.items() if k in row} for row, entry in zip(rows, credits)]
+        legacy["Источники и права.json"] = json.dumps(sparse, ensure_ascii=False, indent=2).encode()
+        data[key] = pack(legacy)
+        resume()
+        del data[PREFIX + "delivery/manifest.json"]
+        for name, value in (("Статья.docx", b"other"), ("images/02.jpg", parts["images/03.jpg"]),
+                            ("images/05.license.json", b"{}"), ("images/04.license.json", None),
+                            ("Источники и права.json", b"[]"), ("Вставить с иллюстрациями.html", None),
+                            ("Вставить с иллюстрациями.html", b"<p>other</p>"), ("Перенос в Дзен.txt", b""),
+                            (text, pack({**xml, "word/document.xml": b"other"})),
+                            (text, pack({**xml, "word/_rels/document.xml.rels": b"other"})),
+                            ("unrelated.docx", b"extra")):
+            data[key] = pack({**parts, name: value})
+            with self.subTest(name=name), self.assertRaisesRegex(CoreBlocked, "delivery_upload_conflict"):
+                resume()
+        data[key] = b"broken"
+        with self.assertRaisesRegex(CoreBlocked, "delivery_upload_conflict"):
+            resume()
+        del data[PREFIX + "delivery/article.docx"]
+        del data[PREFIX + "delivery/rss-article.json"]
+        with self.assertRaisesRegex(CoreBlocked, "delivery_upload_conflict"):
+            resume()
+
     def test_legacy_nested_reports_and_missing_rss_use_the_exact_docx(self):
         data = artifacts(images=8)
         unpin(data)
