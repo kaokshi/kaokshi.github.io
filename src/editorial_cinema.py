@@ -431,6 +431,24 @@ def _mentions(text, names, minimum=1):
     return any(len(name) >= minimum and " " + name + " " in excerpt for name in names)
 
 
+def _title_in_window(text, names, limit, minimum=1):
+    """Recheck a full-page match within the unchanged writer excerpt."""
+    if len(text) <= limit:
+        return True
+    # A cutoff in "Fixtures" must not create a mention of "Fixture",
+    # even if a genuine title appears later in the footer.
+    def word_part(char):
+        return char.isalnum() or unicodedata.category(char).startswith("M")
+
+    excerpt = unicodedata.normalize("NFKC", text[:limit])
+    if word_part(unicodedata.normalize("NFKC", text[limit])[0]):
+        end = len(excerpt)
+        while end and word_part(excerpt[end - 1]):
+            end -= 1
+        excerpt = excerpt[:end]
+    return _mentions(excerpt, names, minimum)
+
+
 def _publisher(row):
     """Group subdomains before testing independence, never count a gallery."""
     if row.get("kind") in {"archive_media_metadata", "structured_catalogue"}:
@@ -444,11 +462,11 @@ def _publisher(row):
     return next((domain for domain in STUDIO_DOMAINS if host == domain or host.endswith("." + domain)), None)
 
 
-def _independent_pair_first(rows, *, limit):
+def _independent_pair_first(rows, *, limit, visible):
     # The writer sees only three records, one of which is the film catalogue.
     # A later publisher cannot substantiate the article unless it reaches this window.
     excerpts = [excerpt_key(row.get("text"), limit) for row in rows]
-    duplicate_excerpt = False
+    rejection = None
     for i, first in enumerate(rows):
         publisher = _publisher(first)
         if not publisher:
@@ -459,19 +477,23 @@ def _independent_pair_first(rows, *, limit):
                 continue
             if first.get("body_sha256") and first["body_sha256"] == second.get("body_sha256"):
                 continue
+            if first["url"] not in visible or second["url"] not in visible:
+                rejection = "cinema_review_title_outside_excerpt"
+                continue
             # Syndicated text can have different HTML and raw digests.
             # Keep looking for a distinct, already fetched alternative.
             if not excerpts[i] or not excerpts[j] or excerpts[i] == excerpts[j]:
-                duplicate_excerpt = True
+                rejection = "cinema_review_excerpt_duplicate"
                 continue
             # Deduplicate after finding the pair: a syndicated first
             # copy must not hide a distinct second article from that outlet.
-            ordered = [first, second] + [row for k, row in enumerate(rows) if k not in (i, j)]
+            ordered = [first, second] + [row for k, row in enumerate(rows)
+                                        if k not in (i, j) and row["url"] in visible]
             unique = {}
             for row in ordered:
                 unique.setdefault(row.get("body_sha256") or row["url"], row)
-            return list(unique.values()), False
-    return [], duplicate_excerpt
+            return list(unique.values()), None
+    return [], rejection
 
 
 def review_source_reader():
@@ -528,13 +550,15 @@ def evidence(plan, rights_registry, resolver=movie_sources, fetch=None, *, requi
     fetched = fetch(list(dict.fromkeys([*deep_urls, *public_urls, *press_urls])), (*STUDIO_DOMAINS, DISNEY_PRESS))
     names = [title_key(identity["title"]), title_key(identity["original_title"])]
     sources_ok = [row for row in fetched if row["status"] == "accessible" and _mentions(row["text"], names, 4)]
+    limit = CINEMA_WRITER_EXCERPT if require_review_sources else WRITER_EXCERPT
+    visible = {row["url"] for row in sources_ok if _title_in_window(row["text"], names, limit, 4)}
     if archive_source := approved.get("source_page"):
         expected = [row for row in stills if row["source_page"] == archive_source
                     and row["source_type"] in {"commons_film", "internet_archive_film"}]
         sources_ok.append(archive_source_record(archive_source, expected_rights=expected))
-    limit = CINEMA_WRITER_EXCERPT if require_review_sources else WRITER_EXCERPT
+        visible.add(archive_source)  # Verified metadata, never a plot publisher.
     plots = [row for row in sources_ok if row["url"] in deep_urls and len(row["text"]) > 1200 and _publisher(row)]
-    deep, duplicate_plot = _independent_pair_first(plots, limit=limit)
+    deep, rejected_plot = _independent_pair_first(plots, limit=limit, visible=visible)
     # Never infer complete event coverage from the length of a trailer or synopsis.
     permitted_detail = bool(deep) and plan["spoilers"]
     output_format = plan["format"] if plan["format"] not in DETAILED or permitted_detail else "review"
@@ -544,19 +568,27 @@ def evidence(plan, rights_registry, resolver=movie_sources, fetch=None, *, requi
     if require_review_sources and not spoiler_mode:
         # A newly disqualified plot pair must not cause another lookup or
         # paid film replacement. Downgrade using the existing evidence only.
-        editorial = [] if duplicate_plot and plan["spoilers"] else review_sources(film, fetch, prefetched=fetched)
+        editorial = [] if rejected_plot and plan["spoilers"] else review_sources(film, fetch, prefetched=fetched)
+        visible.update(row["url"] for row in editorial if _title_in_window(row["text"], [names[1]], limit))
         seen = {row["url"] for row in editorial}
         editorial.extend(row for row in sources_ok if row["url"] not in seen and _publisher(row))
         if require_review_sources == 2:
-            editorial, duplicate_excerpt = _independent_pair_first(editorial, limit=limit)
-            if duplicate_excerpt:
-                raise Blocked("cinema_review_excerpt_duplicate")
+            editorial, rejection = _independent_pair_first(editorial, limit=limit, visible=visible)
+            if rejection:
+                raise Blocked(rejection)
+        elif require_review_sources == 1 and editorial:
+            editorial = [row for row in editorial if row["url"] in visible]
+            if not editorial:
+                raise Blocked("cinema_review_title_outside_excerpt")
         if not editorial or require_review_sources not in (1, 2):
             raise Blocked("cinema_review_source_depth_missing")
         result.extend(editorial[:4])
     else:
         if not sources_ok:
             raise Blocked("film_independent_source_unavailable")
+        sources_ok = [row for row in sources_ok if row["url"] in visible]
+        if not sources_ok:
+            raise Blocked("cinema_review_title_outside_excerpt")
         result.extend(deep if spoiler_mode else sources_ok[:4])
     return {"film": film, "format": output_format, "spoilers": spoiler_mode,
             "detailed_plot_evidence": permitted_detail, "records": result}
