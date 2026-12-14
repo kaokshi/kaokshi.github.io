@@ -33,6 +33,8 @@ SEEDREAM_RECOVERY_SCHEMA = "zen-core/chat-seedream-recovery-v1"
 SCIENCE_REVIEW_SCHEMA = "zen-core/chat-science-visual-retry-v1"
 MARKER_RETRY_SCHEMA = "zen-core/chat-marker-cleanup-retry-v1"
 from .editorial_marker_cleanup import RECOVERY_ARTICLE, RECOVERY_REASON, release_recovery
+from .editorial_semantic_handoff import REASON as SEMANTIC_REASON, release_semantic
+SEMANTIC_RETRY_SCHEMA = "zen-core/chat-assistant-semantic-retry-v1"
 
 # Only fixed internal codes are suitable for a private receipt. No arbitrary
 # exception messages, provider responses, URLs, credentials or article text.
@@ -41,6 +43,9 @@ PREFLIGHT_REASONS = frozenset({
     "marker_cleanup_scope_invalid", "marker_cleanup_state_changed",
     "marker_cleanup_paid_scope_changed", "marker_cleanup_source_changed",
     "marker_cleanup_structural_check_failed",
+    "assistant_semantic_patch_invalid", "assistant_semantic_scope_invalid",
+    "assistant_semantic_state_changed", "assistant_semantic_paid_scope_changed",
+    "assistant_semantic_evidence_missing", "assistant_semantic_structure_failed",
     "seedream_recovery_pending_scope_invalid", "seedream_recovery_evidence_invalid",
     "resume_budget_policy_unavailable", "resume_executor_unavailable",
     "resume_budget_blocked", "resume_job_not_confirmed", "resume_mode_changed",
@@ -80,7 +85,8 @@ def validate(raw):
                                                              (VISUAL_RETRY_SCHEMA, "replay_legends_visual"),
                                                              (SEEDREAM_RECOVERY_SCHEMA, "recover_seedream_charge"),
                                                              (SCIENCE_REVIEW_SCHEMA, "retry_archived_science_visual"),
-                                                             (MARKER_RETRY_SCHEMA, "retry_marker_cleanup"))
+                                                             (MARKER_RETRY_SCHEMA, "retry_marker_cleanup"),
+                                                             (SEMANTIC_RETRY_SCHEMA, "retry_assistant_semantic"))
                 or row["confirm"] is not True
                 or not isinstance(row["id"], str) or not UUID.fullmatch(row["id"])
                 or not isinstance(row["jobId"], str) or not re.fullmatch(r"agent:[a-f0-9-]{36}", row["jobId"])
@@ -103,7 +109,7 @@ def validate(raw):
             raise ValueError
         if row["schema"] == SCIENCE_REVIEW_SCHEMA and (len(articles) > 2 or any(not a.startswith("science/") for a in articles)):
             raise ValueError
-        if row["schema"] == MARKER_RETRY_SCHEMA and (
+        if row["schema"] in (MARKER_RETRY_SCHEMA, SEMANTIC_RETRY_SCHEMA) and (
                 row["jobId"] + "/" + "/".join(articles) != RECOVERY_ARTICLE or articles != ["legends/1"]):
             raise ValueError
         return row
@@ -155,7 +161,7 @@ def preflight(store, row, secret, *, bridge=bridge_read, guard_factory=control_g
         guard = guard_factory(CONTROL, secret)
         if guard(job["id"], job["mode"]) != job["modeRevision"]:
             raise CoreBlocked("resume_mode_changed")
-        retry = row["schema"] in (RETRY_SCHEMA, LEGENDS_RETRY_SCHEMA, VISUAL_RETRY_SCHEMA, SEEDREAM_RECOVERY_SCHEMA, SCIENCE_REVIEW_SCHEMA, MARKER_RETRY_SCHEMA)
+        retry = row["schema"] in (RETRY_SCHEMA, LEGENDS_RETRY_SCHEMA, VISUAL_RETRY_SCHEMA, SEEDREAM_RECOVERY_SCHEMA, SCIENCE_REVIEW_SCHEMA, MARKER_RETRY_SCHEMA, SEMANTIC_RETRY_SCHEMA)
         if retry and job["mode"] != "autonomous":
             raise CoreBlocked("resume_mode_not_autonomous")
         releases = []
@@ -176,6 +182,9 @@ def preflight(store, row, secret, *, bridge=bridge_read, guard_factory=control_g
             elif row["schema"] == MARKER_RETRY_SCHEMA:
                 release_recovery(store, core, article)
                 releases.append(f"{name}:edit:{RECOVERY_REASON}")
+            elif row["schema"] == SEMANTIC_RETRY_SCHEMA:
+                release_semantic(store, core, article)
+                releases.append(f"{name}:visual_plan:{SEMANTIC_REASON}")
             elif retry and not finance:
                 # Simulate the exact owner release on this disposable ledger copy.
                 # The actual runner must verify the same blob and re-run all QA.
@@ -197,7 +206,7 @@ def preflight(store, row, secret, *, bridge=bridge_read, guard_factory=control_g
         inputs["release_stages"] = "seedream:reconcile_saved_image"
     if retry:
         inputs["resume_ledger_revision"] = revision
-    if row["schema"] == MARKER_RETRY_SCHEMA:
+    if row["schema"] in (MARKER_RETRY_SCHEMA, SEMANTIC_RETRY_SCHEMA):
         inputs.update(image_workers="3", profile_performance="true")
     return {"ref": "main", "inputs": inputs}
 
