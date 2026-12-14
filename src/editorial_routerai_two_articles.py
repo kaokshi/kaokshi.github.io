@@ -488,6 +488,69 @@ def anchor_in_section(anchor, text):
     return len(tokens) >= 2 and len(tokens & words(text)) / len(tokens) >= 0.8
 
 
+CINEMA_SECTION_CHRONOLOGY = "inputs/cinema-section-chronology-contract.json"
+_CINEMA_TIME_CUE = re.compile(
+    r"\b(?:сначала|затем|потом|раньше|позже|(?:до|после)(?=\s+[а-яё])|"
+    r"прежде\s+чем|перед\s+тем\s*,?\s*как|в\s+(?:начале|финале|конце))\b", re.I)
+_CINEMA_ORDER_PAIR = re.compile(
+    r"(?P<left>[^,.;:!?…«»\[\]()\x22]+?)\s*,?\s+"
+    r"(?P<link>до|после)\s+того\s*,?\s*как\s+"
+    r"(?P<right>[^,.;:!?…«»\[\]()\x22]+)", re.I)
+_CINEMA_ORDER_ACTOR = re.compile(r"[А-ЯЁ][а-яё]+(?:[-‑][А-ЯЁ][а-яё]+)?(?=\s)")
+_CINEMA_NONFLAT_CLAUSE = {"не", "ни", "нет", "никогда", "якобы", "возможно", "может", "если", "бы",
+                         "мог", "могла", "могли", "чтобы", "когда", "что", "как", "ли", "но", "или", "либо", "и",
+                         "я", "мы", "ты", "вы", "он", "она", "оно", "они", "меня", "нас", "тебя", "вас",
+                         "ему", "ей", "им", "их", "его", "её", "ее", "него", "неё", "ней", "них",
+                         "себе", "себя", "собой", "свой", "свою", "своё", "свое", "свои", "там", "тогда",
+                         "здесь", "туда", "оттуда", "это", "этот", "эта", "эти"}
+
+
+def cinema_section_chronology_enabled(checkpoints):
+    # This version can only be replayed or tested with an explicit input pin.
+    raw = checkpoints.read(CINEMA_SECTION_CHRONOLOGY)
+    if raw is None:
+        return False
+    if raw != json_bytes({"schema": "zen-core/cinema-section-chronology-v1"}):
+        raise UnsafeToTest("cinema_section_chronology_contract_invalid")
+    return True
+
+
+def _cinema_order_pair(text):
+    # Recognize a single flat A-before/after-B construction with the same
+    # named clauses. Reordering context-dependent pronouns could change who
+    # did what; for those or for elliptical prose, only a quotation suffices.
+    text = " ".join(text.split()).removesuffix(".").strip()
+    match = _CINEMA_ORDER_PAIR.fullmatch(text)
+    if match is None or len(_CINEMA_TIME_CUE.findall(text)) != 1:
+        return None
+    clauses = tuple(match[name].strip() for name in ("left", "right"))
+    if not all(_CINEMA_ORDER_ACTOR.match(clause) for clause in clauses):
+        return None
+    values = tuple(" ".join(clause.casefold().split()) for clause in clauses)
+    for value in values:
+        words = re.findall(r"[^\W\d_]+", value)
+        if len(words) < 3 or _CINEMA_NONFLAT_CLAUSE.intersection(words):
+            return None
+    if values[0] == values[1]:
+        return None
+    return values if match["link"].casefold() == "до" else values[::-1]
+
+
+def require_cinema_temporal_anchor(anchor, section):
+    """Match literal timing evidence or the same proved order of two exact clauses."""
+    if not _CINEMA_TIME_CUE.search(anchor):
+        return
+    excerpt, visible = " ".join(anchor.split()), " ".join(section.split())
+    if re.search(rf"(?<!\w){re.escape(excerpt)}(?!\w)", visible):
+        return
+    asserted = _cinema_order_pair(excerpt)
+    expected = {_cinema_order_pair(sentence) for sentence in re.split(r"(?<=[.!?…])\s+|\n+", section)}
+    if asserted is None or asserted not in expected or asserted[::-1] in expected:
+        # Keep this out of automatic paid visual-plan correction; a new
+        # response should not substitute for evidence that is not present.
+        raise UnsafeToTest("cinema_section_chronology_unverified")
+
+
 def cinema_title_card(subject):
     return bool(re.match(
         r"^(?:(?:official|film|movie|title|opening|end)\s+)*(?:logo|poster|credits|title card)\b"
@@ -1197,6 +1260,7 @@ def science_image_repair(spend, checkpoints, article, visual, scenes, failures, 
 
 def cinema_image_repair(spend, checkpoints, article, title, film, scenes, failures, reserve, *, final=False):
     """Pin one new brief for each missing still, with the original texts and QC."""
+    chronology = cinema_section_chronology_enabled(checkpoints)
     operation = "cinema-image-repair-final" if final else "cinema-image-repair"
     key = f"inputs/{operation}.json"
     raw = checkpoints.read(key)
@@ -1240,6 +1304,8 @@ def cinema_image_repair(spend, checkpoints, article, title, film, scenes, failur
         slot = row["slot"]
         subject, brief, anchor = (field(row, name, limit) for name, limit in
                                   (("subject", SUBJECT_MAX), ("brief", BRIEF_MAX), ("anchor", 350)))
+        if chronology and slot:
+            require_cinema_temporal_anchor(anchor, expected[slot])
         if cinema_title_card(subject) or not anchor_in_section(anchor, expected[slot]):
             raise UnsafeToTest("cinema_image_repair_plan_invalid")
         repaired[slot] = {**scenes[slot], "subject": subject, "brief": brief, "anchor": anchor}
@@ -3736,6 +3802,15 @@ def evaluate_channel(channel, spend, save, report, index, path, catalogue, prior
     legacy_visual = (not licensed_photos and bool(resume and "audit" in resume)
                      and isinstance(saved_scenes, list) and bool(saved_scenes)
                      and all(isinstance(scene, dict) and "anchor" not in scene for scene in saved_scenes))
+    chronology = film and cinema_source_contract and not legacy_visual and cinema_section_chronology_enabled(checkpoints)
+
+    def checked_visual_plan(answer, **options):
+        style, scenes = plan_images(answer, article["sections"], **options)
+        if chronology:
+            for scene, section in zip(scenes[1:], article["sections"]):
+                require_cinema_temporal_anchor(scene["anchor"], " ".join(section["paragraphs"]))
+        return style, scenes
+
     visual_options = {"science": channel in SCIENCE_CHANNELS, "cinema": bool(film),
                       "legacy": legacy_visual, "licensed_photos": licensed_photos,
                       "legends_requirements_intro": " ".join(article["intro"]) if shot_requirements else None,
@@ -3760,7 +3835,7 @@ def evaluate_channel(channel, spend, save, report, index, path, catalogue, prior
             correction_prompt = historical
     if correction_prompt is None:
         try:
-            visual, scenes = plan_images(audit, article["sections"], **visual_options)
+            visual, scenes = checked_visual_plan(audit, **visual_options)
             # illustrate() still reopens every slot through Session.image(),
             # then complete_images() checks the full set against the current ledger.
             if findable and not completed_science_photos(channel, checkpoints, len(scenes)):
@@ -3793,7 +3868,7 @@ def evaluate_channel(channel, spend, save, report, index, path, catalogue, prior
         replacement = object_response(spend.chat(channel, "image-plan-correction", "brain",
                                                  correction_prompt, 5000, reserve=reserve))
         save(f"{channel}/qwen-visual-plan-correction.json", json_bytes(replacement))
-        visual, scenes = plan_images(replacement, article["sections"], **{**visual_options, "legacy": False})
+        visual, scenes = checked_visual_plan(replacement, **{**visual_options, "legacy": False})
         if findable:
             failures = None
             if historical_correction and checkpoints.read("inputs/science-plan-photo-recovery.json") is not None:
