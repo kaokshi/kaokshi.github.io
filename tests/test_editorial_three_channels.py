@@ -180,6 +180,12 @@ class Fixture:
             reply = {"passed": True, "issues": [], "evidence": "Synthetic scene",
                      "required_features": [{"index": 0, "visible": True, "evidence": "Local fixture"}]}
         elif stage == "article_visual_review":
+            prefix = "articles/" + digest(f"{JOB}/{channel}/1") + f"/{channel}/images/"
+            previews = [pipeline.thumbnail(images.decode_candidate(
+                self.store.data[prefix + f"image-{i:02d}.jpg"])[0]) for i in range(7)]
+            pictures = [item["image_url"]["url"] for item in body["messages"][-1]["content"]
+                        if item["type"] == "image_url"]
+            assert pictures == [pipeline.contact_sheet(previews)]
             reply = {"passed": True, "issues": [], "best_cover_slot": 0}
         else:
             raise AssertionError((channel, stage))
@@ -286,6 +292,16 @@ class Fixture:
         self.cloud.access(ledger)
         return rows
 
+    def resume_after_review(self, channel):
+        # No pause between rendering and paid review. Packaging then restores
+        # the accepted JPEGs and must reuse the exact same request receipt.
+        self.run(channel, target="qa")
+        prefix = "articles/" + digest(f"{JOB}/{channel}/1") + "/requests/"
+        paid = {k: v for k, v in self.store.data.items() if k.startswith(prefix)}
+        assert (channel, "article_visual_review") in self.sent
+        self.run(channel, target="package")
+        assert paid == {k: v for k, v in self.store.data.items() if k.startswith(prefix)}
+
     def reject_bad_provenance_before_spend(self):
         # Corrupt only an isolated copy. The clean snapshot still has to pass.
         store = Store()
@@ -326,7 +342,7 @@ class Fixture:
                 paid = {k: v for k, v in self.store.data.items() if k.startswith(prefix + "requests/")}
                 assert len(paid) == 5
         self.bad_score = False
-        self.run(channel)
+        self.resume_after_review(channel)
         assert all(self.store.data[k] == v for k, v in paid.items())
 
 
@@ -361,7 +377,7 @@ if __name__ == "__main__":
                     fixture.run(channel, target="package")
                     search.assert_not_called()
             else:
-                fixture.run(channel)
+                fixture.resume_after_review(channel)
             rows.extend(fixture.verify(channel))
         for field in ("sha256", "original_sha256", "perceptual_hash"):
             assert len({row[field] for row in rows}) == 21

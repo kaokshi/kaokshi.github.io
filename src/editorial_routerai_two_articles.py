@@ -1749,6 +1749,12 @@ CINEMA_GALLERY_RECOVERY_REASONS = {
 }
 
 
+def accepted_preview(rendered):
+    # The original asset and the delivered JPEG can differ after rendering.
+    # A paid set review must see identical pixels on first use and on resume.
+    return thumbnail(decode_candidate(rendered)[0])
+
+
 def parallel_illustrations(spend, save, report, channel, article, title, visual, scenes, index,
                            path, reserve_next, records, checkpoints, workers):
     accepted = {}
@@ -1761,9 +1767,9 @@ def parallel_illustrations(spend, save, report, channel, article, title, visual,
             pending.append(slot)
         else:
             row, raw = old
-            accepted[slot] = (row, thumbnail(decode_candidate(raw)[0]))
+            accepted[slot] = (row, accepted_preview(raw))
 
-    def commit(slot, row, preview, candidate, record, stage):
+    def commit(slot, row, preview, raw, record, stage):
         with commit_lock:
             previous = [entry[0] for entry in accepted.values()]
             reason = duplicate_reason(row["sha256"], row["original_sha256"], row["perceptual_hash"],
@@ -1772,7 +1778,6 @@ def parallel_illustrations(spend, save, report, channel, article, title, visual,
                                       [old["image_embedding"] for old in previous])
             if reason:
                 return reason
-            raw = candidate.read_bytes()
             save(f"{channel}/attempts/{stage}-qa.json", json_bytes(record))
             save(f"{channel}/images/{row['file']}", raw)
             save(f"{channel}/images/image-{slot:02d}.json", json_bytes(row))
@@ -1864,7 +1869,7 @@ def illustrate(spend, save, report, channel, article, title, visual, scenes, ind
             if accepted:
                 row, raw = accepted
                 rows.append(row)
-                previews.append(thumbnail(decode_candidate(raw)[0]))
+                previews.append(accepted_preview(raw))
                 continue
         if repairs is not None:
             if slot not in repairs:
@@ -2174,8 +2179,12 @@ def illustrate(spend, save, report, channel, article, title, visual, scenes, ind
             record.update(status="passed" if accepted else "rejected", local_checks=pixels,
                           local_issues=issues, qwen=verdict)
             committed = False
+            if accepted and row is not None:
+                rendered = candidate.read_bytes()
+                if checkpoints:
+                    preview = accepted_preview(rendered)
             if accepted and row is not None and commit_candidate:
-                duplicate = commit_candidate(slot, row, preview, candidate, record, stage)
+                duplicate = commit_candidate(slot, row, preview, rendered, record, stage)
                 if duplicate:
                     issues.append(duplicate)
                     accepted = False
@@ -2194,7 +2203,6 @@ def illustrate(spend, save, report, channel, article, title, visual, scenes, ind
                 save(f"{channel}/attempts/{stage}-qa.json", json_bytes(record))
             if accepted and row is not None:
                 if commit_candidate is None:
-                    rendered = candidate.read_bytes()
                     save(f"{channel}/images/{row['file']}", rendered)
                     save(f"{channel}/images/image-{slot:02d}.json", json_bytes(row))
                     if checkpoints:
