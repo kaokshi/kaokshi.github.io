@@ -538,17 +538,36 @@ def _title_in_window(text, names, limit, minimum=1, *, year):
     return False
 
 
-def _publisher(row):
-    """Group subdomains before testing independence, never count a gallery."""
+DISNEY_RELEASE_IMPRINTS = {"20thcenturystudios.com", "searchlightpictures.com"}
+
+
+def _standalone_disney_assets(row):
+    # The UK portal has galleries outside /gallery/, such as /lightyear-assets.
+    if row.get("kind") in {"archive_media_metadata", "structured_catalogue"}:
+        return False
+    page = urlsplit(row["url"])
+    host = page.hostname or ""
+    return ((host == DISNEY_PRESS or host.endswith("." + DISNEY_PRESS))
+            and re.fullmatch(r"/[a-z0-9][a-z0-9-]*-assets/?", unquote(page.path).casefold()) is not None)
+
+
+def _publisher(row, *, group_studios=True):
+    """Group release publishers; photo galleries never supply independent text."""
     if row.get("kind") in {"archive_media_metadata", "structured_catalogue"}:
         return None
     page = urlsplit(row["url"])
-    if {"gallery", "galleries"}.intersection(unquote(page.path).casefold().split("/")):
+    path = unquote(page.path).casefold()
+    if {"gallery", "galleries"}.intersection(path.split("/")):
         return None
     host = page.hostname or ""
     if host == DISNEY_PRESS or host.endswith("." + DISNEY_PRESS):
+        if _standalone_disney_assets(row):
+            return None
         return "disney.com"
-    return next((domain for domain in STUDIO_DOMAINS if host == domain or host.endswith("." + domain)), None)
+    domain = next((name for name in STUDIO_DOMAINS if host == name or host.endswith("." + name)), None)
+    if group_studios and domain in DISNEY_RELEASE_IMPRINTS:
+        return "disney.com"
+    return domain
 
 
 def _independent_pair_first(rows, *, limit, visible):
@@ -562,7 +581,16 @@ def _independent_pair_first(rows, *, limit, visible):
             continue
         for j, second in enumerate(rows[i + 1:], i + 1):
             other = _publisher(second)
-            if not other or other == publisher:
+            if not other:
+                continue
+            if other == publisher:
+                if (publisher == "disney.com"
+                        and _publisher(first, group_studios=False) != _publisher(second, group_studios=False)):
+                    # Tightening independence cannot turn a previous hard
+                    # excerpt/edition failure into a paid shortage fallback.
+                    rejection = ("cinema_review_publisher_not_independent"
+                                 if first["url"] in visible and second["url"] in visible
+                                 else "cinema_review_title_outside_excerpt")
                 continue
             if first.get("body_sha256") and first["body_sha256"] == second.get("body_sha256"):
                 continue
@@ -590,8 +618,7 @@ def review_source_reader():
     return partial(sources, reader=source_reader((*STUDIO_DOMAINS, DISNEY_PRESS)))
 
 
-def review_sources(film, fetch=sources, *, registry=None, prefetched=()):
-    """Fetch editorial sources for the exact film, independent of the still gallery."""
+def _registered_titled_sources(film, fetch, registry, prefetched):
     urls = review_source_urls(film, registry)[:5]
     # The plan can already contain the registered review URLs. Do not fetch
     # a duplicate page or retry a refusal in the same verification pass.
@@ -602,7 +629,12 @@ def review_sources(film, fetch=sources, *, registry=None, prefetched=()):
                      if row["url"] in missing)
     title = cinema_search_key(film["original_title"])
     return [row for url in urls if (row := known.get(url)) and row["status"] == "accessible"
-            and _publisher(row) and _mentions(row["text"], [title])]
+            and _mentions(row["text"], [title])]
+
+
+def review_sources(film, fetch=sources, *, registry=None, prefetched=()):
+    """Fetch editorial sources for the exact film, independent of the still gallery."""
+    return [row for row in _registered_titled_sources(film, fetch, registry, prefetched) if _publisher(row)]
 
 
 # Editorial evidence uses the first document (credits), never the optional
@@ -682,10 +714,11 @@ def evidence(plan, rights_registry, resolver=_film_metadata, fetch=None, *, requ
     if require_review_sources and not spoiler_mode:
         # A newly disqualified plot pair must not cause another lookup or
         # paid film replacement. Downgrade using the existing evidence only.
-        editorial = [] if rejected_plot and plan["spoilers"] else review_sources(film, fetch, prefetched=fetched)
-        visible.update(row["url"] for row in editorial if _title_in_window(row["text"], [names[1]], limit, year=year))
-        seen = {row["url"] for row in editorial}
-        editorial.extend(row for row in sources_ok if row["url"] not in seen and _publisher(row))
+        registered = [] if rejected_plot and plan["spoilers"] else _registered_titled_sources(film, fetch, None, fetched)
+        visible.update(row["url"] for row in registered if _title_in_window(row["text"], [names[1]], limit, year=year))
+        seen = {row["url"] for row in registered}
+        candidates = registered + [row for row in sources_ok if row["url"] not in seen]
+        editorial = [row for row in candidates if _publisher(row)]
         if require_review_sources == 2:
             editorial, rejection = _independent_pair_first(editorial, limit=limit, visible=visible)
             if rejection:
@@ -695,6 +728,13 @@ def evidence(plan, rights_registry, resolver=_film_metadata, fetch=None, *, requ
             if not editorial:
                 raise Blocked("cinema_review_title_outside_excerpt")
         if not editorial or require_review_sources not in (1, 2):
+            # A newly disqualified gallery is a known source mismatch, not a
+            # shortage that may spend on replacing the film. Real reviews
+            # found above still take precedence over this diagnostic.
+            media = [row for row in candidates if _standalone_disney_assets(row)]
+            if require_review_sources in (1, 2) and media:
+                raise Blocked("cinema_review_media_not_independent" if any(
+                    row["url"] in visible for row in media) else "cinema_review_title_outside_excerpt")
             raise Blocked("cinema_review_source_depth_missing")
         result.extend(editorial[:4])
     else:

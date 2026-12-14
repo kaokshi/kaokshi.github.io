@@ -855,6 +855,162 @@ class CinemaEvidenceContextTests(unittest.TestCase):
                 self.select([a, extra])
 
 
+    def test_disney_branded_republications_are_not_two_independent_evidence_records(self):
+        press = self.article("https://press.disney.co.uk/press-kit/fixture", "Regional credits and same plot")
+        independent = self.article("https://www.rogerebert.com/reviews/fixture", "Separate critical reading")
+        editions = [self.article("https://www.20thcenturystudios.com/movies/fixture", "Studio blurb"),
+                    self.article("https://press.searchlightpictures.com/fixture", "Publicity kit"),
+                    self.article("https://www.searchlightpictures.com/fixture", "Territory film page")]
+        for variant in editions:
+            self.assertNotEqual(press["body_sha256"], variant["body_sha256"])
+            self.assertNotEqual(press["text"], variant["text"])
+            for pair in ([press, variant], [variant, press]):
+                with self.subTest(publisher=variant["url"], first=pair[0]["url"]):
+                    with self.assertRaisesRegex(Blocked, "cinema_review_publisher_not_independent"):
+                        self.select(pair)
+                    with self.assertRaisesRegex(Blocked, "cinema_review_publisher_not_independent"):
+                        self.select(pair, detailed=True)
+                    historical = self.select(pair, detailed=True, depth=0)
+                    self.assertFalse(historical["spoilers"])
+                    self.assertEqual(self.select(pair + [independent])["records"][1:3], [pair[0], independent])
+        with self.assertRaisesRegex(Blocked, "cinema_review_publisher_not_independent"):
+            self.select(editions[:2])
+        # The existing same-imprint test still has its ordinary depth outcome.
+        same_origin = self.article("https://www.searchlightpictures.com/other/fixture", "Second studio page")
+        with self.assertRaisesRegex(Blocked, "cinema_review_source_depth_missing"):
+            self.select([editions[1], same_origin])
+
+    def assert_source_hold_without_spend(self, rows, reason, *, depth, detailed):
+        from unittest.mock import Mock, patch
+        from src.editorial_routerai_two_articles import cinema_evidence_with_replacement
+
+        option = {"qid": "Q2", "title": "Replacement", "original_title": "Replacement", "year": 2024}
+        alternative = {"film": {**option, "years": [2024]}, "format": "review", "spoilers": False,
+                       "records": [self.article("https://www.wikidata.org/wiki/Q2"), rows[0]]}
+        reader = Mock(return_value=rows)
+        checkpoints = Mock(mode="autonomous", next_stage="plan")
+        checkpoints.read.return_value = None
+        checkpoints.cinema_evidence.side_effect = lambda *_: self.select(rows, depth=depth,
+                                                                         detailed=detailed, fetch=reader)
+        checkpoints.cinema_unused_options.return_value = [option]
+        verify = Mock(return_value=alternative)
+        spend = Mock()
+        spend.chat.side_effect = AssertionError("unexpected paid correction")
+        with (patch("src.editorial_cinema.review_source_urls", return_value=[]),
+              self.assertRaisesRegex(Blocked, reason)):
+            cinema_evidence_with_replacement(spend, checkpoints, {"qid": "Q1"}, [option], {},
+                                             verify, [], 0, enabled=True)
+        reader.assert_called_once()
+        checkpoints.read.assert_called_once_with("inputs/cinema-source-replacement.json")
+        verify.assert_not_called()
+        checkpoints.cinema_unused_options.assert_not_called()
+        checkpoints.save.assert_not_called()
+        spend.chat.assert_not_called()
+
+    def test_new_source_mismatch_does_not_dispatch_an_alternative_paid_plan(self):
+        press = self.article("https://press.disney.co.uk/press-kit/fixture", "Local layout")
+        imprint = self.article("https://www.20thcenturystudios.com/movies/fixture", "Studio layout")
+        media = self.article("https://press.disney.co.uk/fixture-assets", "Carousel controls")
+        review = self.article("https://www.theguardian.com/film/fixture", "Signed critique")
+        for reason, rows, depths in (("cinema_review_publisher_not_independent", [press, imprint], (2,)),
+                                     ("cinema_review_media_not_independent", [review, media], (2,)),
+                                     ("cinema_review_media_not_independent", [media], (1, 2))):
+            for depth in depths:
+                for detailed in (False, True):
+                    with self.subTest(reason=reason, depth=depth, detail=detailed):
+                        self.assert_source_hold_without_spend(rows, reason, depth=depth, detailed=detailed)
+
+    def test_new_family_and_media_holds_do_not_weaken_outside_excerpt_or_wrong_edition(self):
+        from src.editorial_memory import digest
+
+        press = self.article("https://press.disney.co.uk/press-kit/fixture", "Local layout")
+        review = self.article("https://www.theguardian.com/film/fixture", "Signed critique")
+        for url, peer in (("https://www.20thcenturystudios.com/movies/fixture", press),
+                          ("https://press.disney.co.uk/fixture-assets", review)):
+            for text in ("Other material. " * 480 + "Synthetic Fixture",
+                         self.article(url, "Another version", "Synthetic Fixture (2001 film)")["text"]):
+                source = {**self.article(url), "text": text, "body_sha256": digest(text)}
+                for detailed in (False, True):
+                    with self.subTest(url=url, outside=len(text) > 6000, detail=detailed):
+                        self.assert_source_hold_without_spend([peer, source], "cinema_review_title_outside_excerpt",
+                                                              depth=2, detailed=detailed)
+
+    def test_registered_media_is_diagnosed_but_never_returned_with_a_valid_review_pair(self):
+        from unittest.mock import patch
+
+        media = self.article("https://press.disney.co.uk/fixture-assets", "Carousel")
+        review = self.article("https://www.theguardian.com/film/fixture", "Signed critique")
+        press = self.article("https://movies.disney.com/fixture", "Studio synopsis")
+
+        def fetch(urls, _domains):
+            return [row for row in (media, review, press) if row["url"] in urls]
+
+        with patch("src.editorial_cinema.review_source_urls", return_value=[media["url"]]):
+            with self.assertRaisesRegex(Blocked, "cinema_review_media_not_independent"):
+                self.select([review], fetch=fetch)
+            result = self.select([review, press], fetch=fetch)
+            self.assertEqual(result["records"][1:], [review, press])
+
+    def test_snow_white_registered_disney_and_guardian_remain_independent(self):
+        from unittest.mock import Mock
+        from src.editorial_cinema import review_source_urls, validate_evidence_binding
+
+        title, qid = "Snow White", "Q27660145"
+        plan = {"film_title": title, "original_title": title, "qid": qid, "year": 2025,
+                "format": "review", "spoilers": False, "sources": []}
+        identity = {"film": {"qid": qid, "title": title, "original_title": "Disney’s Snow White",
+                             "years": [2025], "cast": ["Rachel Zegler"], "directors": ["Marc Webb"]},
+                    "verified_english_titles": (title, "Disney’s Snow White"),
+                    "documents": [{"url": "https://www.wikidata.org/wiki/" + qid, "text": "Test film metadata"}]}
+        urls = [
+            "https://movies.disney.com/snow-white-2025",
+            "https://www.theguardian.com/film/2025/mar/19/snow-white-review-live-action-musical-rachel-zegler-gal-gadot",
+        ]
+        self.assertEqual(review_source_urls(plan), urls)
+        rows = [self.article(url, label, title) for url, label in zip(urls, ("Studio", "Independent"))]
+        reader = Mock(side_effect=lambda requested, _: [r for r in rows if r["url"] in requested])
+        result = evidence(plan, {}, resolver=lambda *_: identity, fetch=reader, require_review_sources=2)
+        self.assertFalse(result["spoilers"])
+        self.assertEqual(result["records"][1:], rows)
+        self.assertEqual([call.args[0] for call in reader.call_args_list], [[], urls])
+        validate_evidence_binding(plan, result)
+
+    def test_regional_photo_grids_and_repeated_alts_are_not_editorial_proof(self):
+        from unittest.mock import Mock
+        from src.editorial_cinema import DISNEY_PRESS, STUDIO_DOMAINS
+        from src.editorial_review import sources
+
+        text = (
+            "<h1>Synthetic Fixture Assets</h1><p>" + "public gallery interface " * 22 + "</p>"
+            + '<img alt="REPEATED PHOTO LABEL" src="https://unused.invalid/scene.jpg">' * 11
+        ).encode()
+        reader = Mock(return_value=text)
+        other = self.article("https://www.rogerebert.com/reviews/fixture", "Independent review")
+        for url in ("https://press.disney.co.uk/fixture-assets",
+                    "https://press.disney.co.uk/FIXTURE%2DAssets/?view=media",
+                    "https://press.disney.co.uk/gallery/fixture"):
+            with self.subTest(url=url):
+                row = sources([url], (*STUDIO_DOMAINS, DISNEY_PRESS), reader=reader)[0]
+                self.assertEqual(row["status"], "accessible")
+                self.assertNotIn("REPEATED PHOTO LABEL", row["text"])
+                reason = ("cinema_review_source_depth_missing" if "/gallery/" in url
+                          else "cinema_review_media_not_independent")
+                with self.assertRaisesRegex(Blocked, reason):
+                    self.select([other, row])
+        for url in ("https://www.disney.sg/movies/fixture",
+                    "https://www.disney.id/movies/fixture"):
+            with self.subTest(url=url):
+                reader.reset_mock()
+                regional = sources([url], (*STUDIO_DOMAINS, DISNEY_PRESS), reader=reader)[0]
+                self.assertEqual(regional["status"], "unavailable")
+                reader.assert_not_called()
+                with self.assertRaisesRegex(Blocked, "cinema_review_source_depth_missing"):
+                    self.select([other, self.article(url, "Regional copy")])
+        # A real press release inside a press-kit path is not a standalone carousel.
+        control = self.article("https://press.disney.co.uk/press-kit/fixture-assets", "Text press kit")
+        self.assertEqual(self.select([other, control])["records"][1:3], [other, control])
+
+
 class CinemaReleaseTests(unittest.TestCase):
     def test_catalog_excludes_unconfirmed_and_future_releases(self):
         future = date.today() + timedelta(days=20)
