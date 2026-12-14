@@ -301,6 +301,29 @@ def dzen_clipboard_html(document, ordered):
             '</script></html>').encode("utf-8")
 
 
+_UPLOAD_HELP = (
+    "Откройте «Вставить с иллюстрациями.html» в браузере и скопируйте материал целиком.\n"
+    "Если редактор не принимает встроенные картинки, вставьте текст из отдельного DOCX "
+    "и загрузите JPEG кнопкой редактора.\n"
+    "00.jpg — обложка после оглавления, 01.jpg и далее — после соответствующих подзаголовков.\n"
+    "Рядом с каждым JPEG лежит JSON с источником и сведениями о правах.\n"
+)
+
+
+def _upload_credit(name, row, *, sparse=False):
+    fields = ("kind", "sha256", "source", "source_page", "creator", "license",
+              "license_url", "attribution", "ai_generated", "rights_status")
+    return {"file": name, **{key: row.get(key) for key in fields if not sparse or key in row}}
+
+
+def _strip_image_paragraphs(text):
+    for paragraph in text.paragraphs:
+        if paragraph._p.xpath(".//w:drawing"):
+            if paragraph.text.strip():
+                raise ValueError("dzen_upload_mixed_image_and_text")
+            paragraph._p.getparent().remove(paragraph._p)
+
+
 def dzen_upload_zip(word, ordered, image_folder):
     """Preserve the approved JPEGs as local files the Dzen editor can upload."""
     import json
@@ -309,11 +332,7 @@ def dzen_upload_zip(word, ordered, image_folder):
 
     text = Document(io.BytesIO(word))
     clipboard = dzen_clipboard_html(text, ordered)
-    for paragraph in text.paragraphs:
-        if paragraph._p.xpath(".//w:drawing"):
-            if paragraph.text.strip():
-                raise ValueError("dzen_upload_mixed_image_and_text")
-            paragraph._p.getparent().remove(paragraph._p)
+    _strip_image_paragraphs(text)
     text_file = io.BytesIO()
     text.save(text_file)
     credits = []
@@ -332,21 +351,88 @@ def dzen_upload_zip(word, ordered, image_folder):
                 picture.verify()
             name = f"images/{slot:02d}.jpg"
             archive.writestr(name, raw)
-            credit = {"file": name, **{field: row.get(field) for field in (
-                "kind", "sha256", "source", "source_page", "creator", "license",
-                "license_url", "attribution", "ai_generated", "rights_status")}}
+            credit = _upload_credit(name, row)
             credits.append(credit)
             archive.writestr(f"images/{slot:02d}.license.json",
                              json.dumps(credit, ensure_ascii=False, indent=2))
         archive.writestr("Источники и права.json", json.dumps(credits, ensure_ascii=False, indent=2))
-        archive.writestr("Перенос в Дзен.txt", (
-            "Откройте «Вставить с иллюстрациями.html» в браузере и скопируйте материал целиком.\n"
-            "Если редактор не принимает встроенные картинки, вставьте текст из отдельного DOCX "
-            "и загрузите JPEG кнопкой редактора.\n"
-            "00.jpg — обложка после оглавления, 01.jpg и далее — после соответствующих подзаголовков.\n"
-            "Рядом с каждым JPEG лежит JSON с источником и сведениями о правах.\n"
-        ))
+        archive.writestr("Перенос в Дзен.txt", _UPLOAD_HELP)
     return compressed.getvalue()
+
+
+def verify_dzen_upload_zip(cached, word, ordered):
+    """Check a saved transfer in memory; no extraction, rebuilding, or writeback."""
+    import json
+    from docx import Document
+
+    def expect(bundle, name, expected):
+        if bundle.getinfo(name).file_size != len(expected) or bundle.read(name) != expected:
+            raise ValueError("dzen_upload_member_mismatch")
+
+    def credit_bytes(value):
+        return json.dumps(value, ensure_ascii=False, indent=2).encode()
+
+    def inventory(bundle, required):
+        if len(bundle.infolist()) != len(required) or set(bundle.namelist()) != required:
+            raise ValueError("dzen_upload_inventory_mismatch")
+
+    with ZipFile(io.BytesIO(cached)) as bundle:
+        expect(bundle, "Статья.docx", word)
+        # Exact historical instruction documents identify the two older
+        # layouts. A missing modern member must not silently downgrade a ZIP.
+        guide = "Перенос в Дзен.txt"
+        if bundle.getinfo(guide).file_size > 2048:
+            raise ValueError("dzen_upload_guide_invalid")
+        help_text = bundle.read(guide)
+        version = "html" if help_text == _UPLOAD_HELP.encode() else {
+            "69a04527d63664a2ac7d68c57e12d9ad6c41a5b9c0f9c572c06ddbfbeedebb6f": "jpeg",
+            "b3196736a5a4d46bd246fb59e60cfa12fa18f13db35e37c9473bf1e19556e098": "licenses",
+        }.get(digest(help_text))
+        if version is None:
+            raise ValueError("dzen_upload_guide_invalid")
+        text_name = "Текст для вставки.docx"
+        html_name = "Вставить с иллюстрациями.html"
+        required = {guide, "Статья.docx", text_name, "Источники и права.json"}
+        if version == "html":
+            required.add(html_name)
+        for i in range(len(ordered)):
+            required.add(f"images/{i:02d}.jpg")
+            if version != "jpeg":
+                required.add(f"images/{i:02d}.license.json")
+        inventory(bundle, required)
+
+        document = Document(io.BytesIO(word))
+        pictures = {digest(p.blob): p.blob for p in document.part.related_parts.values()
+                    if p.content_type == "image/jpeg"}
+        credits = []
+        for slot, row in enumerate(ordered):
+            name = f"images/{slot:02d}.jpg"
+            expect(bundle, name, pictures[row["sha256"]])
+            credit = _upload_credit(name, row, sparse=version == "jpeg")
+            credits.append(credit)
+            if version != "jpeg":
+                expect(bundle, f"images/{slot:02d}.license.json", credit_bytes(credit))
+        expect(bundle, "Источники и права.json", credit_bytes(credits))
+        if version == "html":
+            html = dzen_clipboard_html(document, ordered)
+            if bundle.getinfo(html_name).file_size < len(html):
+                # Before compact layout the same paragraphs had no inline styles.
+                html = (html.replace(f' style="{DZEN_BLOCK_STYLE}"'.encode(), b"")
+                        .replace(f' style="{DZEN_IMAGE_STYLE}"'.encode(), b"")
+                        .replace(b"main p,main h1,main h2{margin:0;padding:0}", b""))
+            expect(bundle, html_name, html)
+
+        # Word rewrites ZIP timestamps. Compare all actual OPC parts instead;
+        # only the text document's main XML has its image paragraphs removed.
+        _strip_image_paragraphs(document)
+        with ZipFile(io.BytesIO(word)) as source:
+            limit = len(word) + sum(part.file_size for part in source.infolist())
+            if bundle.getinfo(text_name).file_size > limit:
+                raise ValueError("dzen_upload_text_docx_invalid")
+            with ZipFile(io.BytesIO(bundle.read(text_name))) as text:
+                inventory(text, set(source.namelist()))
+                for name in source.namelist():
+                    expect(text, name, document.part.blob if name == "word/document.xml" else source.read(name))
 
 
 def zip_packet(root, destination):

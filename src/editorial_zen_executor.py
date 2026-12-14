@@ -1082,8 +1082,10 @@ class Session:
 
     @timed("document_assembly")
     def document(self, title, article, checks, rows, image_folder):
+        from zipfile import BadZipFile
+        from zlib import error as ZlibError
         from .editorial_manifest import SCHEMA, delivery_hashes
-        from .editorial_package import dzen_upload_zip, package
+        from .editorial_package import dzen_upload_zip, package, verify_dzen_upload_zip
         from .editorial_review import canonical
         from .editorial_subscription import approved_url, split_cta
 
@@ -1094,6 +1096,9 @@ class Session:
         cached = self.read("delivery/rss-article.json")
         if cached is not None and existing is None:
             raise CoreBlocked("delivery_feed_conflict")
+        upload = self.read("delivery/dzen-upload.zip")
+        if upload is not None and existing is None:
+            raise CoreBlocked("delivery_upload_conflict")
         normalized_hash = digest(canonical(article))
         if existing is None:
             report = self.quality_report
@@ -1111,12 +1116,17 @@ class Session:
                     raise CoreBlocked("docx_packaging_failed") from exc
             self.save("delivery/article.docx", existing)
         feed = delivery_feed(self.article, self.channel, existing, rows, cached)
-        if self.read("delivery/dzen-upload.zip") is None:
+        if upload is None:
             try:
                 upload = dzen_upload_zip(existing, rows, image_folder)
             except (OSError, ValueError) as exc:
                 raise CoreBlocked("dzen_upload_packaging_failed") from exc
             self.save("delivery/dzen-upload.zip", upload)
+        else:
+            try:
+                verify_dzen_upload_zip(upload, existing, rows)
+            except (BadZipFile, ZlibError, KeyError, OSError, ValueError, TypeError, RuntimeError, EOFError) as exc:
+                raise CoreBlocked("delivery_upload_conflict") from exc
         if cached is None:
             self.save("delivery/rss-article.json", json_bytes(feed))
         manifest = {
