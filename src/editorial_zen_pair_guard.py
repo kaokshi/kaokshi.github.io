@@ -51,6 +51,7 @@ class Observation:
     prior_room: Decimal
     external_hold: Decimal
     evidence_sha256: str
+    rounding_hold: Decimal = Decimal(0)
 
 
 def _sha(value, length=64):
@@ -233,11 +234,14 @@ class _Pair(_Batch):
                     "batch_headroom_unverified")
             # Only out-of-ledger risk here; _Lane.available withholds the
             # ledger's uncertain calls exactly once from these same totals.
-            net = Headroom(w.day, w.observed_ms, w.daily_limit, w.credits - q.external_hold,
-                           w.key_remaining - q.external_hold)
+            require(type(q.rounding_hold) is Decimal and amount(q.rounding_hold) < Decimal("1e-12"),
+                    "batch_headroom_unverified")
+            hold = q.external_hold + q.rounding_hold
+            net = Headroom(w.day, w.observed_ms, w.daily_limit, w.credits - hold,
+                           w.key_remaining - hold)
             require(min(net.credits, net.key_remaining) >= 0, "batch_budget_exhausted")
             self.observations.append([w.observed_ms, str(w.credits), str(w.key_remaining),
-                                      str(q.external_hold), q.evidence_sha256])
+                                      str(hold), q.evidence_sha256])
             return net
 
         def route(path, key, payload=None, **options):

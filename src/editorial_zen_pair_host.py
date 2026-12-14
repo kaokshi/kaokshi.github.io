@@ -131,26 +131,9 @@ def inspect(store, ctx, token, status):
     status["step"] = "reconcile"
     data = _record(key)["data"]
     result = _record(mirror)
-    status["structured"] = type(result.get("structuredContent")).__name__
-    status["text_count"] = len(result.get("content", []))
-    def indicators(row):
-        found = {}
-        allowed = {"balance_rub", "limit_rub","limit_remaining_rub","usage_rub","usage_monthly_rub"}
-        def walk(v, prefix):
-            if type(v) is dict:
-                for k, item in v.items():
-                    if k in {"key_limit_rub","key_limit","key","data","result","account","api_key","usage","limit"}:
-                        walk(item, prefix + k + ".")
-                    elif k in allowed and re.fullmatch(r"[0-9.]{1,48}", str(item)):
-                        found[prefix + k] = str(item)
-        walk(row, "")
-        return found
-    status["direct"] = [str(amount(x)) for x in (_record(credits)["data"]["credits"],data["limit"],
-                        data["limit_remaining"],data["usage"],data["usage_monthly"])]
-    status["mirror"] = indicators(result.get("structuredContent"))
-    for item in result.get("content", [])[:1]:
-        if item.get("type") == "text":
-            status["text"] = indicators(_record(item["text"].encode()))
+    status["has_daily"] = "usage_daily" in data
+    status["same_body"] = (result.get("structuredContent") == _record(result["content"][0]["text"].encode())
+                           if "content" in result and "structuredContent" in result else None)
     money, limit, left, total, month = _balance(result)
     status["equal"] = [money == _record(credits)["data"]["credits"], limit == data["limit"],
                        left == data["limit_remaining"], total == data["usage"], month == data["usage_monthly"]]

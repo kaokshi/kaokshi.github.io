@@ -138,3 +138,23 @@ class WalletTest(unittest.TestCase):
                     {"structuredContent": {**self.account, "balance_rub": "176"}, "content": content}):
             with self.assertRaises(CoreBlocked):
                 self.observation(mcp_raw=json_bytes(row))
+
+    def test_native_key_shape_requires_exactly_one_mirror(self):
+        native = dict(self.account)
+        native["key"] = native.pop("key_limit_rub")
+        self.assertEqual(self.observation(mcp_raw=json_bytes({"structuredContent": native})), self.observation())
+        with self.assertRaises(CoreBlocked):
+            self.observation(mcp_raw=json_bytes({"structuredContent": {**native, **self.account}}))
+
+    def test_serialized_remainder_cannot_increase_headroom(self):
+        key = dict(self.key)
+        del key["usage_daily"]
+        raw = json_bytes({"data": key})
+        observed = self.observation(key_raw=raw, known_other_today="26.000000000000001")
+        self.assertEqual(observed.rounding_hold, Decimal("1e-15"))
+        self.assertEqual(observed.external_hold, Decimal(9))
+        with self.assertRaises(CoreBlocked):
+            self.observation(known_other_today="26.000000000000001")
+        for value in ("26.00000000000004", "26.000000000001", "16.999999999999999"):
+            with self.assertRaises(CoreBlocked):
+                self.observation(key_raw=raw, known_other_today=value)
