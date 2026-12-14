@@ -14,7 +14,38 @@ class ProvenanceError(ValueError):
 def sha256(raw):
     return hashlib.sha256(raw).hexdigest()
 
-def image_source(store, prefix, channel, source, *, raw=None):
+def image_record(raw):
+    """Reject ambiguous JSON even if its last value matches a stored digest."""
+    def unique_fields(pairs):
+        obj = dict(pairs)
+        if len(obj) != len(pairs):
+            raise ValueError("duplicate_field")
+        return obj
+
+    try:
+        row = json.loads(raw, object_pairs_hook=unique_fields)
+    except (TypeError, ValueError, RecursionError):
+        raise ProvenanceError("image_provenance_invalid") from None
+    if not isinstance(row, dict):
+        raise ProvenanceError("image_provenance_invalid")
+    return row
+
+
+def metadata_sha256(value):
+    """One canonical representation for a registered row or an ordered QA set."""
+    try:
+        manifest = json.dumps(value, sort_keys=True, allow_nan=False, separators=(",", ":"), ensure_ascii=False)
+        return sha256(manifest.encode())
+    except (TypeError, ValueError, RecursionError, OverflowError):
+        raise ProvenanceError("image_provenance_invalid") from None
+
+
+def metadata_matches(report, rows):
+    # Reports sealed before the metadata pin still use the original image checks.
+    return "image_metadata_sha256" not in report or report["image_metadata_sha256"] == metadata_sha256(rows)
+
+
+def image_source(store, prefix, channel, source, *, raw=None, expected=None):
     """Match the exact source image by basename and SHA-256, never by slot alone."""
     name = PurePosixPath(source["file"]).name
     if not re.fullmatch(r"image-[0-9]{2}\.jpg", name):
@@ -27,12 +58,9 @@ def image_source(store, prefix, channel, source, *, raw=None):
     metadata, _ = store.read(prefix + channel + "/images/" + name[:-4] + ".json")
     if not metadata:
         raise ProvenanceError("image_provenance_missing")
-    try:
-        row = json.loads(metadata)
-    except (TypeError, ValueError):
-        raise ProvenanceError("image_provenance_invalid") from None
-    if not isinstance(row, dict):
-        raise ProvenanceError("image_provenance_invalid")
+    row = image_record(metadata)
+    if expected is not None and metadata_sha256(row) != metadata_sha256(expected):
+        raise ProvenanceError("image_provenance_mismatch")
     if (row.get("file") != name or row.get("sha256") != fingerprint
             or row.get("size") != source.get("size")):
         raise ProvenanceError("image_provenance_mismatch")

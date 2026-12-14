@@ -23,6 +23,7 @@ from .editorial_cinema import (CINEMA_GALLERY_ROUNDS, CREATOR_STUDIO_GALLERY, Ci
                                press_scene_candidate, read_cinema_index, registered_stills,
                                validate_evidence_binding, verify_fresh_release)
 from .editorial_images import ImageIndex
+from .editorial_image_provenance import metadata_matches, metadata_sha256
 from .editorial_memory import digest
 from .editorial_length import DEFAULT_POLICY, length_policy
 from .editorial_http import Blocked, ProviderError, check_url
@@ -37,7 +38,7 @@ from .editorial_routerai_two_articles import (ARCHIVED_DIAGRAM_ROUND, ARCHIVED_P
                                               SCIENCE_SOURCE_SECOND_OPINION, SEEDREAM_ASSIGNMENT,
                                               SYSTEM, ROUTERAI_LENGTH_RETRY_SUFFIX, Spend, chat_payload, cinema_key, evaluate_channel, json_bytes,
                                               cinema_source_version, money, safe_reason, saved_cinema_evidence, science_plan_options,
-                                              science_source_domains, science_source_urls, usage_details)
+                                              reviewed_layout_rows, science_source_domains, science_source_urls, usage_details)
 from .editorial_performance import measure, timed, profile_execution
 from .editorial_zen_cloud import CloudCore, GitHubStore
 from .editorial_zen_core import CONFIG, SEEDREAM_EDITOR_PLAN, SEEDREAM_EDITOR_ROUND, STAGES, CoreBlocked, image_evidence, image_registration
@@ -676,6 +677,7 @@ def _check_delivery_reviews(reviews, checks, current, rows, visible):
             and quality["text_sha256"] == digest(canonical(quality["article"])) == visible
             and all(quality["article"][key] == current["article"][key] for key in ("intro", "sections"))
             and quality["image_sha256"] == [row["sha256"] for row in rows]
+            and metadata_matches(quality, rows)
             and quality["contact_sheet"]["reviewed_set_matches"] is True
             and quality["issues"] == [] and quality["editorial"].get("issues", []) == []
             and all(quality[key]["status"] == "completed" for key in ("model_a", "grammar", "editorial"))
@@ -1229,6 +1231,8 @@ class Session:
         url = approved_url(self.channel)
         if not split_cta(article["sections"][-1]["paragraphs"][-1], self.channel, url):
             raise CoreBlocked("article_subscription_link_missing")
+        if not metadata_matches(self.quality_report, rows):
+            raise CoreBlocked("docx_quality_version_mismatch")
         existing = self.read("delivery/article.docx")
         old = self.read("delivery/manifest.json")
         if old is not None and existing is None:
@@ -1248,7 +1252,7 @@ class Session:
             with tempfile.TemporaryDirectory() as directory:
                 folder = Path(directory) / f"{self.channel}-{int(self.article.rsplit('/', 1)[1]):02d}"
                 try:
-                    result = package(folder, title, [], report, rows, image_folder,
+                    result = package(folder, title, [], report, reviewed_layout_rows(rows), image_folder,
                                      {"publication_authorized": False, "status": "review_pending"})
                     if result["cover"] != rows[0]["file"]:
                         raise ValueError("docx_cover_order_invalid")
@@ -1499,6 +1503,7 @@ class Session:
         # Pin both, plus the *ordered* images, to this exact private QA artifact.
         report["source_markdown_sha256"] = digest(raw)
         report["image_sha256"] = hashes
+        report["image_metadata_sha256"] = metadata_sha256(rows)
         self.quality_report = report
         report["readability"] = readability({"channel": self.channel,
                                                "body_html": "<p>" + escape(canonical(report["article"])) + "</p>"})

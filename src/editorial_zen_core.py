@@ -16,10 +16,12 @@ try:
     from .editorial_length import CURRENT_POLICY, POLICIES
     from .editorial_no_repeat import topic_duplicate_reason
     from .editorial_channels import CHANNEL_KEYS
+    from .editorial_image_provenance import metadata_sha256
 except ImportError:  # imported flat from src/
     from editorial_length import CURRENT_POLICY, POLICIES
     from editorial_no_repeat import topic_duplicate_reason
     from editorial_channels import CHANNEL_KEYS
+    from editorial_image_provenance import metadata_sha256
 
 CONFIG = Path(__file__).resolve().parents[1] / "config/zen_core.json"
 STAGES = ("plan", "draft", "edit", "visual_plan", "images", "qa", "package")
@@ -101,8 +103,7 @@ def image_evidence(row, *, legacy=False):
     _validate_image_evidence(row)
     record = {key: row[key] for key in IMAGE_FIELDS}
     if not legacy and "file" in row:
-        manifest = json.dumps(row, sort_keys=True, allow_nan=False, separators=(",", ":"), ensure_ascii=False)
-        record.update(schema=IMAGE_REGISTRATION, manifest_sha256=hashlib.sha256(manifest.encode()).hexdigest())
+        record.update(schema=IMAGE_REGISTRATION, manifest_sha256=metadata_sha256(row))
     return json.dumps(record, sort_keys=True)
 
 
