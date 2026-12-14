@@ -228,6 +228,72 @@ def cinema_snapshot(option):
                 {"url": "https://example.invalid/review", "status": "accessible", "text": "Synthetic review"}]}
 
 
+class HistorySnapshotTests(unittest.TestCase):
+    @staticmethod
+    def article(channel):
+        cloud = CloudCore(Store())
+        cloud.access(lambda c: c.submit({"id": "test", "mode": "autonomous", "plan": {
+            "items": [{"channel": channel, "count": 1}], "day": None, "instructions": ""}}), change=True)
+        return Session(cloud, "test/" + channel + "/1")
+
+    def test_bad_history_never_becomes_a_new_plan_or_a_partial_title_filter(self):
+        from unittest.mock import Mock
+        from src.editorial_zen_executor import execute
+
+        cases = (b"{", b"[]", b'{"titles":"Known","prose":[]}', b'{"titles":[false],"prose":[]}',
+                 b'{"titles":["Known"],"titles":[],"prose":[]}', b'{"titles":[],"prose":{}}',
+                 b'{"titles":[],"prose":["ab"]}', b'{"titles":[],"prose":[["Known","words"]]}',
+                 b'{"titles":[],"prose":[["Known",[null]]]}')
+        for channel in ("cinema", "science", "legends"):
+            for number, raw in enumerate(cases):
+                with self.subTest(channel=channel, case=number):
+                    session = self.article(channel)
+                    session.save("inputs/history.json", raw)
+                    before = dict(session.core.store.data)
+                    transport = Mock(side_effect=AssertionError("provider"))
+                    pipeline = Mock(side_effect=AssertionError("planner"))
+                    with self.assertRaisesRegex(CoreBlocked, "history_snapshot_invalid"):
+                        execute(session.core, session.article, "fixture", transport=transport, pipeline=pipeline,
+                                guard=lambda *_: 0, account=lambda *_: {}, claudy=Mock())
+                    transport.assert_not_called()
+                    pipeline.assert_not_called()
+                    self.assertEqual(session.core.store.data, before)
+
+    def test_invalid_science_history_pin_blocks_before_catalogue_lookup(self):
+        from unittest.mock import Mock
+        from src.editorial_zen_executor import execute
+
+        session = self.article("science")
+        session.save("inputs/history.json", b'{"titles":[],"prose":[],"scienceOptionsSha256":"lost"}')
+        before = dict(session.core.store.data)
+        transport = Mock(side_effect=AssertionError("provider"))
+        with self.assertRaisesRegex(CoreBlocked, "science_catalogue_snapshot_invalid"):
+            execute(session.core, session.article, "fixture", transport=transport,
+                    guard=lambda *_: 0, account=lambda *_: {}, claudy=Mock())
+        transport.assert_not_called()
+        self.assertEqual(session.core.store.data, before)
+
+    def test_invalid_film_titles_never_override_history_or_allow_discovery(self):
+        from unittest.mock import Mock
+        from src.editorial_zen_executor import execute
+
+        for value in (b"{", b"null", b"{}", b'"Known film"', b'["  "]', b'["Original",{}]'):
+            with self.subTest(value=value):
+                session = self.article("cinema")
+                session.save("inputs/history.json", b'{"titles":["Original"],"prose":[["Original",["term"]]]}')
+                session.save("inputs/cinema-plan-titles.json", value)
+                session.save("requests/plan.generation.json", b"preserve")
+                before = dict(session.core.store.data)
+                transport = Mock(side_effect=AssertionError("provider"))
+                with self.assertRaisesRegex(CoreBlocked, "cinema_plan_titles_invalid"):
+                    execute(session.core, session.article, "fixture", transport=transport,
+                            guard=lambda *_: 0, account=lambda *_: {}, claudy=Mock())
+                with self.assertRaisesRegex(CoreBlocked, "cinema_plan_titles_invalid"):
+                    session.cinema_unused_options([], include_archive=True)
+                transport.assert_not_called()
+                self.assertEqual(session.core.store.data, before)
+
+
 class CinemaCheckpointTest(unittest.TestCase):
     def setUp(self):
         from src.editorial_memory import digest
@@ -274,14 +340,16 @@ class CinemaCheckpointTest(unittest.TestCase):
                 self.assertIsNone(session.read(history))
                 self.assertIsNone(session.read(planned))
 
-                session.save(history, json.dumps({"titles": ["Original"], "prose": []}).encode())
+                saved = json.dumps({"titles": ["Original"], "prose": [["Legacy", ["alpha", "beta"]]]}).encode()
+                session.save(history, saved)
                 run()
-                self.assertEqual(pipeline.call_args.args[7], (["Original"], []))
+                self.assertEqual(pipeline.call_args.args[7], (["Original"], [("Legacy", {"alpha", "beta"})]))
                 self.assertIsNone(session.read(planned))
 
                 session.save(planned, json.dumps(["Pinned"]).encode())
                 run()
-                self.assertEqual(pipeline.call_args.args[7], (["Pinned"], []))
+                self.assertEqual(pipeline.call_args.args[7], (["Pinned"], [("Legacy", {"alpha", "beta"})]))
+                self.assertEqual(session.read(history), saved)
                 self.assertEqual(session.read("requests/plan" + suffix), b"synthetic")
 
     def test_bad_evidence_never_claims_a_title_or_requeries_sources(self):
