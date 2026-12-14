@@ -115,6 +115,66 @@ def verify_contact_sheet_review(Fixture, job, prose, paragraph):
                 assert snapshot(f, "accepted/", "legends/images/") == images
                 assert (expenses(f), snapshot(f, "requests/")) == previous
 
+    # Science has the same advisory policy. A malformed observation is not
+    # a reason to seal the article, retry a payment or change a saved frame.
+    science_key = f"{job}/science/1"
+    science_root = "articles/" + digest(science_key) + "/"
+
+    def science_files(*paths):
+        return {name: value for name, value in f.store.data.items()
+                if name.startswith(tuple(science_root + path for path in paths))}
+
+    for answer in (DUPLICATE, WRONG_COVER, NO_VERDICT, UNDEFINED, ADVISORY):
+        f = Fixture()
+        f.replies[step] = answer
+        with ExitStack() as stack:
+            f.install(stack)
+            f.run("science", target="images")
+            images = science_files("accepted/", "science/images/")
+            assert len(science_files("accepted/")) == 7
+            sent = set(f.sent)
+            if answer == ADVISORY:
+                f.run("science", target="package")
+                assert len(f.verify("science")) == 7
+                assert images == science_files("accepted/", "science/images/")
+                continue
+            previous = None
+            for _ in range(2):
+                try:
+                    f.run("science", target="package")
+                except CoreBlocked as exc:
+                    assert str(exc) == BLOCKER, str(exc)
+                else:
+                    raise AssertionError("malformed science review created a package")
+                assert f.sent == sent | {("science", step)}
+                assert images == science_files("accepted/", "science/images/")
+                assert not science_files("quality/", "delivery/")
+                assert f.cloud.access(lambda c: c.article_work(science_key)[1]) == "qa"
+                assert f.store.data[science_root + f"requests/{step}.json"]
+                evidence = science_files("requests/")
+                if previous is not None:
+                    assert previous == evidence
+                previous = evidence
+                f.replies[step] = ADVISORY
+
+    # A historical QA pass must still authenticate and replay its original
+    # report, even when the old parser tolerated an ambiguous advisory.
+    f = Fixture()
+    f.replies[step] = DUPLICATE
+    with ExitStack() as stack:
+        f.install(stack)
+        with patch.object(pipeline, "legends_contact_sheet_response",
+                          side_effect=lambda text, count: pipeline.object_response(text)):
+            f.run("science", target="qa")
+        sealed = science_files("accepted/", "science/images/", "requests/", "quality/", "reports/")
+        assert not science_files("delivery/")
+        denied = Mock(side_effect=AssertionError("request during science package replay"))
+        execute(f.cloud, science_key, "fixture", target="package", transport=denied, balance=denied,
+                guard=lambda *_: 0, account=denied, claudy=denied)
+        denied.assert_not_called()
+        assert len(f.verify("science")) == 7
+        assert sealed == science_files("accepted/", "science/images/", "requests/", "quality/", "reports/")
+
     # The real coordinator must distinguish a settled local QA hold from
     # a shared payer stop. Otherwise the other two runners can be cancelled.
     from tests.test_editorial_zen_executor import Store
