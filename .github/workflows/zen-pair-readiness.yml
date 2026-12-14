@@ -14,7 +14,7 @@ jobs:
       github.repository == 'kaokshi/kaokshi.github.io' &&
       github.actor == 'kaokshi' && github.triggering_actor == 'kaokshi' &&
       github.run_attempt == 1 && github.event.forced == false &&
-      github.event.before == '2f13323a7ca83a4bce7c0b0a7a0363316ce9a31c' &&
+      github.event.before == '2060f1899eaf62aab37c79d5f67ac5afd7aad59e' &&
       github.event.after == github.sha &&
       vars.ZEN_CORE_PRODUCTION_ENABLED != 'true'
     runs-on: ubuntu-latest
