@@ -72,12 +72,23 @@ DZEN_BLOCK_STYLE = "margin:0;padding:0;text-indent:0;line-height:1.15;text-align
 DZEN_IMAGE_STYLE = "display:block;max-width:100%;height:auto;margin:0;padding:0"
 
 
-def compact_word_layout(document):
-    """Remove inherited paragraph gaps and keep-with-next chains, not article content."""
+def _layout_paragraphs(document, pair_sections):
+    paragraphs = document.paragraphs
+    for index, paragraph in enumerate(paragraphs):
+        # Pair only a heading immediately followed by an inline illustration.
+        # In particular, do not chain the TOC, image or following prose.
+        paired = bool(pair_sections and paragraph.style.name == "Heading 2"
+                      and index + 1 < len(paragraphs)
+                      and paragraphs[index + 1]._p.xpath(".//w:drawing/wp:inline"))
+        yield paragraph, paired
+
+
+def compact_word_layout(document, *, pair_sections=False):
+    """Keep the legacy repair layout unless assembling a new illustrated article."""
     from docx.shared import Pt
     from docx.enum.text import WD_ALIGN_PARAGRAPH
 
-    for paragraph in document.paragraphs:
+    for paragraph, paired in _layout_paragraphs(document, pair_sections):
         if not paragraph.text.strip() and not paragraph._p.xpath(".//w:drawing"):
             raise ValueError("docx_empty_spacer_paragraph")
         fmt = paragraph.paragraph_format
@@ -87,20 +98,20 @@ def compact_word_layout(document):
         fmt.first_line_indent = Pt(0)
         fmt.left_indent = Pt(0)
         fmt.right_indent = Pt(0)
-        fmt.keep_with_next = False
-        fmt.keep_together = False
+        fmt.keep_with_next = paired
+        fmt.keep_together = paired
         fmt.page_break_before = False
         paragraph.alignment = WD_ALIGN_PARAGRAPH.LEFT
     return document
 
 
-def assert_compact_word_layout(document):
-    for paragraph in document.paragraphs:
+def assert_compact_word_layout(document, *, pair_sections=False):
+    for paragraph, paired in _layout_paragraphs(document, pair_sections):
         fmt = paragraph.paragraph_format
         if (not paragraph.text.strip() and not paragraph._p.xpath(".//w:drawing")
                 or any(getattr(fmt, key) != 0 for key in ("space_before", "space_after",
                     "first_line_indent", "left_indent", "right_indent"))
-                or fmt.keep_with_next is not False or fmt.keep_together is not False
+                or fmt.keep_with_next is not paired or fmt.keep_together is not paired
                 or fmt.page_break_before is not False or fmt.line_spacing != 1.15):
             raise ValueError("docx_layout_spacing_invalid")
 
@@ -197,7 +208,7 @@ def package(folder, title, version, report, images, image_folder, summary):
     out.append("</html>")
     html = "\n".join(out)
     doc_file = io.BytesIO()
-    compact_word_layout(document)
+    compact_word_layout(document, pair_sections=True)
     document.save(doc_file)
     word = doc_file.getvalue()
 
@@ -209,7 +220,7 @@ def package(folder, title, version, report, images, image_folder, summary):
     checker = ArticleHTML()
     checker.feed(html)
     reopened = Document(io.BytesIO(word))
-    assert_compact_word_layout(reopened)
+    assert_compact_word_layout(reopened, pair_sections=True)
     doc_text = "\n".join(p.text for p in reopened.paragraphs[1:]
                          if p.text and p.style.name in {"Heading 2", "Normal"})
     image_refs = [f'images/{row["file"]}' for row in ordered]
