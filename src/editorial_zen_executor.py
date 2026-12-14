@@ -591,10 +591,11 @@ class MeteredRouter(Spend):
         return answer
 
 
-def delivery_feed(article, channel, word, rows, cached):
+def delivery_feed(article, channel, word, rows, cached, *, check_blocks=None):
     """Derive the private feed from the exact DOCX, including on interrupted assembly."""
     from zipfile import BadZipFile
     from .editorial_rss_body import rss_article
+    from .editorial_rss_preflight import PreflightBlocked
 
     def unique_fields(pairs):
         record = dict(pairs)
@@ -616,8 +617,10 @@ def delivery_feed(article, channel, word, rows, cached):
         if "asset_namespace" not in previous:
             namespace = None
     try:
-        feed = rss_article(word, len(rows), channel, rows, namespace=namespace)
-    except (OSError, ValueError, BadZipFile, KeyError) as exc:
+        feed = rss_article(word, len(rows), channel, rows, namespace=namespace, check_blocks=check_blocks)
+    except PreflightBlocked as exc:
+        raise CoreBlocked("docx_quality_version_mismatch") from exc
+    except (OSError, ValueError, BadZipFile, KeyError, TypeError, IndexError, AttributeError) as exc:
         raise CoreBlocked("rss_body_packaging_failed") from exc
     result = {"article": article, **feed, "source_docx_sha256": digest(word), "images": len(rows)}
     if namespace is not None:
@@ -1100,6 +1103,7 @@ class Session:
         if upload is not None and existing is None:
             raise CoreBlocked("delivery_upload_conflict")
         normalized_hash = digest(canonical(article))
+        check_blocks = None
         if existing is None:
             report = self.quality_report
             if report.get("text_sha256") != normalized_hash:
@@ -1115,7 +1119,17 @@ class Session:
                 except (OSError, ValueError) as exc:
                     raise CoreBlocked("docx_packaging_failed") from exc
             self.save("delivery/article.docx", existing)
-        feed = delivery_feed(self.article, self.channel, existing, rows, cached)
+        else:
+            # An interrupted assembly may have persisted the DOCX before the
+            # manifest. Check the same decoded blocks used for RSS, not a second
+            # conversion and never a replacement of the saved document.
+            from .editorial_rss_preflight import reviewed_layout
+
+            def check_blocks(blocks):
+                reviewed_layout(blocks, rows, self.channel, article, self.quality_report["facts"],
+                                expected_title=title)
+
+        feed = delivery_feed(self.article, self.channel, existing, rows, cached, check_blocks=check_blocks)
         if upload is None:
             try:
                 upload = dzen_upload_zip(existing, rows, image_folder)
