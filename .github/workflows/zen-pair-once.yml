@@ -1,0 +1,53 @@
+name: Private pair verification
+on:
+  push:
+    branches: [dot/zen-pair-once-v1]
+    paths: ['.github/workflows/zen-pair-once.yml']
+permissions:
+  contents: read
+concurrency:
+  group: zen-private-pair-host
+  cancel-in-progress: false
+jobs:
+  verify:
+    if: >-
+      github.repository == 'kaokshi/kaokshi.github.io' &&
+      github.actor == 'kaokshi' && github.triggering_actor == 'kaokshi' &&
+      github.run_attempt == 1 && github.event.forced == false &&
+      github.event.created == false && github.event.deleted == false &&
+      github.event.before == '6a5af6b73f8459085f964b153ab884308e5410c7' &&
+      github.event.after == github.sha &&
+      vars.ZEN_CORE_PRODUCTION_ENABLED != 'true' && vars.ZEN_CORE_TELEGRAM_DOCX_JOB == ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 100
+    env:
+      OMP_NUM_THREADS: '2'
+      HF_HUB_DISABLE_XET: '1'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install editorial checks and verify isolated fixtures
+        run: |
+          set -eu
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          python -m pip install --index-url https://download.pytorch.org/whl/cpu 'torch==2.11.0' 'torchvision==0.26.0'
+          python -m pip install -r requirements-production.txt 'sentencepiece==0.2.1' ruts
+          aiw-ru models install modernbert lightgbm transformer
+          python -B -m unittest tests.test_editorial_zen_pair_provider tests.test_editorial_zen_pair_funding tests.test_editorial_zen_pair_guard -q
+          git diff --exit-code --quiet
+      - name: Verify the independently authorized private run
+        env:
+          PAIR_BASE: '2f13323a7ca83a4bce7c0b0a7a0363316ce9a31c'
+          ZEN_CORE_PROFILE: 'true'
+          ZEN_CORE_IMAGE_WORKERS: '1'
+          EDITORIAL_PRIVATE_TOKEN: ${{ secrets.EDITORIAL_PRIVATE_TOKEN }}
+          ROUTERAI_API_KEY: ${{ secrets.ROUTERAI_API_KEY }}
+          ZEN_CORE_INTAKE_SECRET: ${{ secrets.ZEN_CORE_INTAKE_SECRET }}
+        run: |
+          set -eu
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          python -IB -c 'import sys,os;sys.path.insert(0,os.getcwd());from src.editorial_zen_pair_once import main;main()' > /dev/null 2>&1
