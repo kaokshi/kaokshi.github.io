@@ -680,6 +680,108 @@ class PublishTest(unittest.TestCase):
                 self.assertEqual(list(publish.ARTICLES.glob("*.json")), [])
                 self.assertIn("written", publish.publish(store, ARTICLE, owner_approved=True))
 
+    def test_bulk_and_single_denial_precede_inventory_or_artifact_reads(self):
+        from unittest.mock import Mock
+
+        store = Mock()
+        store.folders.side_effect = AssertionError("unexpected inventory")
+        store.read.side_effect = AssertionError("unexpected package read")
+        with tempfile.TemporaryDirectory() as folder, patch.object(publish, "SITE_CONFIG", Path(folder) / "site.json"):
+            for approval, settings, reason in (
+                    (False, '{"publication_enabled":true}', "owner_approval_missing"),
+                    (1, '{"publication_enabled":true}', "owner_approval_missing"),
+                    (True, '{"publication_enabled":false}', "publication_disabled"),
+                    (True, '{"publication_enabled":1}', "publication_disabled"),
+                    (True, '{"publication_enabled":false,"publication_enabled":true}', "publication_disabled")):
+                publish.SITE_CONFIG.write_text(settings)
+                with self.subTest(approval=approval, settings=settings):
+                    with self.assertRaisesRegex(publish.PublishBlocked, reason):
+                        publish.publish_all(store, owner_approved=approval, dry_run=True)
+                    with self.assertRaisesRegex(publish.PublishBlocked, reason):
+                        publish.publish(store, ARTICLE, owner_approved=approval, dry_run=True)
+                    with self.assertRaisesRegex(publish.PublishBlocked, reason):
+                        publish.finished_articles(store, owner_approved=approval)
+        store.folders.assert_not_called()
+        store.read.assert_not_called()
+
+    def test_lost_inventory_access_is_not_an_empty_or_successful_partial_scan(self):
+        from unittest.mock import Mock
+
+        with tempfile.TemporaryDirectory() as folder, patch.object(publish, "SITE_CONFIG", Path(folder) / "site.json"):
+            publish.SITE_CONFIG.write_text('{"publication_enabled":true}')
+            store = Mock()
+            store.folders.side_effect = PermissionError("private-note")
+            with self.assertRaisesRegex(publish.PublishBlocked, "^private_inventory_unavailable$"):
+                publish.publish_all(store, owner_approved=True, dry_run=True)
+            store.read.assert_not_called()
+            store.folders.side_effect = None
+            store.folders.return_value = [PREFIX, "articles/" + "a" * 64 + "/"]
+            store.read.side_effect = [(json_bytes({"article": ARTICLE}), None), CoreBlocked("private-note")]
+            with patch.object(publish, "publish", side_effect=AssertionError("partial inventory")):
+                with self.assertRaisesRegex(publish.PublishBlocked, "^private_inventory_unavailable$"):
+                    publish.publish_all(store, owner_approved=True, dry_run=True)
+            self.assertTrue(all(call.args[0].endswith("delivery/manifest.json") for call in store.read.call_args_list))
+
+    def test_bad_inventory_entries_are_isolated_without_following_their_claimed_ids(self):
+        data = artifacts()
+        second = ARTICLE.replace("11111111", "22222222")
+        second_prefix = "articles/" + publish.digest(second) + "/"
+        seal = "delivery/manifest.json"
+        # A second valid package without a cached feed uses its checked DOCX.
+        for path, raw in artifacts(chars=4600).items():
+            name = path.removeprefix(PREFIX)
+            if name == "delivery/rss-article.json":
+                continue
+            if name == seal:
+                raw = json_bytes({**json.loads(raw), "article": second})
+            data[second_prefix + name] = raw
+        foreign = ARTICLE.replace("11111111", "99999999")
+        invalid = [b"[]", b"null", b"1", b"{", b"", b'{"article":"private-note"}',
+                   json_bytes({"article": foreign}), b'{"article":"other",' + data[PREFIX + seal][1:]]
+        for i, raw in enumerate(invalid):
+            data["articles/" + publish.digest(str(i)) + "/" + seal] = raw
+        data["articles/foreign/" + seal] = data[PREFIX + seal]
+        data["articles/" + publish.digest("unfinished") + "/inputs/plan.json"] = b"{}"
+        store, before = Store(data), dict(data)
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            config = root / "site.json"
+            config.write_text('{"publication_enabled":true}')
+            with patch.multiple(publish, ROOT=root, SITE_CONFIG=config, ARTICLES=root / "content/articles"), \
+                    patch.object(publish, "write_once", side_effect=AssertionError("dry run wrote a file")):
+                result = publish.publish_all(store, owner_approved=True, dry_run=True)
+        self.assertEqual([item["article"] for item in result["published"]], sorted([ARTICLE, second]))
+        self.assertTrue(all(item.get("dry_run") is True for item in result["published"]))
+        self.assertCountEqual([item["reason"] for item in result["refused"]],
+                              ["private_manifest_invalid"] * 7 + ["package_identity_mismatch", "private_package_folder_invalid"])
+        self.assertTrue(all(item["article"] is None for item in result["refused"]))
+        self.assertNotIn("private-note", json.dumps(result))
+        self.assertNotIn(foreign, json.dumps(result))
+        self.assertFalse(any(name.startswith(("articles/foreign/", "articles/" + publish.digest(foreign) + "/"))
+                             for name in store.reads))
+        self.assertTrue(all(name.endswith(seal) or name.startswith((PREFIX, second_prefix)) for name in store.reads))
+        self.assertEqual(data, before)
+
+    def test_ambiguous_or_ineligible_manifest_stops_before_word_and_review_reads(self):
+        from src.editorial_rss_preflight import inspect_private, PreflightBlocked
+
+        data = artifacts()
+        key = PREFIX + "delivery/manifest.json"
+        manifest = json.loads(data[key])
+        for raw in (b'{"publication_authorized":true,' + data[key][1:],
+                    b'{"article":"other",' + data[key][1:],
+                    b'{"quality_sha256":"other",' + data[key][1:],
+                    json_bytes({**manifest, "article": ARTICLE + "2"}),
+                    json_bytes({**manifest, "publication_authorized": True})):
+            store = Store({key: raw})
+            with self.assertRaises(publish.PublishBlocked):
+                publish.public_article(store, ARTICLE, owner_approved=True)
+            self.assertEqual(store.reads, [key])
+            store.reads.clear()
+            with self.assertRaises(PreflightBlocked):
+                inspect_private(store, ARTICLE, manifest["quality_sha256"])
+            self.assertEqual(store.reads, [key])
+
     def test_the_article_needs_an_owner_decision(self):
         store = Store(artifacts())
         with self.assertRaises(publish.PublishBlocked) as caught:
