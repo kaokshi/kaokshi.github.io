@@ -2915,6 +2915,16 @@ def evaluate_channel(channel, spend, save, report, index, path, catalogue, prior
         status["text_qa"] = "failed"
         raise UnsafeToTest("article_subscription_link_missing")
 
+    def require_review_input(findings, replay=None):
+        # Final QA rejects a blank entry. It is neither approval nor an
+        # actionable finding. Preserve the exact original list for paid replay.
+        if all(isinstance(item, str) and item.strip() for item in findings):
+            return
+        if replay and _saved_text_reply(checkpoints, replay):
+            return
+        status["text_qa"] = "failed"
+        raise UnsafeToTest("text_audit_invalid")
+
     mode = ("Оригинальная вымышленная городская мистика без псевдодокументальных ссылок."
             if channel in LEGENDS_CHANNELS else
             "Научпоп. Выбери тему из предложенного каталога первичных источников.")
@@ -3232,6 +3242,7 @@ def evaluate_channel(channel, spend, save, report, index, path, catalogue, prior
         replay_state = getattr(checkpoints, "editorial_replay_state", None)
         historical, prose_locked = replay_state() if replay_state else (set(), False)
         passing_replay = None
+        latest_issues = issues
         pinned_replay = (0, revised, article, checks, audit) if selection and selection["attempt"] == 0 else None
         for attempt in range(edit_attempts + 1, 6):
             operation = f"audit-correction-{attempt}"
@@ -3267,6 +3278,10 @@ def evaluate_channel(channel, spend, save, report, index, path, catalogue, prior
                 raise UnsafeToTest("paid_checkpoint_input_changed")
             if not paid and not (issues or replay_facts):
                 break
+            # A rejected recheck may not have replaced the previous draft.
+            # Do not buy the same edit again on the strength of a broken audit.
+            findings = issues + latest_issues
+            require_review_input(findings, operation if paid else None)
             require_subscription(article, operation)
             edit_attempts = attempt
             if saved_policy is None and not paid:
@@ -3293,11 +3308,13 @@ def evaluate_channel(channel, spend, save, report, index, path, catalogue, prior
                     revised, article, checks, issues = carry_correction(
                         revised, article, checks, issues, reviewed, candidate, candidate_checks)
                 continue
+            require_review_input(findings, operation + "-qa" if paid else None)
             require_subscription(candidate, operation + "-qa")
             fresh = audit_text(candidate, operation + "-qa")
             fresh_issues = fresh.get("issues")
             if not isinstance(fresh_issues, list) or any(not isinstance(x, str) for x in fresh_issues):
                 raise UnsafeToTest("text_audit_invalid")
+            latest_issues = fresh_issues
             _, fresh_facts = (editorial_review.fact_evidence_for_version(
                 version, canonical(candidate), fresh, records) if records else ([], []))
             save(f"{channel}/audit-correction-{edit_attempts}-qa.json", json_bytes({

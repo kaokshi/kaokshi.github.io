@@ -686,6 +686,13 @@ class SubscriptionPreflightTests(unittest.TestCase):
             before, after = (name, name + "2") if mode == "bad_patch" else (name + "2", name)
             outputs += [json.dumps({"issues": ["Проверить конец."], "claims": []}),
                         json.dumps({"patches": [{"before": before, "after": after}]})]
+        if mode in ("blank_audit", "mixed_audit"):
+            issues = ["   "] if mode == "blank_audit" else ["Проверить конец.", ""]
+            outputs.append(json.dumps({"issues": issues, "claims": []}))
+        if mode == "blank_recheck":
+            outputs += [json.dumps({"issues": ["Уточнить призыв."], "claims": []}),
+                        json.dumps({"patches": [{"before": "Подпишитесь на", "after": "Подпишитесь сегодня на"}]}),
+                        json.dumps({"issues": ["  "], "claims": []})]
         success = mode in ("valid", "paid_history")
         if success or mode == "paid_invalid":
             outputs.append(json.dumps({"issues": [], "claims": []}))
@@ -719,7 +726,9 @@ class SubscriptionPreflightTests(unittest.TestCase):
                     pipeline.evaluate_channel("legends", router, session.evidence, report, None, Path("."),
                                               [], ([], []), None, checkpoints=session)
             if not success and not old:
-                self.assertEqual(str(outcome.exception), "article_subscription_link_missing")
+                audit_failed = mode in ("blank_audit", "mixed_audit", "blank_recheck")
+                self.assertEqual(str(outcome.exception), "text_audit_invalid" if audit_failed
+                                 else "article_subscription_link_missing")
                 self.assertEqual(report["articles"]["legends"]["text_qa"], "failed")
                 self.assertEqual(session.read("inputs/editorial-selection.json") is not None, mode == "paid_invalid")
             self.assertEqual(len(posts), len(outputs))
@@ -730,6 +739,15 @@ class SubscriptionPreflightTests(unittest.TestCase):
                 snapshot = pinned
             else:
                 self.assertEqual(pinned, snapshot)
+
+    def test_blank_audit_cannot_buy_a_correction_or_pass_as_empty_findings(self):
+        self._exercise_cta_stop("blank_audit")
+
+    def test_malformed_list_does_not_discard_a_real_finding(self):
+        self._exercise_cta_stop("mixed_audit")
+
+    def test_blank_recheck_does_not_buy_a_second_correction_on_the_previous_draft(self):
+        self._exercise_cta_stop("blank_recheck")
 
     def test_cta_without_registered_url_stops_before_plan(self):
         self._exercise_cta_stop("no_url")
