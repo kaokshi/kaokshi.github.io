@@ -741,6 +741,16 @@ if __name__ == "__main__":
     from tests.test_editorial_cinema_sources import ONE, jpg, private_entry
     from tests.test_editorial_zen_executor import Store
 
+    if sys.argv[1:] == ["legends-pilot"]:
+        from scripts.zen_private_batch_offline import clean_environment
+        from tests.test_editorial_legends_rehearsal import verify_storyboards
+        if not clean_environment():
+            raise SystemExit(1)
+        verify_storyboards(Fixture, Store, JOB, CHANNELS, paragraph, subscription.CHANNELS["legends"])
+        assert not forbidden
+        print("legends pilot verified")
+        sys.exit(0)
+
     if sys.argv[1:] == ["private-offline"]:
         from scripts.zen_private_batch_offline import clean_environment
         from tests.test_editorial_zen_parallel import rehearse
