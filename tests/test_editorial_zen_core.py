@@ -141,6 +141,40 @@ class CoreTest(unittest.TestCase):
                          [json.dumps(row, sort_keys=True)])
         self.core.register_image(article, 1, {**other, "image_embedding": [1.0, 0.0]})
 
+    def test_title_belongs_to_the_article_channel_even_on_replay(self):
+        article, other = "test/legends/1", "test/legends/2"
+        title = "Свечение над старой набережной"
+        with self.assertRaisesRegex(CoreBlocked, "cloud_title_checkpoint_invalid"):
+            self.core.register_title(article, "science", title)
+        self.assertEqual(self.core.title_history(other, "legends"), [])
+        self.core.register_title(article, "legends", title)
+        self.core.register_title(article, "legends", title)
+        with self.assertRaisesRegex(CoreBlocked, "cloud_title_checkpoint_invalid"):
+            self.core.register_title(article, "science", title)
+        with self.assertRaisesRegex(CoreBlocked, "duplicate_topic"):
+            self.core.register_title(other, "legends", title)
+        self.assertEqual(self.core.title_history(article, "legends"), [])
+        self.assertEqual(self.core.title_history(other, "legends"), [title])
+        # Topic comparison is still scoped to the channel, not global.
+        self.core.submit({"id": "new", "plan": {"items": [{"channel": "science", "count": 1}],
+                                                "day": None, "instructions": ""}})
+        self.core.register_title("new/science/1", "science", title)
+
+    def test_misfiled_title_is_not_ignored_reassigned_or_accepted_on_resume(self):
+        article, other = "test/legends/1", "test/legends/2"
+        title = "Свечение над старой набережной"
+        with self.core.db:
+            self.core.db.execute("INSERT INTO titles VALUES (?, ?, ?)", (article, "science", title))
+        for channel in ("science", "legends"):
+            with self.subTest(channel=channel), self.assertRaisesRegex(CoreBlocked, "cloud_title_checkpoint_invalid"):
+                self.core.title_history(other, channel)
+        for key in (article, other):
+            with self.subTest(key=key), self.assertRaisesRegex(CoreBlocked, "cloud_title_checkpoint_invalid"):
+                self.core.register_title(key, "legends", title)
+        self.assertEqual(self.core.title_history("new/cinema/1", "cinema"), [])
+        self.assertEqual([tuple(r) for r in self.core.db.execute("SELECT article,channel,title FROM titles")],
+                         [(article, "science", title)])
+
     def _prose_pair(self):
         pair = ("test/legends/1", "test/legends/2")
         for article in pair:

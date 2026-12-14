@@ -59,6 +59,15 @@ def _check_spend_article(request_id, article):
         raise CoreBlocked("ledger_operation_mismatch")
 
 
+def _validate_title_record(article, channel, title):
+    parts = article.split("/") if isinstance(article, str) else []
+    if (len(parts) != 3 or parts[1] != channel
+            or not re.fullmatch(r"[a-zA-Z0-9:_-]{1,120}", parts[0])
+            or not re.fullmatch(r"[1-9][0-9]*", parts[2])
+            or not isinstance(title, str) or not 4 <= len(title) <= 240):
+        raise CoreBlocked("cloud_title_checkpoint_invalid")
+
+
 def _validate_image_evidence(row):
     # The producer stores str(imagehash.phash(image)): 64 bits, including
     # leading zeros. Bare int(..., 16) also accepts signs and truncated hashes.
@@ -353,18 +362,30 @@ class Core:
             raise CoreBlocked("human_stage_approval_required")
 
     def title_history(self, article, channel):
-        return [row[0] for row in self.db.execute(
-            "SELECT title FROM titles WHERE channel=? AND article<>? ORDER BY article", (channel, article))]
+        # Check both keys: filtering only by the saved channel makes a
+        # misfiled topic disappear from its actual article's history.
+        rows = self.db.execute("SELECT article,channel,title FROM titles "
+                               "WHERE channel=? OR instr(article, ?) > 0 ORDER BY article",
+                               (channel, f"/{channel}/"))
+        history = []
+        for owner, saved_channel, title in rows:
+            if saved_channel != channel:
+                raise CoreBlocked("cloud_title_checkpoint_invalid")
+            _validate_title_record(owner, channel, title)
+            if owner != article:
+                history.append(title)
+        return history
 
     def register_title(self, article, channel, title, *, original_titles=False):
         with self.db:
             self.db.execute("BEGIN IMMEDIATE")
             self.check_stage(article, "plan")
-            previous = self.db.execute("SELECT title FROM titles WHERE article=?", (article,)).fetchone()
-            if previous and previous[0] == title:
+            _validate_title_record(article, channel, title)
+            previous = self.db.execute("SELECT channel,title FROM titles WHERE article=?", (article,)).fetchone()
+            if previous:
+                if tuple(previous) != (channel, title):
+                    raise CoreBlocked("cloud_title_checkpoint_invalid")
                 return
-            if previous or not isinstance(title, str) or not 4 <= len(title) <= 240:
-                raise CoreBlocked("cloud_title_checkpoint_invalid")
             if topic_duplicate_reason(channel, title, self.title_history(article, channel),
                                       original_titles=original_titles):
                 raise CoreBlocked("duplicate_topic")
