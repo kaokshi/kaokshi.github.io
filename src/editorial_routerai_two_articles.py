@@ -588,8 +588,22 @@ def pinned_legends_shot_requirements(checkpoints):
     return 2
 
 
+CINEMA_COVER_ANCHOR_CONTRACT = "inputs/cinema-cover-anchor-contract.json"
+
+
+def cinema_cover_anchor_context(checkpoints, article):
+    # No production path creates this opt-in. Never add a visual hold to an
+    # already-paid or historic plan by silently changing its pinned contract.
+    pin = checkpoints.read(CINEMA_COVER_ANCHOR_CONTRACT)
+    if pin is None:
+        return None
+    if pin != json_bytes({"schema": "zen-core/cinema-cover-anchor-v1"}):
+        raise UnsafeToTest("cinema_cover_anchor_contract_invalid")
+    return " ".join(article["intro"])
+
+
 def plan_images(answer, sections, *, science=False, cinema=False, legacy=False, licensed_photos=False,
-                legends_requirements_intro=None, legends_review_version=1):
+                legends_requirements_intro=None, legends_review_version=1, cinema_cover_intro=None):
     visual = field(answer, "style", STYLE_MAX)
     scenes = answer.get("images")
     if not isinstance(scenes, list) or len(scenes) != len(sections) + 1:
@@ -606,6 +620,14 @@ def plan_images(answer, sections, *, science=False, cinema=False, legacy=False, 
         if cinema and active_policy() == "v3" and cinema_title_card(scene["subject"]):
             raise UnsafeToTest("cinema_scene_still_required")
         if not legacy:
+            if cinema and slot == 0 and cinema_cover_intro is not None:
+                quoted = " ".join(row["anchor"].split()) if isinstance(row.get("anchor"), str) else ""
+                opening = " ".join(cinema_cover_intro.split())
+                if (not 4 <= len(quoted) <= 350
+                        or not re.search(rf"(?<!\w){re.escape(quoted)}(?!\w)", opening)):
+                    # Do not let a missing/out-of-context cover quote buy the
+                    # existing automatic visual-plan correction.
+                    raise UnsafeToTest("cinema_cover_anchor_unverified")
             if active_policy() != "v1" and not (isinstance(row.get("anchor"), str)
                                                 and 4 <= len(row["anchor"].strip()) <= 350):
                 # A missing anchor defaults to the opening of the section (or the subject
@@ -3718,6 +3740,10 @@ def evaluate_channel(channel, spend, save, report, index, path, catalogue, prior
                       "legacy": legacy_visual, "licensed_photos": licensed_photos,
                       "legends_requirements_intro": " ".join(article["intro"]) if shot_requirements else None,
                       "legends_review_version": shot_requirements}
+    if film and cinema_source_contract and not legacy_visual:
+        intro = cinema_cover_anchor_context(checkpoints, article)
+        if intro is not None:
+            visual_options["cinema_cover_intro"] = intro
     photo_cache = {}
     private_review = getattr(checkpoints, "private_photo_review", False) is True
     findable = bool(checkpoints and licensed_photos and active_policy() != "v1")
