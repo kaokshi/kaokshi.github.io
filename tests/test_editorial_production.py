@@ -79,6 +79,34 @@ class ProductionTests(unittest.TestCase):
                     {"file": "other.jpg", "section": 3, "cover_score": .3, "sha256": "d"}]
         self.assertEqual(editorial_images.select_cover(pictures), "cover.jpg")
 
+    def test_archive_hashes_use_one_snapshot_and_keep_display_orientation(self):
+        import imagehash
+        from PIL import Image
+
+        with TemporaryDirectory() as directory:
+            current, replacement = Path(directory) / "current.png", Path(directory) / "new.png"
+            first = Image.new("L", (84, 48))
+            first.paste(255, (0, 0, 32, 48))
+            exif = first.getexif()
+            exif[274] = 6  # 90 degrees clockwise
+            first.save(current, exif=exif)
+            second = Image.new("L", (84, 48), 127)
+            second.save(replacement)
+            expected = (digest(current.read_bytes()), str(imagehash.phash(first.transpose(Image.Transpose.ROTATE_270))))
+            later = (digest(replacement.read_bytes()), str(imagehash.phash(second)))
+            self.assertNotEqual(expected[1], later[1])
+            self.assertNotEqual(expected[1], str(imagehash.phash(first)))
+            open_image = Image.open
+
+            def replace_after_open(source):
+                decoded = open_image(source)
+                replacement.replace(current)
+                return decoded
+
+            with patch.object(Image, "open", side_effect=replace_after_open):
+                self.assertEqual(editorial_images.image_hashes(current), expected)
+            self.assertEqual(editorial_images.image_hashes(current), later)
+
     def test_corrupt_image_cannot_be_accepted(self):
         with TemporaryDirectory() as directory:
             memory = Memory(Path(directory), "2026-11-22", datetime.now(timezone.utc), {"daily_calls": {"fixture_a": 2, "fixture_b": 2}, "per_article_calls": {"fixture_a": 2, "fixture_b": 2}})
