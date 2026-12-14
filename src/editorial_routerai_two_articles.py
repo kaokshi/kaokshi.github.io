@@ -2870,6 +2870,20 @@ def _saved_text_reply(checkpoints, stage):
 EDITORIAL_SELECTION = "inputs/editorial-selection.json"
 
 
+def correction_fact_checkers(saved, *, paid):
+    """An interrupted edit must use a single known version, even on fiction."""
+    if saved is None:
+        if paid:
+            return editorial_review.LEGACY_FACT_CHECKERS
+        return (editorial_review.CURRENT_FACT_CHECKER,)
+    reason = "correction_fact_checker_invalid"
+    pin = checkpoint_record(saved, reason)
+    supported = (*editorial_review.LEGACY_FACT_CHECKERS, editorial_review.CURRENT_FACT_CHECKER)
+    if set(pin) != {"version"} or pin["version"] not in supported:
+        raise CoreBlocked(reason)
+    return (pin["version"],)
+
+
 def saved_editorial_selection(checkpoints, *, required_replies=()):
     """Only an absent pin is unselected. Never rebuild an already selected answer."""
     raw = checkpoints.read(EDITORIAL_SELECTION)
@@ -3381,12 +3395,7 @@ def evaluate_channel(channel, spend, save, report, index, path, catalogue, prior
                 continue
             policy_key = f"inputs/{operation}-fact-checker.json"
             saved_policy = checkpoints.read(policy_key)
-            if saved_policy is not None:
-                versions = (json.loads(saved_policy)["version"],)
-            elif paid:
-                versions = editorial_review.LEGACY_FACT_CHECKERS
-            else:
-                versions = (editorial_review.CURRENT_FACT_CHECKER,)
+            versions = correction_fact_checkers(saved_policy, paid=paid)
             # Older edits could start from the last accepted base, newer ones
             # from the rejected six-section draft plus its structural findings.
             # Choose only by the next saved request, never by trying a model.

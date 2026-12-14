@@ -262,6 +262,44 @@ class HistorySnapshotTests(unittest.TestCase):
                     pipeline.assert_not_called()
                     self.assertEqual(session.core.store.data, before)
 
+    def test_correction_checker_rejects_ambiguous_policy_but_keeps_all_historical_versions(self):
+        from src import editorial_routerai_two_articles as two
+
+        review = two.editorial_review
+        self.assertEqual(two.correction_fact_checkers(None, paid=True), review.LEGACY_FACT_CHECKERS)
+        self.assertEqual(two.correction_fact_checkers(None, paid=False), (review.CURRENT_FACT_CHECKER,))
+        for paid in (True, False):
+            for version in (*review.LEGACY_FACT_CHECKERS, review.CURRENT_FACT_CHECKER):
+                raw = json.dumps({"version": version}).encode()
+                self.assertEqual(two.correction_fact_checkers(raw, paid=paid), (version,))
+            for raw in (b"", b"null", b"{}", b"[]", b'{"version":3}', b'{"version":"unknown"}',
+                        b'{"version":{"version":"v1"}}', b'{"version":"v1","version":"v2"}',
+                        b'{"version":"v1","extra":true}', b'{"version":', bytes([255])):
+                with self.subTest(paid=paid, raw=raw), self.assertRaisesRegex(
+                        CoreBlocked, "correction_fact_checker_invalid"):
+                    two.correction_fact_checkers(raw, paid=paid)
+
+    def test_bad_correction_checker_stops_before_catalogue_or_edit_even_between_stages(self):
+        from unittest.mock import Mock
+        from src.editorial_zen_executor import execute
+
+        for channel in ("cinema", "science", "legends"):
+            for attempt, raw in enumerate((b'{"version":"v1","version":"v2"}', b'{"version":"v99"}',
+                                           b'{"version":false}', b'{'), 2):
+                with self.subTest(channel=channel, attempt=attempt):
+                    session = self.article(channel)
+                    session.save("inputs/history.json", b'{"titles":[],"prose":[]}')
+                    session.save(f"inputs/audit-correction-{attempt}-fact-checker.json", raw)
+                    before = dict(session.core.store.data)
+                    transport = Mock(side_effect=AssertionError("provider"))
+                    pipeline = Mock(side_effect=AssertionError("planner"))
+                    with self.assertRaisesRegex(CoreBlocked, "correction_fact_checker_invalid"):
+                        execute(session.core, session.article, "fixture", transport=transport, pipeline=pipeline,
+                                guard=lambda *_: 0, account=lambda *_: {}, claudy=Mock())
+                    transport.assert_not_called()
+                    pipeline.assert_not_called()
+                    self.assertEqual(session.core.store.data, before)
+
     def test_invalid_science_history_pin_blocks_before_catalogue_lookup(self):
         from unittest.mock import Mock
         from src.editorial_zen_executor import execute
