@@ -1,476 +1,59 @@
-name: Private one-shot three-model illustration benchmark
+name: Reconcile one already paid private image
 on:
   push:
     branches: ['dot/routerai-legend-images-ab-20261214']
     paths: ['.github/workflows/zen-core-performance-validation.yml']
 permissions:
   contents: read
-concurrency:
-  group: legend-visual-benchmark-20261214-v1
-  cancel-in-progress: false
 jobs:
   verify:
-    if: >-
-      github.repository == 'kaokshi/kaokshi.github.io' && github.ref == 'refs/heads/dot/routerai-legend-images-ab-20261214' &&
-      github.actor == 'kaokshi' && github.triggering_actor == 'kaokshi' &&
-      github.run_attempt == 1 && github.event_name == 'push' && github.event.before == '25b9137e09ddc7f332892123e5faae2cad2939cd' &&
-      github.event.after == github.sha && github.event.forced == false &&
-      github.event.created == false && github.event.deleted == false &&
-      github.event.head_commit.message == 'Compile and compare the private nine-frame Legends benchmark once' &&
-      vars.ZEN_CORE_PRODUCTION_ENABLED != 'true'
+    if: github.repository == 'kaokshi/kaokshi.github.io' && github.ref == 'refs/heads/dot/routerai-legend-images-ab-20261214' && github.actor == 'kaokshi' && github.run_attempt == 1 && github.event.before == 'e080d388ac78065acfb115dd89aefd76e54731b2' && github.event.head_commit.message == 'Inspect one existing paid image receipt without generation'
     runs-on: ubuntu-latest
-    timeout-minutes: 32
+    timeout-minutes: 4
     steps:
       - uses: actions/checkout@v4
         with:
           ref: 60b58989fa665088b2f255a82b5ad243d7895dca
           persist-credentials: false
-      - uses: actions/setup-python@v5
-        with:
-          python-version: '3.12'
-      - name: Prepare and compile audited source without owner keys
-        run: |
-          set -euo pipefail
-          umask 077
-          mkdir "$RUNNER_TEMP/zen-ab"
-          cat > "$RUNNER_TEMP/zen-ab/bench.py" <<'BENCH_PY'
-          """One three-model, three-scene illustration comparison. No editorial mutations."""
-          import base64, hashlib, json, os, re, time, urllib.request, urllib.error
-          from decimal import Decimal
-          from datetime import datetime, timezone
-          from pathlib import Path
-          from src.editorial_zen_core import amount
-          from src.editorial_zen_cloud import GitHubStore, CloudCore, blob_sha
-          from src.editorial_zen_chat_mailbox import read_data, bridge_read
-          from PIL import Image
-          from io import BytesIO
-          
-          REPO = "kaokshi/kaokshi.github.io"
-          REF = "refs/heads/dot/routerai-legend-images-ab-20261214"
-          OLD = "f93db787c9d6a6f0fcb449eae19e8491129c7c41"
-          BASE = "60b58989fa665088b2f255a82b5ad243d7895dca"
-          ROOT = "private-image-benchmarks/2026-12-14-matthew-legend-ab-v1/"
-          CAP = Decimal("60")
-          OPENAI_25 = "openai/gpt-image-2.5-sunburst"
-          OPENAI_26 = "openai/gpt-image-2.6-sunburst"
-          GOOGLE = "google/gemini-nano-banana-3"
-          MODELS = {"A": GOOGLE, "B": OPENAI_25, "C": OPENAI_26}
-          PROVIDERS = {GOOGLE: "google-ai-studio", OPENAI_25: "openai", OPENAI_26: "openai"}
-          # All rate vectors are hard limits in RUB/token, no fallback outside known vendors.
-          RATE_LIMIT = {OPENAI_25: {"prompt":"0.00055","image":"0.00088","image_output":"0.00330"},
-                        OPENAI_26: {"prompt":"0.00055","image":"0.00088","image_output":"0.00330"},
-                        GOOGLE: {"prompt":"0.00017","completion":"0.00083","image_output":"0.00330"}}
-          TOKENS = {OPENAI_25: {"prompt":1600,"image":2500,"image_output":3000},
-                    OPENAI_26: {"prompt":1600,"image":2500,"image_output":3000},
-                    GOOGLE: {"prompt":4000,"completion":3000,"image_output":3000}}
-          ORDER = (("s1","A"),("s1","B"),("s1","C"),("s2","C"),("s2","A"),("s2","B"),("s3","B"),("s3","C"),("s3","A"))
-          COMMON = (
-           "Мистическая редакционная иллюстрация к вымышленному рассказу, горизонтальный кадр 16:9. "
-           "Приложенный рисунок — лист моделей, возьми только внешность человека и конструкцию аппарата, "
-           "не копируй фон, схему или позу. Тот же герой: худощавый мужчина около 40 лет, короткие тёмные "
-           "волосы с проседью у висков, тёмно-бирюзовое пальто, один длинный бордовый шарф. Тот же копир: "
-           "старый напольный тёмно-серый копир, три янтарные кнопки на узкой серебристой панели, "
-           "тёмный выходной лоток и красная угловая наклейка справа внизу; никаких логотипов. "
-           "Старый пустой читальный зал, холодная сине-зелёная палитра, фактура киноплёнки, "
-           "мягкий боковой свет, детали держи читаемыми. Без надписей, цифр, логотипов, "
-           "водяного знака и дополнительных людей, кроме двойника только в сцене 3. Один цельный кадр, не коллаж. "
-          )
-          SCENES = {
-           "s1":"Сцена 1, обложка: широкий киношный план на уровне глаз. Копир хорошо виден с передней стороны в центре. Герой слева, не закрывает аппарат, смотрит на него. Один пустой чистый лист на лотке. Дальний стеллаж и мокрое окно на заднем плане.",
-           "s2":"Сцена 2: новый ракурс, камера низко справа, видны правый бок и передняя панель того же напольного копира. Герой справа поднимает один пустой лист, видны бордовый шарф и силуэт. Кнопки, наклейка и лоток остаются прежними. Без отражений людей.",
-           "s3":"Сцена 3: широкий вид на высокое окно. Герой стоит спиной к зрителю слева, обе руки опущены. В стекле его несомненный двойник, то же пальто и шарф, прижимает ОДНУ ладонь к стеклу и стоит под другим углом, поэтому это не обычное отражение. Тот же копир поодаль справа с видимой панелью. Ровно две фигуры включая двойника; без насилия."
-          }
-          
-          class Stop(Exception):
-              pass
-          class NoRedirect(urllib.request.HTTPRedirectHandler):
-              def redirect_request(self,*a,**k):
-                  return None
-          
-          def require(test, code):
-              if not test: raise Stop(code)
-          
-          def money(x):
-              return amount(x)
-          
-          def canonical(obj):
-              return json.dumps(obj,ensure_ascii=True,sort_keys=True,separators=(",",":"),allow_nan=False).encode()
-          
-          def save(store, sub, raw):
-              name=ROOT+sub
-              require(store.read(name)==(None,None),"prior_state_do_not_repeat")
-              sha=store.write(name,raw,None)
-              require(sha==blob_sha(raw) and store.read(name)==(raw,sha),"private_write_unconfirmed")
-          
-          def digest(raw):
-              return hashlib.sha256(raw).hexdigest()
-          
-          def route():
-              now=datetime.now(timezone.utc)
-              require(datetime(2026,12,14,8,30,tzinfo=timezone.utc)<=now<datetime(2026,12,14,9,30,tzinfo=timezone.utc),"window_closed")
-              require(os.environ.get("GITHUB_REF")==REF and os.environ.get("GITHUB_REPOSITORY")==REPO and
-                      os.environ.get("GITHUB_EVENT_NAME")=="push" and os.environ.get("GITHUB_RUN_ATTEMPT")=="1" and
-                      os.environ.get("GITHUB_ACTOR")==os.environ.get("GITHUB_TRIGGERING_ACTOR")=="kaokshi" and
-                      os.environ.get("BENCH_PRODUCTION_DISABLED")=="true","wrong_scope")
-          
-          class Provider:
-              def __init__(self,key):
-                  require(bool(key),"binding")
-                  self.key=key
-                  self.net=urllib.request.build_opener(NoRedirect)
-              def call(self,path,payload=None,limit=1_000_000,timeout=18):
-                  if payload is None:
-                      require(path in ("/key","/credits",*("/models/"+m+"/endpoints" for m in MODELS.values())),"read_route")
-                  else:
-                      require((path=="/images" and payload.get("model") in (OPENAI_25,OPENAI_26) and payload.get("n")==1) or (path=="/chat/completions" and payload.get("model")==GOOGLE and payload.get("max_tokens")==3000 and payload.get("modalities")==["image","text"]),"write_route")
-                  q=urllib.request.Request("https://routerai.ru/api/v1"+path,
-                      headers={"Authorization":"Bearer "+self.key,"Accept":"application/json","Content-Type":"application/json","Cache-Control":"no-store"},
-                      data=canonical(payload) if payload is not None else None,method="POST" if payload is not None else "GET")
-                  with self.net.open(q,timeout=timeout) as f:
-                      raw=f.read(limit+1)
-                  require(len(raw)<=limit,"response_size")
-                  return json.loads(raw,parse_int=Decimal,parse_float=Decimal,parse_constant=lambda x: (_ for _ in ()).throw(Stop("nonfinite")))
-              def funds(self):
-                  k=self.call("/key")["data"]
-                  require(k.get("disabled") is False and k.get("limit_reset")=="daily","key_unknown")
-                  limit, left = money(k["limit"]),money(k["limit_remaining"])
-                  require(0<left<=limit,"key_no_headroom")
-                  return min(left,money(self.call("/credits")["data"]["credits"]))
-          
-          def snapshot(store,secret,api):
-              a=bridge_read(secret,"account")
-              require(a.get("schema")=="zen-core/account-status-v1" and abs(money(a["observedAt"])-Decimal(str(time.time()*1000)))<=30000
-                      and all(a.get(k) is None for k in ("production","chat","claudyEditorial"))
-                      and a.get("productionLanes")==dict.fromkeys(("legends","science","cinema")),"account_busy")
-              v=read_data(store,"get_budget",secret)
-              b=v["budget"]
-              require(all(b[k] is False for k in ("unsettledRequest","overrun","rollingOverrun")),"budget_busy")
-              held=CloudCore(store).access(lambda c:sum((amount(x[0])+amount(x[1]) for x in c.db.execute("SELECT main,reserve FROM spend WHERE actual IS NULL")),Decimal(0)),expected_revision=v["ledgerRevision"])
-              return (v["ledgerRevision"],b["day"], min(money(b["mainRemainingRub"]),money(b["rollingRemainingRub"]),api.funds()-held), held)
-          
-          def pricing(api,model):
-              a=api.call("/models/"+model+"/endpoints")
-              rows=a["data"]["endpoints"]
-              # Validate selected and every potential endpoint, so a provider fallback cannot exceed the bound.
-              require(isinstance(rows,list) and 1<=len(rows)<=2 and any(x.get("tag")==PROVIDERS[model] for x in rows),"endpoint_missing")
-              totals=[]
-              for row in rows:
-                  configured=RATE_LIMIT[model]
-                  units=row["pricing_units"]
-                  tariff=row["pricing"]
-                  require(all(k in tariff and units.get(k)=="token" and money(tariff[k])<=money(v) and money(tariff[k])>0 for k,v in configured.items()),"price_changed")
-                  require(not any(k not in configured and not (model==GOOGLE and k=="web_search" and units.get(k)=="request") and money(v)>0 for k,v in tariff.items() if v is not None),"unknown_billable_component")
-                  totals.append(sum((money(tariff[k])*TOKENS[model][k] for k in configured),Decimal(0)))
-              return max(totals).quantize(Decimal("0.01"),rounding="ROUND_CEILING")
-          
-          def image(raw):
-              require(0<len(raw)<=6_000_000,"image_size")
-              try:
-                  with Image.open(BytesIO(raw)) as im:
-                      require(im.format in ("JPEG","PNG","WEBP") and getattr(im, "n_frames", 1)==1 and
-                              700<=im.width<=1800 and 490<=im.height<=1200 and abs(im.width/im.height-16/9)<0.04,"image_geometry")
-                      w,h,fmt=im.width,im.height,im.format
-                      im.verify()
-              except OSError:
-                  raise Stop("invalid_image") from None
-              return (w,h,{"JPEG":"jpg","PNG":"png","WEBP":"webp"}[fmt])
-          
-          def payload_for(model,scene,ref):
-              thumb={"type":"image_url","image_url":{"url":"data:image/jpeg;base64,"+base64.b64encode(ref).decode()}}
-              if model==GOOGLE:
-                  return {"model":model,"messages":[{"role":"user","content":[{"type":"text","text":COMMON+SCENES[scene]},thumb]}],
-                          "modalities":["image","text"],"image_config":{"aspect_ratio":"16:9","image_size":"1K"},
-                          "max_tokens":3000,"stream":False,"provider":{"only":[PROVIDERS[model]],"allow_fallbacks":False}}
-              return {"model":model,"prompt":COMMON+SCENES[scene],"n":1,"aspect_ratio":"16:9","resolution":"1K",
-                      "background":"opaque","output_format":"jpeg","quality":"medium","input_references":[thumb],
-                      "provider":{"only":[PROVIDERS[model]],"allow_fallbacks":False}}
-          
-          def extract(resp, model):
-              if model==GOOGLE:
-                  choices=resp.get("choices")
-                  require(isinstance(choices,list) and len(choices)==1 and choices[0].get("finish_reason")=="stop","response_count")
-                  row=choices[0]["message"]["images"]
-                  require(isinstance(row,list) and len(row)==1,"response_count")
-                  uri=row[0]["image_url"]["url"]
-                  require(isinstance(uri,str) and re.match(r"^data:image/(jpeg|png|webp);base64,",uri),"invalid_image_uri")
-                  return base64.b64decode(uri.split(",",1)[1],validate=True)
-              data=resp.get("data")
-              require(isinstance(data,list) and len(data)==1,"response_count")
-              return base64.b64decode(data[0]["b64_json"],validate=True)
-          
-          def run(store,secret,provider,ref,now=time.monotonic):
-              route()
-              require(not store.list(ROOT,require_complete=True),"prior_state_do_not_repeat")
-              require(0<len(ref)<=18000,"reference_size")
-              with Image.open(BytesIO(ref)) as im:
-                  require(im.format=="JPEG" and im.size==(384,384),"reference_shape")
-                  im.verify()
-              rev,day,available,held=snapshot(store,secret,provider)
-              require(available>=CAP,"insufficient_funds")
-              quotes={m:pricing(provider,m) for m in MODELS.values()}
-              require(all(0<x<=Decimal("16") for x in quotes.values()),"unknown_cost_bound")
-              ident={"run":os.environ["GITHUB_RUN_ID"],"commit":os.environ["GITHUB_SHA"],"base":BASE,
-                     "referenceSha256":digest(ref),"scope":"illustrations_ab_only","maxRub":str(CAP)}
-              require(re.fullmatch(r"[a-f0-9]{40}",ident["commit"]) and re.fullmatch(r"\d+",ident["run"]),"wrong_scope")
-              save(store,"claim.json",canonical({**ident,"day":day,"modelKey":MODELS,"order":ORDER,"ledgerRevision":rev}))
-              save(store,"reference.jpg",ref)
-              charged=Decimal(0)
-              results=[]
-              for scene,lab in ORDER:
-                  route()
-                  model=MODELS[lab]
-                  quote=pricing(provider,model)
-                  require(quote==quotes[model],"price_changed")
-                  rev_now,day_now,remaining,held_now=snapshot(store,secret,provider)
-                  require(rev_now==rev and day_now==day and held_now==held,"budget_changed")
-                  require(charged+quote<=CAP and quote<=min(remaining,available-charged),"budget_guard")
-                  p=payload_for(model,scene,ref)
-                  require(not any(k in p for k in ("tools","plugins","web_search_options")) and not model.endswith(":online"),"add_on_not_allowed")
-                  key=scene+"-"+lab
-                  save(store,key+"-claim.json",canonical({**ident,"label":lab,"scene":scene,"model":model,"quoteRub":str(quote),"requestSha256":digest(canonical(p))}))
-                  route()
-                  t=now()
-                  resp=provider.call("/chat/completions" if model==GOOGLE else "/images",p,limit=10_000_000,timeout=150) # exact one POST for this item
-                  elapsed=round(now()-t,3)
-                  billed=money(resp["usage"]["cost"])
-                  require(billed>0,"receipt_unverified")
-                  charged+=billed
-                  receipt={**ident,"label":lab,"scene":scene,"model":model,"costRub":str(billed),"seconds":elapsed,
-                           "generationId":str(resp.get("id",""))[:160],"quotedRub":str(quote)}
-                  save(store,key+"-billing.json",canonical(receipt))
-                  require(billed<=quote and charged<=CAP and resp.get("model",model)==model,"cost_or_route_mismatch")
-                  src=extract(resp,model)
-                  w,h,ext=image(src)
-                  path=key+"."+ext
-                  save(store,path,src)
-                  result={**receipt,"path":ROOT+path,"sha256":digest(src),"blob":blob_sha(src),"width":w,"height":h}
-                  save(store,key+"-result.json",canonical(result))
-                  results.append(result)
-              save(store,"verified.json",canonical({**ident,"outputs":results,"count":len(results),"actualRub":str(charged),"imagesOnly":True}))
-          
-          if __name__=="__main__":
-              try:
-                  source=Path(os.environ["RUNNER_TEMP"])/"zen-ab"/"reference.jpg"
-                  run(GitHubStore(os.environ["EDITORIAL_PRIVATE_TOKEN"]),os.environ["ZEN_CORE_INTAKE_SECRET"],
-                      Provider(os.environ["ROUTERAI_API_KEY"]),source.read_bytes())
-              except Stop as e:
-                  print("image_ab=stopped_"+str(e)+"_no_retry")
-                  raise SystemExit(1)
-              except urllib.error.HTTPError as e:
-                  print("image_ab=stopped_http_"+str(e.code)+"_no_retry")
-                  raise SystemExit(1)
-              except Exception as e:
-                  print("image_ab=stopped_unverified_"+type(e).__name__+"_no_retry")
-                  raise SystemExit(1)
-              print("image_ab=verified_outputs_private")
-          BENCH_PY
-          base64 -d > "$RUNNER_TEMP/zen-ab/reference.jpg" <<'BENCH_REF'
-          /9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAYEBQUFBAYFBQUHBgYHCQ8KCQgICRMNDgsPFhMXFxYT
-          FRUYGyMeGBohGhUVHikfISQlJygnGB0rLismLiMmJyb/2wBDAQYHBwkICRIKChImGRUZJiYmJiYm
-          JiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJib/wAARCAGAAYADASIA
-          AhEBAxEB/8QAHAABAQACAwEBAAAAAAAAAAAAAAUEBwMGCAIB/8QAWRAAAQIEAQMJEQ0FBwQDAQAA
-          AAECAwQFEQYSITETFRY1QVSCstEHCBQiNkVRYWV0dZSjs8HS4TIzNEZVcXOBhJGSscMXUlOTpCNC
-          ZIOhosIkJUNEYtPicv/EABoBAQEBAQEBAQAAAAAAAAAAAAABAgMEBQb/xAArEQEBAAICAgECBQUA
-          AwAAAAAAAQIRAzEEElEFIRMyNEFxFCJhcrEjwfD/2gAMAwEAAhEDEQA/AN+AA6uQAY05PycmirMz
-          LIa2RclVu5Uva6ImdSoyQSdkNH355N/INkNH355N/INVPafKsCTsho+/PJv5Bsho+/PJv5BqntPl
-          WBJ2Q0ffnk38g2Q0ffnk38g1T2nyrAk7IaPvzyb+QbIaPvzyb+Qap7T5VgSdkNH355N/INkNH355
-          N/INU9p8qwJOyGj788m/kGyGj788m/kGqe0+VYEnZDR9+eTfyDZDR9+eTfyDVPafKsCTsho+/PJv
-          5Bsho+/PJv5BqntPlWBJ2Q0ffnk38g2Q0ffnk38g1T2nyrAk7IaPvzyb+QbIaPvzyb+Qap7T5VgS
-          dkNH355N/INkNH355N/INU9p8qwJOyGj788m/kGyGj788m/kGqe0+VYEnZDR9+eTfyDZDR9+eTfy
-          DVPafKsCTsho+/PJv5Bsho+/PJv5BqntPlWBJ2Q0ffnk38g2Q0ffnk38g1T2nyrAk7IaPvzyb+Qb
-          IaPvzyb+Qap7T5VgSdkNH355N/INkNH355N/INU9p8qwJOyGj788m/kGyGj788m/kGqe0+VYEnZD
-          R9+eTfyDZDR9+eTfyDVPafKsCTsho+/PJv5Bsho+/PJv5BqntPlWBhydTkJxUbLzTHuVVRGKuS5c
-          18yLnMwKAAigBjVOaSTkI8yqoiw2KrboqortCJm7dioxJqYiz0aLT6fHSEsNLR5hM+p3vZrU3XZt
-          O585kSdNk5RUfDgo6NdVWNE6Z6qqZ1yl7Pa7IpEqspIQob0XVnJlxVcqKqvXOt13c+b6jMCSfvQA
-          EaAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABjTkhJziKkzLMiLZEylSzkS9
-          7IqZ0MGHFi0h7IU7MrHlIr8mHMRF6aG5bqjXdlLf3tzdsliucU3Lw5qWiS8VLsiNVq9rtp2ys2OU
-          E+hTESPTmtjreYgOWDF3bOats67q2st+2UAs+4ScVbQzXA46FYk4q2hmuBx0E7TLqqwAI0AAAAAA
-          AAAAAAAAAAAAAAAAAAAACfQJiNN0iBMTD8uK/KynWRL2cqbnzFAk4V2hleHx1Kxb2zOgAEaAAAAA
-          AAAAAAAAAAAAAAAAAAAScP8AXLv6L6CsScP9cu/ovoKxazOgk4q2hmuBx0KxJxVtDNcDjoJ2ZdVW
-          ABGgAAAAAAAAAAAAAAAAAAAAAAAAAAScK7QyvD46lYk4V2hleHx1Kxb2zj1AAEaAAAAAAAAAAAAA
-          AAAAAAAAAAAScP8AXLv6L6CsScP9cu/ovoKxazOgk4q2hmuBx0KxJxVtDNcDjoJ2ZdVWABGgAAAA
-          ABDxJizDmG8hK1VYMpEiWyYVlfEVFvZ2Q1Fdk9KqXta6WudBrHNzwzKQ46SFPn52LDfkw1ejYUKK
-          l7Xyrq5EtdUu2+i6JuE220DyNzReafXcZLEk0/7dRnZC9Aw3I7Lc3Pd77Irs63tmalm5rpdegmPZ
-          v1e9weCAPc9XvcHi/AGM6rgqtJUJBdVl4lmzUo91mR2JuL2HJdbO3L7qKqL6nwnj3CuKVZCpVUYs
-          05qOWUjosOKiqiqrURczlREW+SrkS2m1lNS7SzTtIAKgAAAAAAACThXaGV4fHUrEnCu0Mrw+OpWL
-          e2ceoAAjQAAAAAAAAAAAAAAAAAAAAAAACTh/rl39F9BWJOH+uXf0X0FYtZnQScVbQzXA46FYk4q2
-          hmuBx0E7MuqrAAjQAYNcqkpRKPOVaefkS0pCWI+yoiutoal1RFcq2REvnVUQBWavTKJIunqtPQZK
-          Wbfp4rrZS2VclqaXOsi2RLqtsyHnjHXNdrdbiLLUJ8ai09Loqw3pq8Xpro5XpnZmROlau65FVyLm
-          6rjrF1TxhWFnp5dSgQ7tlpVrrsgMXcTsuWyXdu9pERE62VztfEaK2EiKqKqroQwYj3PW7lv2uwZU
-          4l4SLbQukwjnnfvp1wk1sB9wYcSNFZBgw3RIsRyNYxiXc5VzIiImlTbeFuZdKw4UKaxDEdHjObdZ
-          OE7JYxVvmc5Fu5c6aFREVF90hxzzmE+70YceWd+zW9Ew7Wq5lrS6fFmGMvlRMzGIqWzZTlRL50zX
-          uY9UpNTpUXUqlIx5Vyuc1qxWKjXq3TkrocmdM6XTOh6cgw4cGEyDBhthwobUaxjEs1qJmRERNCCN
-          DhxoT4MaG2JCiNVr2PS7XIuZUVF0oeb+ou+nq/pprv7vKp9wojobrpo3U7JuzHGA6TM0icnKRTmy
-          9ShtSIxsC6NejUzsRiXS6pe1kRVdbPnU0genDkmc3Hl5OO4XVbPwHzUa/htYUGLFfVaW1itSTmIl
-          lZmRG5D1RVaiZKJk522vmut09H4XxLRsT05k9SJxkZFajokFXIkWAq36V7b3at0XtLa6KqZzxlBR
-          EhMROwWcMV+p4arEGq0qPqUeHmc12dkVi6WPTdatvyVLKiKnqePeq9mgh4LxJKYrw7LVmUbqWqXb
-          FgK9HOgxEWytVU+pUvZVRUWyXLhGgABQAAScK7QyvD46lYk4V2hleHx1Kxb2zj1AAEaAAAAAAAAA
-          AAAAAAAAAAAAAAAScP8AXLv6L6CsScP9cu/ovoKxazOgk4q2hmuBx0KxJxVtDNcDjoJ2ZdVWABGg
-          81c3TFz63iJ1ClltT6TFcxVRzk1WNZEcrkWydKt2pm/eW6o7NvnHFc2N4UqVaSHqkSWhf2bVbdFi
-          OVGsul06XKcl7Le17HjgrGVAAVhxzCXgvS9s1zHp8lNVGdgyUlAdHmIzslkNulV9CbqquZEzmVES
-          7FRdCm4eZJRpGTw5BqrIWVOzmWkSK7OqNa9URrewnSoq9lfmS3n58vSbevx8Pe+rmwLgWVw47o2a
-          itnKk5tkiI2zYKKmdGX0rpTKzLbNZM9+5gHy8srld19fHGYzUAAZaDQ/NSw9DolfbGk4LYUlPNV8
-          JjEsjHpZHtRL6M6LoROmsmg3wdD5sqIuGJW+5PMX/Y878Nszk+XDyJLx2/DUYPxvuU+Y/T674TuX
-          Msxc/COJoceKt6dN5MGcarnWazKT+0REvdzc66FzK5Ete56xPDh6q5jFc18wFI5UPIi07/oX2bZr
-          tTa3JVM6/wBxWX0Z75rWI3jXeQARsAAEnCu0Mrw+OpWJOFdoZXh8dSsW9s49QABGgAAAAAAAAAAA
-          AAAAAAAAAAAAEnD/AFy7+i+grEnD/XLv6L6CsWszoJOKtoZrgcdCsScVbQzXA46CdmXVVgARpqbn
-          jai2XwlI05sy+HGnJxHrCbdEiw2NXKvbMqI50NbLu2XczedTeXPNfFv7V+kaNK55dgAKy/HJdqm4
-          +ZHPdE4XWUc6HlScdzEa1emyHdMiuS+6quRF7XaU06ds5mFZ1qxGknFW0tULQlzaH36RdCrpVW7i
-          dNddB5/Ix9sLp6fGz9OSbbQqWE8P1OdiT09T9WmItst+rPbeyIiZkciaEQxdgmFPkr+oi+sdmB82
-          cmc+0tfYvFhfvZHHKwIUrLQZWAzIgwWNhsbdVs1EsiXXtEepYTw/U52JPT1P1aYi2y36s9t7IiJm
-          RyJoRC4DMysu5VuOOU1Y6zsEwp8lf1EX1jrfNonrStNpjXQ1y3ujvbfp25KZLV05kXKfubnaU2Ua
-          AxnWdfsRzE4xby0P+yl83/jbey6EXOqq7PnS9tw9PB7Z57t3p5PJ9ePj1jNbRkzJYAH03yA3dztN
-          RakeuUmJMvy3thTEGAt1bZFVsRybiL00NF3VzabZtIm1edx6uJ7wZE87CIs7ejgAR1AABJwrtDK8
-          PjqViThXaGV4fHUrFvbOPUAARoAAAAAAAAAAAAAAAAAAAAAAABJw/wBcu/ovoKxJw/1y7+i+grFr
-          M6CTiraGa4HHQrEnFW0M1wOOgnZl1VYAEaaO55r4t/av0jRpvLnmvi39q/SNGlc72AArIfj0unbP
-          05WwXOajkVM/ZM5ZTHt24eDk5svXjm62ZgHHUONCbS6/Mthxobf7Kciusj0T+69V0O7a6d3P7rY5
-          5rdLOXdbcuUfEWJKTkNlqm58FuSmox11RmS3Q1EX3KWzdKqf6IeDk4sLd419nh4fLxms+OtzzdK6
-          JmHxtcZ+DlW6SDGyWpmtmSxjxaRDgwnxYtbqUOGxque981ZGomlVW2ZDXv7RcR71pn8uJ651qrVj
-          EFWarKhVIkWGrUa6E1chjkRbpdrURFW+6qdjsHLHjv713y4ueT7cdrs/NDxt0asWjUaL/wBLnbMT
-          LF997LWr+72V3fm91r9qWSxzJLOTQrT8fCcxLqqfUe/j/DxnrjXyufxfK+/JyYWSOMAHd84Nq87j
-          1cT3gyJ52EaqNq87j1cT3gyJ52ERZ29HAAjqAACThXaGV4fHUrEnCu0Mrw+OpWLe2ceoGg6xzYMW
-          y+L6jQ5SSoyQZeoRZSFFjwYy6Hua3KVr9K27H3Ib8PIteloU3jXGEGM27Vqkey7qLqsTOgVs7Z/z
-          R97YY/BMesNn/NH3thj8Ex6x0bDVYmGzDKPU1dEjqi9DzNr6s1EuqO/+SJu7vz517QGd1R2f80fe
-          2GPwTHrDZ/zR97YY/BMesTgDdUdn/NH3thj8Ex6w2f8ANH3thj8Ex6xOAN1R2f8ANH3thj8Ex6w2
-          f80fe2GPwTHrE4A3VHZ/zR97YY/BMesNn/NH3thj8Ex6xOAN1R2f80fe2GPwTHrDZ/zR97YY/BMe
-          sTgDdUH80bmhSqJMR6ZQJuDDVHRIEskZsV7b50aquVEW19xfmXQbRwniqi4qlIkxSZlznwFRsxLx
-          WKyLLvVL5L2r9aXS6KqLZVspp4wVg1CnVmBiDD0yyUqsKzX6pfUpmHmuyIiaUzJn05k0KiKgleiw
-          dPwDjqSxY2ZlYks6mViTVeiKfFiI9yNvme11ky2rdM6JmVewrVXuBGwAAScP9cu/ovoKxJw/1y7+
-          i+grFrM6CTiraGa4HHQrEnFW0M1wOOgnZl1VYAEaaO55r4t/av0jRpvLnmvi39q/SNGlc72AC5Wb
-          QzYSIkNtuwYJ+tc5q3atjly8dzmo+j9O87HxOS5ZY7l+zPBjNmFT3SX7aHOx7Xp0q6NJ4suPLHt+
-          x8b6h4/k3WGX3+L3/wDfw+gAc3uDimEvDv2FPtz2t905EOGLGY5qtS69s68eOXtLI+Z9Q5+CcGfH
-          llN2X7b+/wDhwAA+i/BBtXncerie8GRPOwjVRtXncerie8GRPOwiLO3o4AEdQAAScK7QyvD46lYk
-          4V2hleHx1Kxb2zj1A8l1Pq7xd4Uj+diHrQ8l1Pq7xd4Uj+diBa4Z2VZNMb0zocWGuVCiszOY7soX
-          sNVmLOufT6gzIn4DcpXNTpYrL2y07G5dPaiSjCqEJWok9LxHQJuWRXw4rdObcXsouf7/AJwjYIOl
-          QsQV+JCZEbDpyI9qOS7H7vCPrX3EP7lN/BE5QmncwdM19xD+5TfwROUa+4h/cpv4InKDTuYOkxqx
-          iGMjWavKSqXur4MNXO+azrocfR1f+Wl8Wh8gNO9A6L0dX/lpfFofIOjq/wDLS+LQ+QGnegdF6Or/
-          AMtL4tD5DhfrjFe6JHrM6r3L/wCKJqbdH7qZgabABr7U5v5XqXjLhqc38r1LxlwNO5T9ObMxWTkv
-          MR5CowWq2BOy0R0OJCv20VLpnVLdhV0XNiczrmhtqDkw/iqLAka/ByWsiOcjIc+irktdD0JlqtkV
-          qaV0Jpa3ROpzfyvUvGXGLUZV8aUidET85MNhor2tixlcl0Rc9lCx7IBFwVGjTGDaDMTEV8aNFp0u
-          +JEiOVznuWG1VVVXOqqu6WiNJOH+uXf0X0FYk4f65d/RfQVi1mdBJxVtDNcDjoViTiraGa4HHQTs
-          y6qsACNNHc818W/tX6Ro03lzzXxb+1fpGjSud7fgANOQAAgZEp/f+oxzJlUTIVd25x5/yV9f6Pjb
-          5mN+N/8AHOY0y5yPREVUS2i5kmLNe+J8x5eD879J9ZyuPiWy/vHCAD6D8IH6fgDUr9Nq87j1cT3g
-          yJ52EaqNq87j1cT3gyJ52EZbnb0cACOoAAJOFdoZXh8dSsScK7QyvD46lYt7Zx6geS6n1d4u8KR/
-          OxD1oeS6n1d4u8KR/OxAtfZwT/wGY+id+SnOcE/8BmPonfkpUcMl8DgfRt/I5jsHMzpkjVp1JeoQ
-          NWhNkstG5bm2ddiXzKnZU2LsLw18m+XiesTY00DZEfDdGbVJyD0BkMhKxIbNUfnarUXKzrdbuVyX
-          0dL2UUzqHhOgTVLhRpinZT1V6I/VYiZbUcqNd7q2dqIt0zLfNmPFxeZhy82fDJd4vVyePlx8ePJb
-          9q1SDvsvSKfL05s9DkIazjWq5IMRFe3VP4Sscq36bpLe67eVnO1Vyl0uVpcWNL0iRa9FYiv6FYuQ
-          1XIjnaLZmqq3XMls+Yzwedx8+OeWMv8AavL4ufFcZbP7mmAbQptHpcvVJaDCp0CMyOrkisjM1XJa
-          jVXKTKurbOyUvo6bPntbs2sdF+R5HxZnIdPF8rHyeP8AExmox5HBlwZ+mVaJBvqXpVLlozY0vTZS
-          DFbfJfDgNa5M1syohmnq287zwD0OBseeocN8WI2FCY58R6o1rWpdXKuhEQx534HH+jd+R6NPOU78
-          Dj/Ru/Iux6hwF1DYd8GS3mml0hYC6hsO+DJbzTS6RpJw/wBcu/ovoKxJw/1y7+i+grFrM6CTiraG
-          a4HHQrEnFW0M1wOOgnZl1VYAEaaO55r4t/av0jRpvLnmvi39q/SNGlc72/DNmtrZH/M4xhGZEu+l
-          QXqqIkKK5iJbTdLmnFhgAAZUr72vzmKZUr72vznDn/I+39E/Vz+K5jFmvfE+YyjFmvfE+Y83B+d9
-          /wCt/pL/ADHCAD6D8KAAD9Q2rzuPVxPeDInnYRqpDavO49XE94MiedhErpi9HAAy7AAAk4V2hleH
-          x1KxJwrtDK8PjqVi3tnHqB5LqfV3i7wpH87EPWh5LqfV3i7wpH87EC19nBP/AAGY+id+SnOcE/8A
-          AZj6J35KVHbOY9tqveH/ACYbbNA4bqs7SILY8g9sONEl2w8tWo7JS7VzIub+7bP2VLOzTEvyl5CH
-          6pnQ25NyMlOZHRknAmci+Tq0NH5N9Nrpm0IZJprZpiX5S8hD9UbNMS/KXkIfqk9V2250DJdF9G9B
-          wOiv4+ppl6Le6tfRmMk0xExjiSJDdDdU3Ij0VFVsJjVz9hUbdPnQwNfK18sT3jL+Usx0b23bKSMl
-          J5fQcnAlsu2VqMNGZVtF7Jn0qZJonXytfLE94y/lGvla+WJ7xl/KJjrot323sDROvla+WJ7xl/KT
-          hpHocHngDQ9Dmg8Yba1v6ePxnGIcM78Dj/Ru/Iuh6hwF1DYd8GS3mml0hYC6hsO+DJbzTS6RpJw/
-          1y7+i+grEnD/AFy7+i+grFrM6CTiraGa4HHQrEnFW0M1wOOgnZl1VYAEaaO55r4t/av0jRpvLnmv
-          i39q/SNGlc72/DN6zfaP+JhGb1m+0f8AE04sIAADMl/ekMMzJf3lp5/I/I/QfQf1OX+t/wCxyGLN
-          e+J8xlGHMKqxV7Rw8f8AO+x9cyk8XXzY4wAe9+HAAB+obV53Hq4nvBkTzsI1UhtXncerie8GRPOw
-          iV0xejgAZdgAAScK7QyvD46lYk4V2hleHx1Kxb2zj1A8l1Pq7xd4Uj+diHrQ8l1Pq7xd4Uj+diBa
-          +zFqcRIdPmHORVRWK3N283pMowa3tZG4PGQI5ILNSl2sVyZMJiXcuZLImk+Oi5Tfkv8Azm8p+zfw
-          Cc+gf+R0Uo7z0XKb8l/5zeU4HVWmtcrVnG3RbLZrlT70Q6aAO46703fafgfyHHFrdOh2yYkSLf8A
-          hs0fisdSAHadf5D9yY/A31hr/IfuTH4G+sdWAHYdkbN4r/O//I2Rs3iv87/8nXgBdi4ijK5NRlYT
-          W2zo9Vct/qsceyGb/gS/3O9YjADt9DqEWfhzKxYcNiw8m2Qi7t+yq9gyp34HH+jd+RJwl71Pf5f/
-          ACK078Dj/Ru/IEeocBdQ2HfBkt5ppdIWAuobDvgyW800umWknD/XLv6L6CsScP8AXLv6L6CsWszo
-          JOKtoZrgcdCsScVbQzXA46CdmXVVgARpo7nmvi39q/SNGm8uea+Lf2r9I0aVzvb8MyXRHU2byrqj
-          HMc1L6FVVS/3GGZsrtbPf5fGNOLCAAAzIHvTTDM6H7235kPN5F/tkfo/oGP/AJ8sv8f+30Ycx784
-          zDDmPfnHLx/zPpfXv02P+0/5XGAD3PxQAAP1DavO49XE94MiedhGqkNq87j1cT3gyJ52ESumL0cA
-          DLsAACThXaGV4fHUrEnCu0Mrw+OpWLe2ceoHkup9XeLvCkfzsQ9aHkup9XeLvCkfzsQLX2YNb2sj
-          cHjIZxg1vayNweMgR9TfwCc+gf8AkdFO9TfwCc+gf+R0UoA3HQqPSYtDp0SJS5N73y0NznOgNVXK
-          rUuqrYztZKN8kSPi7OQ16uf4kaOBvyVlZWUhrDlJaFLsVcpWwmI1FXs2T5kOYeqfif4aFlJKdnMv
-          oSUjzORbK1KGr8m+i9tGhTI1krPyRPeLv5DeQL6p+I0lL4erkeM2EylTSOdoWJCVjfrV1kQzNhuJ
-          Pk7y0P1jcIHqfiVqCHgvEb4jWOkWw0cqIr3RmWb21sqr9yHXD0EaSxTBiQMR1JkVuS5Zh70S98zl
-          ykX7lQlmm8Mre2dhL3qe/wAv/kVp34HH+jd+RJwl71Pf5f8AyK078Dj/AEbvyMtx6hwF1DYd8GS3
-          mml0hYC6hsO+DJbzTS6ZaScP9cu/ovoKxJw/1y7+i+grFrM6CTiraGa4HHQrEnFW0M1wOOgnZl1V
-          YAEaaO55r4t/av0jRpvLnmvi39q/SNGlc72/DMlVTW+dbdLqjFROEYZm0z/2+93+g04sIAADKgRE
-          ciMXMqJ95ihMy3Q58mEzmq93heZn4nJ74/efvFAw5j35xzwYuWmS73X5nBMe/OPPw43HOyv0H1fn
-          4/I8LHk47uXKf8rjAB7H5EAAH6htXncerie8GRPOwjVSG1edx6uJ7wZE87CJXTF6OABl2AABJwrt
-          DK8PjqViThXaGV4fHUrFvbOPUDyXU+rvF3hSP52IetDyXU+rvF3hSP52IFr7MGt7WRuDxkM4wa3t
-          ZG4PGQI+pv4BOfQP/I6Kd/zZLmqiORyWVFS6Khw9CSm85f8Akt5CjtUTF+HIcR0N1SaqtVUVWwnu
-          TN2FRLL86GPNY3w/Bho+HHizKqtsiFCVFTt9NZP9SFCa2C3IgsbCbe9obUal/qPvLf8AvL95r2rn
-          +HFrZjK/JFW8XT1jD2Zzr47ocHDkwrLrkuixdTunZW7bJ95PBPar6RmzWKq46GiSlEgQn3zuizLY
-          iW7Fkye1unDCxHih98uVpkG2jLylv+FynABur6R+TFUxZFjOiMqUnAauiHDh3anzZTVX/U+Yk1iK
-          Yl1hTFfcxXe61CA1qpn3HJkqfYJur6xhtgVVHIr8R1BW3zokRyKqfPlHDMUeWmYzo0xMzkaK73T4
-          kVHOXczqqFIBdManyMCQbFbAWIuq2vluRbWv2ETsn7UHNZJR1ctkyFT61zIZBh1ja6N9X5oQessM
-          yEal4bpVMmHMdGk5ODAiOhqqtVzGI1VS6Itrp2CkARpJw/1y7+i+grEnD/XLv6L6CsWszoJOKtoZ
-          rgcdCsScVbQzXA46CdmXVVgARpo7nmvi39q/SNGm8uea+Lf2r9I0aVzvb8M2mf8At97v9BhGZTFV
-          YsWEiKrosF7Gp27X9BpxYYAAAAAmZbofrnK52Uuk/ATX7te2Xr67+wACsgAA/UNq87j1cT3gyJ52
-          EapQ2tzuPVxPeDInnYRK6YvRwAMuwAAJOFdoZXh8dSsScK7QyvD46lYt7Zx6geS6n1d4u8KR/OxD
-          1oeS6n1d4u8KR/OxAtfZg1vayNweMhnGDW9rI3B4yBHOACgAAAAAAAAAAAAAGHWNro31fmhmGHWN
-          ro31fmhB7EABGknD/XLv6L6CsScP9cu/ovoKxazOgk4q2hmuBx0KxJxVtDNcDjoJ2ZdVWABGmjue
-          a+Lf2r9I0aby55r4t/av0jRpXO9vwzaPtlB4XFUwj6Y9zHI5jla5NCtWymnF8gAAAAAAAAAAAACG
-          1udx6uJ7wZE87CNUobW53Hq4nvBkTzsIldMXo4AGXYAAEnCu0Mrw+OpWJOFdoZXh8dSsW9s49QPJ
-          dT6u8XeFI/nYh60PJdT6u8XeFI/nYgWvswa3tZG4PGQzjBre1kbg8ZAjnBjRVnliu1FICQ09zl3u
-          ubtHx/3L/C/7ijMBhpBn3Jd061ir/dbDRUT61DpecVFRZ9bLmzQkQDMBh9A/4ya/mewLIMclokxM
-          RG7rXRLooGYfMSIyGmVEe1iaLuWxi62yX8H/AHLyn0ynybHI5ICKqdlVVPuUDk6Klt8QvxofESel
-          IdsqOxb/ALvTfkffQstveF+BD6hwYMNcqHCYxdF2tRAMfXKS/jf7V5AlQhuVdSgx4rUzZTGXQzAB
-          h9Hf4Oa/l+046jEWLSYj1huhqtulcmdOmKBh1ja6N9X5oQexAARpJw/1y7+i+grEnD/XLv6L6CsW
-          szoJOKtoZrgcdCsScVbQzXA46CdmXVVgARpo7nmvi39q/SNGnoDnlJDVKHRqpqtuhpl8vqeT7rVG
-          5V73zW1LRbPldrP5/K55dvwAGnEAAAAAAAAAAAAAENrc7j1cT3gyJ52EapQ3JztchqlcrNU1W3Q0
-          syX1PJ91qjsq975ralotnyu1nldMHoAAGXYAAEnCu0Mrw+OpWJOFdoZXh8dSsW9s49QPJdT6u8Xe
-          FI/nYh60PJdT6u8XeFI/nYgWvswaxZ0okFVVFjRGsRUS9s9/QZxgVb3Mp3yz0hGQACgDidMy7VVr
-          o8NFTMqK9Mx8um5VEVVmIdkz5nIoHODD1ykv43+1eQLUpS3SPdEcuZGtat1AzAYfR3+Dmv5ftCzk
-          Ryo2FJR1cv76ZCfeBmAw9Xnd4eWQapUHqiMlocJN1Yj8q/3AZgMP/uX+F/3BIU+9Vc+bZCXcayHl
-          J/qBmGHWNro31fmh9MlKg++ROOdbTaAinxU5ePBo8XVspyoqXe5trqrr6DNs623OPOz2kunsUABE
-          nD/XLv6L6CsScP8AXLv6L6CsWszoJOKtoZrgcdCsScVbQzXA46CdmXVVgARp1Hmr0WNXsB1OTlZd
-          kebhtbHgNcxXOymORyoyyKuUrUc1Lacq2hVPJR7jPJXNPwpGwpiiYlmQHspsw5YsjEVFyVYudWIq
-          qqqrFXJW63zIv95CsZR1AAGnAAAAAAAAAAAAAAEPTXMCosal4JWcmZdkKNU46x2OyFSIsFERrEdd
-          EW10c5NKWfdNKnn7CGH53E9flaRIseqxXIsWK1uUkCHdMqIudEsiL2UutkTOqHsSQlJeQkZeRlIe
-          py0tCbChMuq5LGoiIl1zrmRNJmuuEc4AI6gAAk4V2hleHx1KxJwrtDK8PjqVi3tnHqB5OrUKJL80
-          HFkGPDdBiOqMWI1kRMlVY6I9yORF3FRzVRewqdk9YnQua1ghuKaOs7TYDW4hkW3lIyPRixG3u6E5
-          VSyoqK617Ijl0oiuuVoswKt7mU75Z6TIlo+qrEhxIT5eZgvWHHgRWq18J6LZWqi50zopj1b3Mp3y
-          z0hH5FkZaLFdFiw1c527lKm5bcPjW2S/g/7l5TMBRwMk5VjUakvDVE7Lbr96n70LLb3hfgQ5gAAA
-          AAAAAAAAFKkItoq2zLbP95jYu2lf/wD238zlk5uHLwHNciucrlVET5kJ2Ipt8xTIrFYjWorVTs6U
-          Pn3izy5/fX2fpf6vg4/p04PbeVnX83b12AD3PziTh/rl39F9BWJOH+uXf0X0FYtZnQScVbQzXA46
-          FYk4q2hmuBx0E7MuqrAAjQdY5oOEpLF9AiyUeExJ2E1z5KYVclYUS2a6oirkqqIjkst07aIqdnAR
-          4bB3n9k+P/kD+rgeudfxLhiu4ZjwYFcpz5N8dqvhKrmva9EWy2c1VS6Zrpe6XTsobefVRgLCwNAF
-          hYGgCwsDQBYWBoBSoFDq2IailOo0k+bmlar8hqo1GtTSquVURE0JdV0qiaVQ7P8Asnx/8gf1cD1w
-          aq5zuHVxPeDInnYR6PNKcxTBGKMNYqmp6tUzoSWiSL4TX6vDfd6xIaolmuVdDV+43WZrth0AAjYA
-          AJOFdoZXh8dSsScK7QyvD46lYt7Zx6gACNNbc1Xmd7IEWvUFGS+IILLOatmsnWInuH7iOslmuXtI
-          uayt0BHmmTkpJR2Ja8yxFbe+SufMeyDVuOuZJJ1/EEKs0mdZSYsaJlzzNSV7IjkRVSI1qKnTquZc
-          6It1dpRcojTINqu5jE0rVRMVQkVU0pTVzeVLH7HcP/LFZ/mQf/qLsaSBvqQ5k+EJaE5szCnag9zs
-          rVZibexUSyJkokJWNtmvovnXOUpHmdYKko6x4dAgR3q1WWm3vmWoiqi5mxHORFzJnRL/AHjZp5xe
-          9rGq57ka1NKqtkOPoqV3zC/Gh6kl8K4Xl48OYl8N0mDGhOR8OJDkobXMci3RUVG3RUXdLQ2aeUZO
-          mVWelmzUjR6lNy71VGRpeSixGOsqotnNaqLnRUzdgpU/CGLKg6IkrhuoWhomUsxDSW030aqrcrRu
-          Xtm7J6cAHnGFzO8bxIsOHrAsJHuRqxIs3ByGIq53LkvVbJpzIq9oq/slxdvijeNRf/qN8gDTMvzG
-          p90CG6YxNLw4ytRYjIcg57WutnRHLERVS+7ZL9hCjIcxunthO1yr89Hiq67VlIcOCxG2TNZyPVVv
-          fPfd0ZjaoINcyvMgwzCmYcWYnKrOQ2KqrAix2Ma/MqZ1hsa7Ne+ZU0FB/MtwM9qtfRojmrpRZ6YV
-          POHdgFAABJw/1y7+i+grEnD/AFy7+i+grFrM6CTiraGa4HHQrEnFW0M1wOOgnZl1VYAEaAAAOCek
-          5SflXyk9KwZuWiWy4MeGj2Ost0ui5lzoi/Uc4A1ViTmKYcn8h9FmY1FiNsjm55iG5M91s52Ujs6Z
-          8q1k0Z7nQ6rzE8VyrI8WRmJCoMY60KGyKsOLEbeyLZyI1FtnVMrs2Vd30iCs6jyr+yjH/wAgf1cD
-          1x+yjH/yB/VwPXPVQB6x5V/ZRj/5A/q4Hrj9lGP/AJA/q4HrnqoA9Y8z03mL4zm4DokwkhT3o7JS
-          FMzGU5UsnTf2aOS2e2m+bQd8w9zD6JJTSxq1Uo1Xhp7iAyGsuzQqLlKjlculFSyt0Z73NuAHrGDR
-          qRTKJItkaTIwZKWbbpITbZS2RMpy6XOsiXVbqts6mcARoAAAAAAABJwrtDK8PjqViThXaGV4fHUr
-          FvbOPUAARoAAAAAAAAAAAAAAAAAAAAAAABJw/wBcu/ovoKxJw/1y7+i+grFrM6CTiraGa4HHQrEn
-          FW0M1wOOgnZl1VYAEaAAAAAAAAAAAAAAAAAAAAAAAAAABJwrtDK8PjqViZhuFEg0WWhxYbob0yrt
-          ellTpl3CmW9szoABGgAAAAAAAAAAAAAAAAAAAAAAAEnD/XLv6L6CsScP9cu/ovoKxazOgw6xKrOU
-          yYl2oqucy7URUS7kzomftohmAKxqZNJOSECZRUVYjEV1kVER2hUz9u5kkiMx1IjTE7ChvjSkZcuP
-          Dat3Q3fvtRVzou72NOhLFKVmYE1CSLLxWxWLutXR2l7C9oVJXKACNAAAAAAAAAAAAAAAAAAAAAAA
-          AAAAAAAAAAAAAAAAAAAAAAAAAAAAHxGiMgwnxYi5LIbVc5bXsiaRFiw4MNYkWI2GxNLnrZE+skOV
-          K8jWta9lOY+7nLdqx1RdCf8Ax3VVf9LFS1z4ehvbTuiIqZMWbiOmHoi5kylzW7VrFMAEmgAEUJ81
-          SJKPFWO1jpeYX/zQHKxydlc2a63XPYoAqa2k6y91qn4x7BrL3WqfjHsKwG6mok6y91qn4x7BrL3W
-          qfjHsKwG6aiTrL3WqfjHsGsvdap+MewrAbpqJOsvdap+Meway91qn4x7CsBumok6y91qn4x7BrL3
-          WqfjHsKwG6aiTrL3WqfjHsGsvdap+MewrAbpqJOsvdap+Meway91qn4x7CsBumok6y91qn4x7BrL
-          3WqfjHsKwG6aiTrL3WqfjHsGsvdap+MewrAbpqJOsvdap+Meway91qn4x7CsBumok6y91qn4x7Br
-          L3WqfjHsKwG6aiTrL3WqfjHsGsvdap+MewrAbpqJOsvdap+Meway91qn4x7CsBumok6y91qn4x7B
-          rL3WqfjHsKwG6aiTrL3WqfjHsGsvdap+MewrAbpqJOsvdap+Meway91qn4x7CsBumok6y91qn4x7
-          BrL3WqfjHsKwG6aiTrL3WqfjHsGsvdap+MewrAbpqJOsvdap+Meway91qn4x7CsBumok6y91qn4x
-          7BrL3WqfjHsKwG6aiZCokk2IkWY1Wdit0PmXq+ydi2i2nc3SmAFk0AAiv//Z
-          BENCH_REF
-          python -m pip install 'Pillow==11.3.0' --disable-pip-version-check
-          python -B -m py_compile "$RUNNER_TEMP/zen-ab/bench.py"
-          test "$(git rev-parse HEAD)" = "60b58989fa665088b2f255a82b5ad243d7895dca"
-      - name: Verify the shared budget, then run one isolated comparison
+      - name: Read exact saved and server receipts without image inference
         env:
           ROUTERAI_API_KEY: ${{ secrets.ROUTERAI_API_KEY }}
           EDITORIAL_PRIVATE_TOKEN: ${{ secrets.EDITORIAL_PRIVATE_TOKEN }}
-          ZEN_CORE_INTAKE_SECRET: ${{ secrets.ZEN_CORE_INTAKE_SECRET }}
-          BENCH_PRODUCTION_DISABLED: ${{ vars.ZEN_CORE_PRODUCTION_ENABLED != 'true' && 'true' || 'false' }}
         run: |
-          set -euo pipefail
-          PYTHONPATH="$PWD" python -B "$RUNNER_TEMP/zen-ab/bench.py"
+          python -B - <<'PY'
+          from src.editorial_zen_cloud import GitHubStore, blob_sha
+          from urllib.request import build_opener,Request,HTTPRedirectHandler
+          from urllib.parse import quote
+          import os,json,re
+          from decimal import Decimal
+          class NoRedirect(HTTPRedirectHandler):
+              def redirect_request(self,*a,**k):
+                  return None
+          try:
+              token=os.environ['ROUTERAI_API_KEY']
+              store=GitHubStore(os.environ['EDITORIAL_PRIVATE_TOKEN'])
+              part='private-image-benchmarks/2026-12-14-matthew-legend-ab-v1/'
+              raw,rev=store.read(part+'s1-A-billing.json')
+              assert blob_sha(raw)==rev
+              old=json.loads(raw)
+              gen=old['generationId']
+              assert re.fullmatch(r'[A-Za-z0-9_-]{6,160}',gen)
+              assert old['run']=='49245879395' and old['commit']=='e080d388ac78065acfb115dd89aefd76e54731b2'
+              q=Request('https://routerai.ru/api/v1/generation?id='+quote(gen,safe=''),headers={'Authorization':'Bearer '+token,'Accept':'application/json'})
+              with build_opener(NoRedirect).open(q,timeout=18) as fd:
+                  x=fd.read(1000001)
+              assert len(x)<=1000000
+              obj=json.loads(x,parse_float=Decimal,parse_int=Decimal)['data']
+              out={}
+              for k in ('model','model_id','requested_model','upstream_model','provider','provider_name'):
+                  s=obj.get(k)
+                  if isinstance(s,str) and re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9/_. -]{0,88}',s):
+                      out[k]=s
+              out['ids_match']=obj.get('id')==gen
+              out['cost_match']=str(obj.get('total_cost'))==old['costRub']
+              out['finite_fields']=sorted([k for k in obj if k in ('images','image_url','output','response','artifacts','id','total_cost','native_tokens_completion','tokens_completion')])
+              print('receipt='+json.dumps(out,sort_keys=True))
+          except Exception as e:
+              print('receipt=not_confirmed_'+type(e).__name__)
+              raise SystemExit(1)
+          PY
