@@ -637,6 +637,58 @@ class TwoArticleTest(unittest.TestCase):
         self.assertEqual(two.science_source_asset_edit(spend, checkpoint, {}, [], [5, 6], [], [], 0), ({}, {}))
 
 
+    def test_science_brief_names_only_renderable_diagrams_and_allows_photos_alone(self):
+        names = sorted(two.TEMPLATES)
+        row = {"url": two.CAVE_SOURCE, "status": "accessible", "text": "No matching terms."}
+        for records in ([], [row], [{**row, "url": "https://www.usgs.gov/example",
+                                     "text": "stalactites stalagmites columns"}]):
+            with self.subTest(records=records):
+                prompt = two.science_visual_rule(records, True, names)
+                self.assertIn("только kind photo с query", prompt)
+                for text in ("Используй оба вида", "diagram", "illustration", *names):
+                    self.assertNotIn(text, prompt)
+                mixed = two.science_visual_rule(records, False, names)
+                self.assertIn("kind illustration", mixed)
+                self.assertNotIn("diagram", mixed)
+                self.assertNotIn("все три вида", mixed)
+        records = [{**row, "text": "Water table, zone of saturation, zone of aeration."}]
+        prompt = two.science_visual_rule(records, True, names)
+        self.assertIn("kind photo", prompt)
+        self.assertIn("kind diagram", prompt)
+        self.assertNotIn("kind illustration", prompt)
+        self.assertEqual([name for name in names if name in prompt], ["cave-groundwater-zones"])
+        self.assertNotIn("cave-groundwater-zones", two.science_visual_rule(records, True, []))
+
+    def test_science_brief_is_pinned_before_dispatch_without_backfilling_prior_requests(self):
+        key = "inputs/science-visual-templates-v1.json"
+        state = {}
+        checkpoint = Mock()
+        checkpoint.read.side_effect = state.get
+        checkpoint.save.side_effect = state.__setitem__
+        for version in ("v1", "v2"):
+            with length_policy(version):
+                self.assertIsNone(two.pinned_science_templates(checkpoint))
+        with length_policy("v3"):
+            for suffix in (".json", ".generation.json", ".claudy-before.json", ".claudy-after.json",
+                           ".claudy-settlement.json", "-length-retry.json"):
+                for stage in ("plan", "draft", "edit", "editorial_and_image_plan"):
+                    state.clear()
+                    state[f"requests/{stage}{suffix}"] = b"old"
+                    self.assertIsNone(two.pinned_science_templates(checkpoint))
+            checkpoint.save.assert_not_called()
+            state.clear()
+            names = two.pinned_science_templates(checkpoint)
+            self.assertEqual(names, sorted(two.TEMPLATES))
+            state["requests/plan.json"] = b"paid"
+            with patch.dict(two.TEMPLATES, {"future-template": Mock()}):
+                self.assertEqual(two.pinned_science_templates(checkpoint), names)
+            for raw in (b"{}", b"broken", b'{"templates": null}',
+                        two.json_bytes({"templates": ["unknown"]}), two.json_bytes({"templates": names * 2})):
+                state[key] = raw
+                with self.assertRaisesRegex(two.UnsafeToTest, "science_visual_templates_invalid"):
+                    two.pinned_science_templates(checkpoint)
+            checkpoint.save.assert_called_once()
+
     def test_science_diagram_choices_follow_checked_records_not_headline(self):
         from src.editorial_routerai_diagrams import TEMPLATES
         urls = [two.CAVE_SOURCE] + [f"https://www.usgs.gov/example-{i}" for i in range(4)]
