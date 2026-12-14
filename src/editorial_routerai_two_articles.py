@@ -2497,6 +2497,24 @@ def cover_review_prompt(article, title, visual, *, aligned):
     )
 
 
+def legends_contact_sheet_response(text, count):
+    """Advisory findings still require a readable, unambiguous verdict."""
+    reason = "image_decision_ambiguous"
+    try:
+        review = image_decision_response(text)
+        # Python accepts non-JSON NaN/Infinity tokens even in extra fields.
+        json.dumps(review, allow_nan=False)
+    except (UnsafeToTest, ValueError, RecursionError):
+        raise CoreBlocked(reason) from None
+    passed, slot, issues = (review.get(key) for key in ("passed", "best_cover_slot", "issues"))
+    if (type(passed) is not bool or type(slot) is not int or not 0 <= slot < count
+            or not isinstance(issues, list)
+            or any(not isinstance(issue, str) or not issue.strip() for issue in issues)
+            or (not passed and slot == 0 and not issues)):
+        raise CoreBlocked(reason)
+    return review
+
+
 def contact_sheet(previews, *, numbered=False):
     from PIL import Image, ImageDraw
 
@@ -3992,8 +4010,15 @@ def evaluate_channel(channel, spend, save, report, index, path, catalogue, prior
     if checkpoints:
         checkpoints.preflight_visual_review(rows)
     prompt = cover_review_prompt(article, title, visual, aligned=aligned_cover)
-    review = object_response(spend.chat(channel, "article_visual_review", "brain", prompt, 1000,
-                                        pictures=(contact_sheet(previews),), reserve=other_images * spend.image_price))
+    verdict = spend.chat(channel, "article_visual_review", "brain", prompt, 1000,
+                         pictures=(contact_sheet(previews),), reserve=other_images * spend.image_price)
+    # Once QA has passed, package-only recovery must reconstruct the original
+    # report and verify its paid receipt, not apply a new rule to that report.
+    if (channel == "legends" and checkpoints is not None and active_policy() != "v1"
+            and checkpoints.next_stage != "package"):
+        review = legends_contact_sheet_response(verdict, len(rows))
+    else:
+        review = object_response(verdict)
     good = (review.get("passed") is True and review.get("issues") == []
             and type(review.get("best_cover_slot")) is int and review["best_cover_slot"] == 0)
     ordered_review = None

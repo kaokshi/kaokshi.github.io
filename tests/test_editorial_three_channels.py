@@ -946,6 +946,16 @@ if __name__ == "__main__":
         print("legends pilot verified")
         sys.exit(0)
 
+    if sys.argv[1:] == ["legends-contact-sheet"]:
+        from scripts.zen_private_batch_offline import clean_environment
+        from tests.test_editorial_legends_contact_sheet import verify_contact_sheet_review
+        if not clean_environment():
+            raise SystemExit(1)
+        verify_contact_sheet_review(Fixture, JOB, article, paragraph)
+        assert not forbidden
+        print("legends contact sheet verified")
+        sys.exit(0)
+
     if sys.argv[1:] == ["legends-archive-resume"]:
         from scripts.zen_private_batch_offline import clean_environment
         from tests.test_editorial_legends_archive_resume import verify_archive_resume
