@@ -151,10 +151,30 @@ class _SearchlightPopupMarkup(_PressMarkup):
         super().handle_endtag(tag)
 
 
+class _SearchlightImage(HTMLParser):
+    """Read the actual img attributes, not data-alt or quoted text in a different attribute."""
+
+    def __init__(self, asset):
+        super().__init__()
+        self.asset = asset
+        self.alt = None  # An ambiguous image tag must not clear an earlier dispute.
+
+    def handle_starttag(self, tag, attrs):
+        if tag == "img":
+            sources = [value for name, value in attrs if name == "src"]
+            alts = [value for name, value in attrs if name == "alt"]
+            if sources == [self.asset] and len(alts) <= 1:
+                self.alt = " ".join((alts[0] or "").split()) if alts else ""
+
+
 def _searchlight_pairs(markup):
     for block in re.split(_PressMarkup.BREAK + r"|(?=<img\b)", markup, flags=re.I):
         if match := PRESS_IMAGE.match(block):
-            yield match.groups()
+            asset, label = match.groups()
+            image = _SearchlightImage(unescape(asset))
+            image.feed(block[:block.index(">") + 1])
+            image.close()
+            yield image.asset, label, image.alt
 
 
 def _linked_searchlight_pairs(body, visible, source_page):
@@ -188,11 +208,28 @@ def _linked_searchlight_pairs(body, visible, source_page):
         pairs = []
         for i, card in enumerate(cards):
             images = list(_searchlight_pairs(card))
-            if len(images) != 1 or unescape(images[0][0]) != previews[ident][i]:
+            if len(images) != 1 or images[0][0] != previews[ident][i]:
                 break  # Cover, neighbor, hidden markup or a conflicting rendition.
             pairs.append(images[0])
         else:
             yield from pairs
+
+
+def _searchlight_credit(title, year, asset, label):
+    """Unlabelled text is neutral; explicit contrary evidence disqualifies this URL."""
+    if label is None or not press_scene_candidate(asset, label):
+        return "disputed"
+    if not label:
+        return "neutral"
+    years = {int(y) for y in re.findall(r"©\s*((?:18|19|20)\d{2})\b", label)}
+    credit = " " + cinema_search_key(label) + " "
+    named = " in " + title + " " in credit
+    matches = still_title_consistent(title, label, year, cast=True)
+    if ((years and years != {year}) or re.search(r"on (?:the )?set", label, re.I)
+            or (not matches and (named or (years and " in " in credit)
+                                 or not still_title_consistent(title, label, year)))):
+        return "disputed"
+    return "verified" if matches and named and year in years else "neutral"
 
 
 def searchlight_stills(film, fetch=request, decode=None, *, capture=None, limit=None):
@@ -214,19 +251,14 @@ def searchlight_stills(film, fetch=request, decode=None, *, capture=None, limit=
     # Inspect the same bounded slide window before the first download. A
     # second caption for the same URL can contradict the first in either order.
     candidates, disputed = [], set()
-    film_ref = " in " + title + " "
-    for asset, label in slides:
-        asset = unescape(asset)
+    for asset, label, alt in slides:
         label = " ".join(unescape(re.sub(r"<[^>]+>", "", label)).split())
-        years = {int(y) for y in re.findall(r"©\s*((?:18|19|20)\d{2})\b", label)}
-        credit = " " + cinema_search_key(label) + " "
-        matches = still_title_consistent(title, label, film["year"], cast=True)
-        if ((years and years != {film["year"]}) or re.search(r"on (?:the )?set", label, re.I)
-                or not press_scene_candidate(asset, label)
-                or (not matches and (film_ref in credit or (years and " in " in credit)
-                                     or not still_title_consistent(title, label, film["year"])))):
+        # Only the published caption can supply the title and copyright.
+        # Alt may veto an asset, never replace or complete its caption.
+        credit = _searchlight_credit(title, film["year"], asset, label)
+        if credit == "disputed" or _searchlight_credit(title, film["year"], asset, alt) == "disputed":
             disputed.add(asset)
-        elif matches and film_ref in credit and film["year"] in years:
+        elif credit == "verified":
             candidates.append((asset, label))
 
     result, seen, captured = [], set(), set()
