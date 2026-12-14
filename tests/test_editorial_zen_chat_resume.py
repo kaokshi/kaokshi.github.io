@@ -112,6 +112,26 @@ def paid_visual_fixture():
         return core.db.serialize(), artifacts
 
 
+def bound_legends_fixture(visual=False, *, header=True):
+    from src.editorial_routerai_receipts import reply_proof
+
+    ledger, artifacts = (paid_visual_fixture if visual else paid_legends_fixture)()
+    step = "editorial_and_image_plan" if visual else "plan"
+    for n in (1, 2):
+        article = f"{JOB}/legends/{n}"
+        key = "articles/" + sha256(article.encode()).hexdigest() + "/requests/" + step
+        record = json.loads(artifacts[key + ".json"])
+        operation = article + "/" + step
+        model, fingerprint = record["answer"]["model"], record["fingerprint"]
+        identifier = f"rai-fixture-{n}" if header else None
+        record.update(reply_proof(operation, model, fingerprint, record["answer"], identifier))
+        artifacts[key + ".json"] = encode(record)
+        if header:
+            artifacts[key + ".generation.json"] = encode({"schema": "zen-core/provider-generation-v1",
+                "operation": operation, "generationId": identifier, "model": model, "fingerprint": fingerprint})
+    return ledger, artifacts, key
+
+
 def seedream_recovery_fixture():
     import base64
     ledger, artifacts = paid_visual_fixture()
@@ -411,6 +431,55 @@ class ChatResumeTest(unittest.TestCase):
             del broken.data[key]
             with self.assertRaisesRegex(CoreBlocked, "saved_legends_visual_not_verified"):
                 preflight(broken, row, "", bridge=bridge, guard_factory=guard)
+
+    def test_bound_plan_and_visual_replies_accept_matching_or_never_issued_generation_headers(self):
+        for visual, schema, command in ((False, LEGENDS_RETRY_SCHEMA, "replay_legends_plan"),
+                                        (True, VISUAL_RETRY_SCHEMA, "replay_legends_visual")):
+            row = request(schema=schema, command=command, articles=["legends/1", "legends/2"])
+            for header in (True, False):
+                ledger, artifacts, _ = bound_legends_fixture(visual, header=header)
+                store = Store(row, ledger)
+                store.data.update(artifacts)
+                before = store.data.copy()
+                with self.subTest(visual=visual, header=header):
+                    payload = preflight(store, row, "", bridge=bridge, guard_factory=lambda *_: lambda *_: 0)
+                    self.assertEqual(payload["inputs"]["resume_ledger_revision"], REV)
+                    self.assertEqual(store.data, before)
+
+    def test_conflicting_restore_never_claims_or_dispatches_either_legends_replay(self):
+        from unittest.mock import Mock
+
+        def check(store, row, secret):
+            return preflight(store, row, secret, bridge=bridge, guard_factory=lambda *_: lambda *_: 0)
+
+        for visual, schema, command in ((False, LEGENDS_RETRY_SCHEMA, "replay_legends_plan"),
+                                        (True, VISUAL_RETRY_SCHEMA, "replay_legends_visual")):
+            row = request(schema=schema, command=command, articles=["legends/1", "legends/2"])
+            ledger, artifacts, key = bound_legends_fixture(visual)
+            answer, header = key + ".json", key + ".generation.json"
+            record, receipt = json.loads(artifacts[answer]), json.loads(artifacts[header])
+            for name, value in ((header, None), (header, b"broken"),
+                                (header, encode({**receipt, "operation": JOB + "/legends/1/plan"})),
+                                (header, encode({**receipt, "generationId": "rai-unrelated"})),
+                                (answer, encode({**record, "replySha256": "0"*64})),
+                                (answer, encode({**record, "provider": "claudy"})),
+                                (answer, encode({**record, "requestModel": "other"}))):
+                store = Store(row, ledger)
+                store.data.update(artifacts)
+                if value is None:
+                    del store.data[name]
+                else:
+                    store.data[name] = value
+                before = store.data.copy()
+                submit = Mock()
+                with self.subTest(visual=visual, key=name):
+                    self.assertEqual(process(store, "", "", enabled=True, clock=lambda: NOW,
+                                             planner=check, submit=submit), "blocked")
+                    submit.assert_not_called()
+                    receipt_data = json.loads(store.data.pop(RECEIPTS + ID + ".json"))
+                    stage = "visual" if visual else "plan"
+                    self.assertEqual(receipt_data["reason"], f"saved_legends_{stage}_not_verified")
+                    self.assertEqual(store.data, before)
 
     def test_seedream_finance_recovery_preflight_is_read_only(self):
         row = request(schema=SEEDREAM_RECOVERY_SCHEMA, command="recover_seedream_charge",
