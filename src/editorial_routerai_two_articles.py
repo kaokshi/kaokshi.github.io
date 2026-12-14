@@ -29,7 +29,8 @@ from .editorial_memory import digest
 from .editorial_no_repeat import normalize, topic_duplicate_reason, words
 from .editorial_http import Blocked, ProviderError, request
 from .editorial_length import active_policy
-from .editorial_plan_contract import ASSIGNMENT_MAX, STYLE_MAX, SUBJECT_MAX, BRIEF_MAX, FIX_MAX, has_request_marker
+from .editorial_plan_contract import (ASSIGNMENT_MAX, STYLE_MAX, SUBJECT_MAX, BRIEF_MAX, FIX_MAX,
+                                      checkpoint_record, has_request_marker)
 from . import editorial_review
 from .editorial_review import (
     RULES, STRICT_RULES, rules as policy_rules, strict_rules as policy_strict_rules, canonical, fact_evidence, grammar, parse_article, source_context, sources,
@@ -2581,6 +2582,29 @@ def improves_review(previous, previous_facts, candidate, candidate_facts):
             and (len(candidate) < len(previous) or len(candidate_facts) < len(previous_facts)))
 
 
+def checked_film_options(rows, eligible, *, correction_for=None):
+    """Both saved lists are ordered subsets, never a new authority for film identity."""
+    reason = "cinema_review_options_invalid" if correction_for is None else "cinema_correction_options_invalid"
+    if not isinstance(rows, list) or not rows:
+        raise UnsafeToTest(reason)
+    remaining = iter(eligible)
+    for row in rows:
+        if not isinstance(row, dict) or type(row.get("year")) is not int or row.get("qid") == correction_for:
+            raise UnsafeToTest(reason)
+        choice = row
+        if correction_for is None and "reviewSources" in row:
+            # URLs were added after ranking. Retain the original references
+            # without a new lookup. Corrections must match those pins too.
+            urls = row["reviewSources"]
+            if (not isinstance(urls, list) or not urls or not all(isinstance(url, str) and url.strip() for url in urls)
+                    or len(set(urls)) != len(urls)):
+                raise UnsafeToTest(reason)
+            choice = {key: value for key, value in row.items() if key != "reviewSources"}
+        if not any(choice == candidate for candidate in remaining):
+            raise UnsafeToTest(reason)
+    return rows
+
+
 def cinema_options_with_headroom(options, registry, private_read):
     """Prefer a verified two-frame reserve before spending on a new plan.
 
@@ -2891,7 +2915,8 @@ def evaluate_channel(channel, spend, save, report, index, path, catalogue, prior
                         option["reviewSources"] = urls
                 checkpoints.save(manifest, json_bytes(film_options))
             else:
-                film_options = json.loads(frozen)
+                pinned = checkpoint_record(frozen, "cinema_review_options_invalid", kind=list)
+                film_options = checked_film_options(pinned, film_options)
     if channel in SCIENCE_CHANNELS and not resume:
         catalogue = science_plan_options(channel, catalogue, history_titles, queued=bool(checkpoints))
     options = json.dumps([{"title": row["title"], "angle": row["angle"]} for row in catalogue],
@@ -2922,6 +2947,7 @@ def evaluate_channel(channel, spend, save, report, index, path, catalogue, prior
                         and checkpoints.read("inputs/cinema-correction-options.json") is None
                         else checkpoints.cinema_correction_options(existing_film, film_options))
         if replacements is not None:
+            checked_film_options(replacements, film_options, correction_for=plan["qid"])
             alternatives = json.dumps(replacements, ensure_ascii=False)
             replacement = spend.chat(channel, "film-plan-correction", "brain", (
                 f"Канал «{name}». Исходный фильм уже занят другой статьёй заказа. "

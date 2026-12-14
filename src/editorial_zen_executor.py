@@ -28,7 +28,7 @@ from .editorial_length import DEFAULT_POLICY, length_policy
 from .editorial_http import Blocked, ProviderError, check_url
 from .editorial_review import distinct_science_bodies, qa, sources
 from .editorial_no_repeat import topic_duplicate_reason
-from .editorial_plan_contract import has_request_marker
+from .editorial_plan_contract import checkpoint_record, has_request_marker
 from .editorial_routerai import SUNBURST, WRITE_MODELS, UnsafeToTest, call, credits
 from .editorial_routerai_receipts import reply_proof, verified_reply
 from .editorial_routerai_two_articles import (ARCHIVED_DIAGRAM_ROUND, ARCHIVED_PHOTO_ROUND, MODELS, ROOT,
@@ -591,22 +591,6 @@ class MeteredRouter(Spend):
         return answer
 
 
-def _checkpoint_record(raw, reason, *, kind=dict):
-    def unique_fields(pairs):
-        record = dict(pairs)
-        if len(record) != len(pairs):
-            raise ValueError("duplicate_field")
-        return record
-
-    try:
-        record = json.loads(raw, object_pairs_hook=unique_fields)
-    except (ValueError, TypeError, RecursionError):
-        raise CoreBlocked(reason) from None
-    if not isinstance(record, kind):
-        raise CoreBlocked(reason)
-    return record
-
-
 def _string_list(items):
     return isinstance(items, list) and all(isinstance(item, str) and item.strip() for item in items)
 
@@ -614,7 +598,7 @@ def _string_list(items):
 def _article_history(raw):
     """Preserve old ordered titles and token sets, never iterate a damaged string as a list."""
     reason = "history_snapshot_invalid"
-    history = _checkpoint_record(raw, reason)
+    history = checkpoint_record(raw, reason)
     prose = history.get("prose")
     if (not _string_list(history.get("titles")) or not isinstance(prose, list)
             or any(not isinstance(row, list) or len(row) != 2 or not isinstance(row[0], str)
@@ -627,7 +611,7 @@ def _delivery_seal(raw, read, channel):
     """Read only the two exact report paths authorized by a valid seal."""
     from .editorial_manifest import delivery_hashes
 
-    manifest = _checkpoint_record(raw, "delivery_manifest_conflict")
+    manifest = checkpoint_record(raw, "delivery_manifest_conflict")
     try:
         source, visible = delivery_hashes(manifest)
     except ValueError:
@@ -640,7 +624,7 @@ def _delivery_seal(raw, read, channel):
         body = read(template.format(pin))
         if not isinstance(body, bytes) or digest(body) != pin:
             raise CoreBlocked("delivery_review_conflict")
-        return _checkpoint_record(body, "delivery_review_conflict")
+        return checkpoint_record(body, "delivery_review_conflict")
 
     text = pinned("text_qa_sha256", "reports/{}/" + channel + "/text-qa.json")
     quality = pinned("quality_sha256", "quality/{}.json")
@@ -685,7 +669,7 @@ def delivery_feed(article, channel, word, rows, cached, *, check_blocks=None):
 
     namespace = digest(article)
     if cached is not None:
-        previous = _checkpoint_record(cached, "delivery_feed_conflict")
+        previous = checkpoint_record(cached, "delivery_feed_conflict")
         if type(previous.get("images")) is not int or previous.get("publication_authorized") is not False:
             raise CoreBlocked("delivery_feed_conflict")
         # Early exports used channel-relative assets. Verify that exact layout
@@ -1126,7 +1110,7 @@ class Session:
         if raw is None:
             return None
         reason = "cinema_plan_titles_invalid"
-        titles = _checkpoint_record(raw, reason, kind=list)
+        titles = checkpoint_record(raw, reason, kind=list)
         if not _string_list(titles):
             raise CoreBlocked(reason)
         return titles
@@ -1147,7 +1131,7 @@ class Session:
         key = "inputs/cinema-correction-options.json"
         prior = self.read(key)
         if prior is not None:
-            return json.loads(prior)
+            return checkpoint_record(prior, "cinema_correction_options_invalid", kind=list)
         used = self.core.access(lambda c: c.title_history(self.article, "cinema"))
         original_titles = cinema_source_version(self) >= 3
         if not topic_duplicate_reason("cinema", cinema_key(film), used, original_titles=original_titles):
