@@ -10,12 +10,11 @@ import re
 import sys
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from intake_client import drain
+from intake_client import CURSOR, drain
 from src.editorial_zen_cloud import CloudCore, GitHubStore, STATE
 from src.editorial_zen_core import CoreBlocked
 
 CHECKPOINT = "intake-runner.json"
-CURSOR = re.compile(r"production:index:\d{15}:[-a-zA-Z0-9:]{1,120}")
 
 
 def validate_checkpoint(raw):
@@ -36,7 +35,7 @@ def validate_checkpoint(raw):
 
 def cycle(store, endpoint, secret, *, consume=partial(drain, enforce_future_models=True), max_pages=10):
     # Refuse a missing ledger, and refuse execution-enabled config even if queue is empty.
-    if not isinstance(max_pages, int) or not 1 <= max_pages <= 10:
+    if type(max_pages) is not int or not 1 <= max_pages <= 10:
         raise CoreBlocked("invalid_intake_page_limit")
     ledger, _ = store.read(STATE)
     if ledger is None:
