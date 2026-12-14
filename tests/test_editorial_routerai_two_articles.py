@@ -637,6 +637,36 @@ class TwoArticleTest(unittest.TestCase):
         self.assertEqual(two.science_source_asset_edit(spend, checkpoint, {}, [], [5, 6], [], [], 0), ({}, {}))
 
 
+    def test_science_diagram_choices_follow_checked_records_not_headline(self):
+        from src.editorial_routerai_diagrams import TEMPLATES
+        urls = [two.CAVE_SOURCE] + [f"https://www.usgs.gov/example-{i}" for i in range(4)]
+        topic = {"title": "Synthetic caves", "angle": "Caves", "sources": [*urls, two.ASTEROID_SOURCE]}
+        other = {"title": "Synthetic sky", "angle": "Sky", "sources": [two.ASTEROID_SOURCE]}
+        rows = [{"url": url, "status": "accessible", "text": "stalactites stalagmites columns"}
+                for url in urls]
+        article = {"intro": ["Body"], "sections": [{"heading": "Section", "paragraphs": ["Body"]}] * 6}
+        expected = sorted(key for key, entry in TEMPLATES.items() if entry.source == two.CAVE_SOURCE)
+        self.assertIn("cave-formations", expected)
+        for headline in (topic["title"], other["title"], "An independent headline"):
+            with self.subTest(headline=headline), length_policy("v3"):
+                checkpoint = Mock(article="fixture/science/1")
+                checkpoint.read.return_value = None
+                checkpoint.source_records.return_value = rows
+                plan = {"title": headline, "source_topic": topic["title"], "assignment": "Synthetic plan"}
+                resume = {"plan": json.dumps(plan), "draft": "draft", "edited": "edited"}
+                spend = Mock(image_price=Decimal(0))
+                spend.chat.side_effect = RuntimeError("visual plan boundary")
+                with (patch.object(two, "check_text", return_value=(article, {"issues": []})),
+                      patch.object(two, "grammar", return_value={"status": "completed", "issues": []}),
+                      self.assertRaisesRegex(RuntimeError, "visual plan boundary")):
+                    two.evaluate_channel("science", spend, Mock(), {"articles": {}}, None, None,
+                                         [topic, other], ([], []), resume, checkpoints=checkpoint)
+                self.assertEqual(checkpoint.source_records.call_args.args[0], topic["sources"])
+                spend.chat.assert_called_once()
+                self.assertEqual(spend.chat.call_args.args[1], "editorial_and_image_plan")
+                self.assertIn("diagram с template из списка: " + ", ".join(expected) + ".",
+                              spend.chat.call_args.args[3])
+
     def test_failed_diagram_plan_can_use_the_existing_source_backed_brief(self):
         stored = {"inputs/archived-photo-repair.json": two.json_bytes([{"slot": 0}])}
         checkpoint = Mock()

@@ -3037,9 +3037,9 @@ def evaluate_channel(channel, spend, save, report, index, path, catalogue, prior
     diagram_templates = []
     if channel in SCIENCE_CHANNELS:
         from .editorial_routerai_diagrams import TEMPLATES as DIAGRAM_TEMPLATES
-        cited = {row["url"].rstrip("/") for row in (records or [])}
-        cited |= {row["url"].rstrip("/") for row in
-                  (next((entry for entry in catalogue if entry["title"] == title), None) or {}).get("sources", [])}
+        # A headline can match any catalogue title. Its source strings are
+        # not evidence: only the selected topic's checked records count.
+        cited = {row["url"].rstrip("/") for row in records}
         diagram_templates = sorted(name for name, entry in DIAGRAM_TEMPLATES.items()
                                    if entry.source.rstrip("/") in cited)
     def audit_text(candidate, operation):
