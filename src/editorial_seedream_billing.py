@@ -7,7 +7,7 @@ import hashlib
 import json
 import re
 from decimal import Decimal
-from .editorial_routerai_receipts import verified_reply
+from .editorial_routerai_receipts import decode_evidence, recorded_cost, verified_reply
 from .editorial_zen_core import CoreBlocked, amount
 
 MODEL = "bytedance-seed/seedream-5-0-flash"
@@ -56,10 +56,10 @@ def reconcile_saved_image(store, core, scope, hold):
     prefix = "articles/" + hashlib.sha256(article.encode()).hexdigest() + "/"
     try:
         raw = store.read(prefix + "requests/" + step + ".json")[0]
-        record = json.loads(raw)
+        record = decode_evidence(raw)
         receipt = store.read(prefix + "requests/" + step + ".generation.json")[0]
         answer = record["answer"]
-        actual = amount(answer["usage"]["cost"])
+        actual = amount(recorded_cost(raw, answer["usage"]))
         fingerprint = record["fingerprint"]
         image = answer["data"]
         if (receipt is None or not verified_reply(record, receipt, operation, MODEL, fingerprint)
@@ -69,7 +69,7 @@ def reconcile_saved_image(store, core, scope, hold):
         asset = base64.b64decode(image[0]["b64_json"], validate=True)
         if not asset or asset != store.read(prefix + "legends/attempts/" + step + ".jpeg")[0]:
             raise ValueError()
-    except (ValueError, KeyError, TypeError, IndexError, AttributeError):
+    except (ValueError, KeyError, TypeError, IndexError, AttributeError, RecursionError):
         raise CoreBlocked("seedream_recovery_evidence_invalid") from None
     # The actual paid charge is already incurred. Book it, never expand reserve.
     core.reconcile(operation, actual, hashlib.sha256(raw).hexdigest())

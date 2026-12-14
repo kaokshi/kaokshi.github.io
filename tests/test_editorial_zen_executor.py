@@ -2336,12 +2336,12 @@ class ExecutorTest(unittest.TestCase):
         envelope = json.loads(saved[reply])
         generation = json.loads(saved[receipt])
         cases = {
-            receipt: [None, b"", b"null"] + [
+            receipt: [None, b"", b"null", b'{"operation":"other",' + saved[receipt][1:]] + [
                 json.dumps({**generation, key: value}).encode()
                 for key, value in (("schema", "other"), ("operation", "other/legends/1/plan"),
                                    ("model", "other"), ("fingerprint", "0" * 64),
                                    ("generationId", ""), ("generationId", "rai-other"))],
-            reply: [b"not-json"] + [
+            reply: [b"not-json", saved[reply].replace(b'"cost":', b'"cost":"1.50","cost":', 1)] + [
                 json.dumps({**envelope, key: value}).encode()
                 for key, value in (("schema", "unknown"), ("replySha256", "0" * 64), ("provider", "claudy"),
                                    ("answer", {"usage": {"cost": "0.01"}, "result": "synthetic"}),
@@ -2398,6 +2398,31 @@ class ExecutorTest(unittest.TestCase):
         with self.assertRaisesRegex(CoreBlocked, "routerai_checkpoint_evidence_invalid"):
             self.plan(self.router())
         self.assertEqual(len(self.calls), 1)
+
+    def test_legacy_numeric_cost_matches_exact_settlement_without_rounding_or_resending(self):
+        from src.editorial_zen_core import Core
+
+        router = self.router()
+        with patch.object(Core, "settle", side_effect=RuntimeError("fixture")), self.assertRaises(RuntimeError):
+            self.plan(router)
+        key = router.session.prefix + "requests/plan.json"
+        pin = json.loads(self.store.data[key])["fingerprint"]
+        cost = "1.00000000000000001"
+        raw = ('{"fingerprint":"' + pin + '","answer":{"usage":{"cost":' + cost + '}}}').encode()
+        saved = {**self.store.data, key: raw}
+        op = self.article + "/plan"
+        for settled in (None, cost, "1.0"):
+            self.store.data = saved.copy()
+            if settled:
+                self.cloud.access(lambda c: c.settle(op, settled), change=True)
+            if settled == "1.0":
+                with self.assertRaisesRegex(CoreBlocked, "settlement_amount_conflict"):
+                    self.plan(self.router())
+            else:
+                self.plan(self.router())
+            self.assertEqual(self.cloud.access(lambda c: c.checked_spend(op)["actual"]), settled or cost)
+            self.assertEqual(self.store.data[key], raw)
+            self.assertEqual(len(self.calls), 1)
 
     def test_unknown_response_never_calls_provider_again(self):
         self.fail = True

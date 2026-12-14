@@ -6,7 +6,7 @@ import hashlib
 import json
 from decimal import Decimal
 
-from .editorial_routerai_receipts import verified_reply
+from .editorial_routerai_receipts import decode_evidence, recorded_cost, verified_reply
 from .editorial_zen_core import CoreBlocked
 
 # Free-form instructions are not article length or identity fields.
@@ -21,14 +21,8 @@ LEGENDS_PLAN_REASON = "editorial_field_invalid_assignment"
 
 
 def checkpoint_record(raw, reason, *, kind=dict):
-    def unique_fields(pairs):
-        record = dict(pairs)
-        if len(record) != len(pairs):
-            raise ValueError("duplicate_field")
-        return record
-
     try:
-        record = json.loads(raw, object_pairs_hook=unique_fields)
+        record = decode_evidence(raw)
     except (ValueError, TypeError, RecursionError):
         raise CoreBlocked(reason) from None
     if not isinstance(record, kind):
@@ -57,12 +51,14 @@ def has_request_marker(checkpoints, *stages):
 def _paid_routerai_answer(store, prefix, article, step, model):
     """Check the same reply and optional generation receipt before dispatch and atomic release."""
     key = prefix + "requests/" + step
-    record = json.loads(store.read(key + ".json")[0])
+    raw = store.read(key + ".json")[0]
+    record = decode_evidence(raw)
     receipt = store.read(key + ".generation.json")[0]
     if not isinstance(record, dict) or not verified_reply(record, receipt, article + "/" + step, model,
                                                           record.get("fingerprint")):
         raise ValueError()
-    return record["answer"]
+    answer = record["answer"]
+    return answer, recorded_cost(raw, answer["usage"])
 
 
 def verify_paid_legends_plan(store, core, article):
@@ -80,7 +76,7 @@ def verify_paid_legends_plan(store, core, article):
                 or model != "anthropic/claude-sonnet-5.5"
                 or settings.get("providers", {}).get("plan", "routerai") != "routerai"):
             raise ValueError()
-        answer = _paid_routerai_answer(store, prefix, article, "plan", model)
+        answer, cost = _paid_routerai_answer(store, prefix, article, "plan", model)
         saved = json.loads(store.read(prefix + "legends/qwen-plan.json")[0])
         choice = answer["choices"][0]
         raw = choice["message"]["content"].strip()
@@ -98,7 +94,7 @@ def verify_paid_legends_plan(store, core, article):
         charge = core.db.execute("SELECT actual FROM spend WHERE id=? AND article=? AND stage='plan'",
                                  (article + "/plan", article)).fetchone()
         if (charge is None or charge[0] is None
-                or Decimal(charge[0]) != Decimal(str(answer["usage"]["cost"]))):
+                or Decimal(charge[0]) != Decimal(str(cost))):
             raise ValueError()
     except (ValueError, KeyError, TypeError, IndexError, AttributeError, ArithmeticError, RecursionError):
         raise CoreBlocked("saved_legends_plan_not_verified") from None
@@ -128,7 +124,7 @@ def release_paid_legends_visual(store, core, article):
                 or model != "anthropic/claude-sonnet-5.5"
                 or settings.get("providers", {}).get("visual_plan", "routerai") != "routerai"):
             raise ValueError()
-        answer = _paid_routerai_answer(store, prefix, article, operation, model)
+        answer, cost = _paid_routerai_answer(store, prefix, article, operation, model)
         saved = json.loads(store.read(prefix + "legends/qwen-visual-plan.json")[0])
         choice = answer["choices"][0]
         raw = choice["message"]["content"].strip()
@@ -143,7 +139,7 @@ def release_paid_legends_visual(store, core, article):
         charge = core.db.execute("SELECT actual FROM spend WHERE id=? AND article=? AND stage='visual_plan'",
                                  (article + "/" + operation, article)).fetchone()
         if (charge is None or charge[0] is None
-                or Decimal(charge[0]) != Decimal(str(answer["usage"]["cost"]))):
+                or Decimal(charge[0]) != Decimal(str(cost))):
             raise ValueError()
     except (ValueError, KeyError, TypeError, IndexError, AttributeError, ArithmeticError, RecursionError):
         raise CoreBlocked("saved_legends_visual_not_verified") from None

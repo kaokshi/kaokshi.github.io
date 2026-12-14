@@ -26,7 +26,7 @@ from src.editorial_zen_recovery import (AUTO_RETRY, release_blocked_stage, cinem
 from src.editorial_plan_contract import (LEGENDS_PLAN_REASON, LEGENDS_VISUAL_REASON,
                                          release_paid_legends_plan, release_paid_legends_visual)
 from src.editorial_routerai import UnsafeToTest
-from src.editorial_routerai_receipts import verified_reply
+from src.editorial_routerai_receipts import decode_evidence, recorded_cost, verified_reply
 from src.editorial_seedream_billing import reconcile_saved_image, REASON as SEEDREAM_OVERRUN
 from src.editorial_http import Blocked
 
@@ -72,15 +72,10 @@ def recover_recorded_response(core, account, lane=None):
         raise CoreBlocked("account_hold_invalid")
     receipt, _ = core.store.read(prefix + ".generation.json")
     try:
-        response = json.loads(raw)
+        response = decode_evidence(raw)
         if not verified_reply(response, receipt, op, None, response["fingerprint"]):
             raise ValueError()
-        cost = response["answer"]["usage"]["cost"]
-        if isinstance(cost, float):
-            # Preserve exact historical numeric prices, not binary floats.
-            from decimal import Decimal
-            cost = json.loads(raw, parse_float=Decimal)["answer"]["usage"]["cost"]
-        actual = amount(cost)
+        actual = amount(recorded_cost(raw, response["answer"]["usage"]))
     except (ValueError, KeyError, TypeError, RecursionError):
         raise CoreBlocked("financial_reconciliation_required") from None
     core.access(lambda c: c.settle(op, actual), change=True)

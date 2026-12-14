@@ -391,6 +391,27 @@ class TestCycle(unittest.TestCase):
         self.assertEqual(closed, [(self.job, operation, "settled")])
         self.assertEqual(self.cloud.access(lambda c: c.snapshot())["budget"]["meteredRub"], "1.00000000000000001")
 
+    def test_ambiguous_amount_or_generation_id_does_not_settle_or_release_the_hold(self):
+        from unittest.mock import Mock
+
+        op = self.article + "/plan"
+        self.cloud.access(lambda c: c.reserve_call(op, self.article, "plan", "new_article", 2), change=True)
+        account = Mock(return_value={"production": {"id": self.job, "operation": op}})
+        prefix = "articles/" + digest(self.article) + "/requests/plan"
+        pin = b"a" * 64
+        reply = b'{"fingerprint":"' + pin + b'","answer":{"usage":{"cost":1.25}}}'
+        header = json.dumps({"schema": "zen-core/provider-generation-v1", "operation": op,
+                             "model": "fixture", "fingerprint": pin.decode(), "generationId": "rai-test"}).encode()
+        for raw, receipt in ((reply.replace(b'"cost":', b'"cost":1.50,"cost":'), header),
+                             (reply, b'{"generationId":"rai-other",' + header[1:])):
+            self.store.data[prefix + ".json"] = raw
+            self.store.data[prefix + ".generation.json"] = receipt
+            unchanged = self.store.data.copy()
+            with self.assertRaisesRegex(CoreBlocked, "financial_reconciliation_required"):
+                runner.recover_recorded_response(self.cloud, account)
+            self.assertEqual(unchanged, self.store.data)
+        self.assertTrue(all(call.args == ("status",) for call in account.call_args_list))
+
     def test_account_recovery_checks_the_same_receipt_before_settlement_or_close(self):
         from src.editorial_routerai_receipts import reply_proof
 

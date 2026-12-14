@@ -481,6 +481,28 @@ class ChatResumeTest(unittest.TestCase):
                     self.assertEqual(receipt_data["reason"], f"saved_legends_{stage}_not_verified")
                     self.assertEqual(store.data, before)
 
+    def test_legacy_numeric_price_never_rounds_to_an_equal_plan_or_image_reservation(self):
+        from src.editorial_seedream_billing import reconcile_saved_image
+
+        ledger, artifacts = paid_legends_fixture()
+        store = Store()
+        article = JOB + "/legends/1"
+        key = "articles/" + sha256(article.encode()).hexdigest() + "/requests/plan.json"
+        store.data = {**artifacts, key: artifacts[key].replace(b'"1.25"', b'1.25000000000000001')}
+        c = Core(":memory:", checkpoint=ledger)
+        with closing(c.db), self.assertRaisesRegex(CoreBlocked, "saved_legends_plan_not_verified"):
+            verify_paid_legends_plan(store, c, article)
+
+        ledger, artifacts, hold = seedream_recovery_fixture()
+        key = next(k for k in artifacts if k.endswith("requests/image-03-attempt-2.json"))
+        store.data = {**artifacts, key: artifacts[key].replace(b'"1.9431711"', b'1.92000000000000001')}
+        before = store.data.copy()
+        c = Core(":memory:", checkpoint=ledger)
+        with closing(c.db):
+            result = reconcile_saved_image(store, c, {JOB + "/legends/2"}, hold)
+            self.assertEqual(result["actualRub"], "1.92000000000000001")
+        self.assertEqual(before, store.data)
+
     def test_seedream_finance_recovery_preflight_is_read_only(self):
         row = request(schema=SEEDREAM_RECOVERY_SCHEMA, command="recover_seedream_charge",
                       articles=["legends/1", "legends/2"])

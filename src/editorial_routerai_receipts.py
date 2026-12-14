@@ -1,4 +1,5 @@
 """Pure checks for stored RouterAI answers and optional generation headers."""
+from decimal import Decimal
 import hashlib
 import json
 import re
@@ -18,6 +19,32 @@ def reply_proof(operation, model, fingerprint, answer, identifier):
     return {"schema": SCHEMA, "requestModel": model, "replySha256": hashlib.sha256(raw.encode()).hexdigest()}
 
 
+def decode_evidence(raw, *, parse_float=float):
+    """One interpretation of every field, including nested usage and generation IDs."""
+    def unique_fields(pairs):
+        record = dict(pairs)
+        if len(record) != len(pairs):
+            raise ValueError("duplicate_field")
+        return record
+
+    return json.loads(raw, object_pairs_hook=unique_fields, parse_float=parse_float)
+
+
+def recorded_cost(raw, usage):
+    """Read old JSON numeric costs without changing the reply used for its digest.
+
+    Current replies store exact decimals as strings. Only legacy decimal
+    literals need another decode. Callers still enforce their own billing gates.
+    """
+    cost = usage.get("cost") if isinstance(usage, dict) else None
+    if raw is not None and isinstance(cost, float):
+        try:
+            return decode_evidence(raw, parse_float=Decimal)["answer"]["usage"]["cost"]
+        except (ValueError, TypeError, KeyError, RecursionError, ArithmeticError):
+            return None
+    return cost
+
+
 def verified_reply(record, receipt, operation, model, fingerprint):
     """Require matching evidence before accounting or accepting image bytes."""
     if (not isinstance(record, dict) or not isinstance(record.get("answer"), dict)
@@ -34,7 +61,7 @@ def verified_reply(record, receipt, operation, model, fingerprint):
     identifier = None
     if receipt is not None:
         try:
-            generation = json.loads(receipt)
+            generation = decode_evidence(receipt)
         except (ValueError, TypeError, RecursionError):
             return False
         if not isinstance(generation, dict):
