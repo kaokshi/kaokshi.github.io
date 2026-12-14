@@ -192,6 +192,32 @@ class TestCycle(unittest.TestCase):
         self.assertEqual(second, {"attempted": 1, "receipts": 1})
         self.assertEqual(seen[-1], "agent:18/science/1")
 
+    def test_damaged_dispatch_cursor_never_becomes_a_new_rotation_or_a_wrong_channel(self):
+        key = "dispatch-cursor-legends.json"
+        for raw in (b"", b"not-json", b"\xff", b"null", b"{}", b"[]", b'{"after":null}', b'{"after":""}',
+                    b'{"after":"other/cinema/1"}', b'{"after":"other/legends/1","after":"other/legends/2"}',
+                    b'{"after":"other/legends/1","unknown":true}'):
+            self.store.data[key] = raw
+            before = self.store.data.copy()
+            with (self.subTest(raw=raw), patch.object(self.store, "write", wraps=self.store.write) as writes,
+                  self.assertRaisesRegex(CoreBlocked, "dispatch_cursor_invalid")):
+                runner.dispatch_cycle(self.cloud, "", "", "", guard=None, channel="legends", account=lambda *_: {},
+                                      advance=lambda *a, **k: self.fail("unexpected attempt"),
+                                      deliver=lambda *a: self.fail("unexpected receipt"))
+            writes.assert_not_called()
+            self.assertEqual(self.store.data, before)
+
+    def test_dispatch_cursor_accepts_global_and_same_channel_positions_not_incomplete_reads(self):
+        for lane in ("legends", "cinema", "science"):
+            last = "agent:previous/" + lane + "/1"
+            raw = json.dumps({"after": last}).encode()
+            self.assertEqual(runner._dispatch_position(None, None, lane), "")
+            for scope in (None, lane):
+                self.assertEqual(runner._dispatch_position(raw, "revision", scope), last)
+                for data, rev in ((raw, None), (None, "revision")):
+                    with self.assertRaisesRegex(CoreBlocked, "dispatch_cursor_invalid"):
+                        runner._dispatch_position(data, rev, scope)
+
     def test_cursor_conflict_does_not_adopt_the_competing_revision_or_start_another_article(self):
         from src.editorial_zen_cloud import blob_sha
 
