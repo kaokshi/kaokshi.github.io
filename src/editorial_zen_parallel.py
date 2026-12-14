@@ -170,6 +170,7 @@ class _PrivateStore:
                                "images": len(rows), "asset_namespace": digest(article),
                                "publication_authorized": False}, "batch_seal_invalid")
         verify_dzen_upload_zip(read("delivery/dzen-upload.zip"), word, rows)
+        return {"manifest": digest(raw), "word": digest(word)}
 
 
 class _Batch:
@@ -435,7 +436,7 @@ class _Lane:
                     self.batch.active()
                     step = self.dispatch(article)
                     if step["status"] == "complete":
-                        self.store.check_seal(article)
+                        self.seal = self.store.check_seal(article)
                         return "sealed"
                     if step["status"] == "blocked":
                         require(step.get("reason") == "recovery_review_required", "batch_recovery_required")
@@ -480,7 +481,11 @@ def run_private_batch(cloud, token, approval, *, guard, account, funds, transpor
     hold and verify every sealed output before any private owner handoff.
     """
     batch = _Batch(cloud, token, approval, guard, account, funds, transport)
-    lanes = [_Lane(batch, g) for g in approval.grants]
+    return _run_batch(batch)
+
+
+def _run_batch(batch):
+    lanes = [_Lane(batch, g) for g in batch.approval.grants]
     with localcontext() as ctx:
         ctx.prec = 64
         batch.preflight(lanes)
