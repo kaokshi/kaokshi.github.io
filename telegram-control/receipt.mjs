@@ -7,6 +7,12 @@ const stages=STAGES.filter(s=>s.id!=="rss").map(s=>s.id);
 const statuses=new Set(["not_started","passed","failed","blocked"]);
 const money=v=>typeof v==="string"&&/^\d{1,9}(?:\.\d{1,28})?$/.test(v)&&Number.isFinite(Number(v));
 const bad=(status,error)=>({status,body:{error}});
+// Fixed-width keys compare already validated nonnegative amounts without
+// rounding the executor's decimal strings to binary floating point.
+function moneyKey(value){
+ const [whole,fraction=""]=value.split(".");
+ return whole.padStart(9,"0")+fraction.padEnd(28,"0");
+}
 function cleanReport(d,job,now){
  const intent=exportIntent(job);
  if(!intent||d?.schema!=="zen-core/receipt-v1"||d.jobId!==intent.id||
@@ -84,6 +90,12 @@ export async function recordReceipt(storage,d,now=Date.now()){
   if(old&&receipt.observedAt===old.observedAt)return JSON.stringify(old)===JSON.stringify(receipt)?{status:200,body:{accepted:true,replay:true}}:bad(409,"receipt_conflict");
   if(old&&old.articles.some((a,i)=>a.stages.some((s,j)=>s.status==="passed"&&receipt.articles[i].stages[j].status!=="passed")))return bad(409,"passed_stage_regression");
   if(old&&old.articles.some((a,i)=>a.acceptedImageSlots?.some(s=>!receipt.articles[i].acceptedImageSlots?.includes(s))))return bad(409,"accepted_image_regression");
+  // An article's settled spend is cumulative across Moscow midnight.
+  // Daily/rolling budgets and pending reservations may legitimately decrease.
+  if(old&&old.articles.some(a=>{
+   const current=receipt.articles.find(next=>next.id===a.id);
+   return current&&money(a.meteredRub)&&moneyKey(current.meteredRub)<moneyKey(a.meteredRub);
+  }))return bad(409,"confirmed_article_cost_regression");
   const events=reportEvents(old,receipt);
   const history=[...(job.executorHistory||[]),...events.map(e=>({at:receipt.observedAt,label:e.label}))].slice(-60);
   await tx.put(key,{...job,executorHistory:history,executorReceipt:receipt,...(receipt.stageAcknowledgment?{stageAcknowledgment:receipt.stageAcknowledgment}:{})});

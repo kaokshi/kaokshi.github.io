@@ -62,3 +62,48 @@ test("daily dashboard trend keeps the latest per Moscow day and only seven repor
  assert.deepEqual(saved.dailyTotals.map(r=>r.meteredRub),["3","4","5","6","7","8","9"]);
  assert.deepEqual(Object.keys(saved.dailyTotals[0]).sort(),["day","meteredRub","observedAt"]);
 });
+
+test("fresh timestamp cannot lower a settled article cost, even below Number precision",async()=>{
+ for(const [prior,current] of [["2.50","1.25"],["10","9.99"],["1.0000000000000000000000000001","1"]]){
+  const s=storage(),r=structuredClone(report),key="production:job:"+job.id;
+  r.articles[0].meteredRub=prior;
+  assert.equal((await recordReceipt(s,r,now)).status,200);
+  const saved=structuredClone(await s.get(key)),budget=structuredClone(await s.get("budget:executor-report"));
+  r.observedAt++;
+  r.articles[0].meteredRub=current;
+  r.articles[0].stages[0].status="passed";
+  const result=await recordReceipt(s,r,now);
+  assert.equal(result.status,409);
+  assert.equal(result.body.error,"confirmed_article_cost_regression");
+  assert.deepEqual(await s.get(key),saved);
+  assert.deepEqual(await s.get("budget:executor-report"),budget);
+ }
+});
+
+test("costs follow article IDs, not totals or input order, while daily and pending amounts may reset",async()=>{
+ const s=storage(),r=structuredClone(report),key="production:job:"+job.id;
+ const two=structuredClone(job);
+ two.plan.items[0].count=2;
+ await s.put(key,two);
+ r.articles[0].meteredRub="2.50";
+ r.articles[0].forecast={sampleSize:0,pendingRub:"1.25"};
+ r.articles.push({...structuredClone(r.articles[0]),id:job.id+"/science/2",meteredRub:"0"});
+ r.budget.meteredRub="2.50";
+ assert.equal((await recordReceipt(s,r,now)).status,200);
+ r.observedAt+=86400000;
+ r.budget.day=new Date(r.observedAt+10800000).toISOString().slice(0,10);
+ r.budget.meteredRub="0";
+ r.articles.reverse();
+ r.articles[0].meteredRub="1.25";
+ r.articles[1].meteredRub="1.25";
+ assert.equal((await recordReceipt(s,r,r.observedAt)).status,409);
+ r.articles[0].meteredRub="0";
+ r.articles[1].meteredRub="002.500";
+ r.articles[1].forecast.pendingRub="0";
+ assert.equal((await recordReceipt(s,r,r.observedAt)).status,200);
+ assert.equal((await s.get("budget:executor-report")).budget.meteredRub,"0");
+ assert.equal((await s.get(key)).executorReceipt.articles[0].forecast.pendingRub,"0");
+ r.articles[1].meteredRub="12";
+ r.observedAt++;
+ assert.equal((await recordReceipt(s,r,r.observedAt)).status,200);
+});
