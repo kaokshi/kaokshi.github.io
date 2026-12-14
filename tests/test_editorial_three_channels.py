@@ -595,6 +595,88 @@ def verify_correction_base():
             assert all(f.store.data[k] == v for k, v in frozen.items())
 
 
+def verify_closed_pixel_review():
+    from src.editorial_zen_executor import Session
+
+    f = Fixture()
+    f.bad_score = False
+    channel = "legends"
+    article_id = f"{JOB}/{channel}/1"
+    prefix = "articles/" + digest(article_id) + "/"
+    step = "image-01-attempt-1-qas"
+    previous = Session.closed_without_response
+    replacement = jpg(129)
+    f.images[digest(images.decode_candidate(replacement)[0].tobytes())] = (channel, 1)
+    original = f.raw[channel][1]
+
+    def closed(session, operation):
+        if operation == step and f.raw[channel][1] == original:
+            # Synthetic owner reconciliation of an unavailable QA result.
+            def hold(c):
+                request = article_id + "/" + step
+                c.reserve_call(request, article_id, "images", "required_check", 1)
+                c.retain_bounded_uncertain(request, 1, "a" * 64)
+            f.cloud.access(hold, change=True)
+            f.raw[channel][1] = replacement
+        return previous(session, operation)
+
+    with ExitStack() as stack:
+        f.install(stack)
+        with patch.object(Session, "closed_without_response", closed):
+            f.run(channel, target="qa")
+        denied = Mock(side_effect=AssertionError("paid work in package-only replay"))
+        pin = prefix + f"inputs/closed-review-{step}.json"
+        ref = json.loads(f.store.data[pin])
+        base = "legends/attempts/image-01-attempt-1"
+        direct = prefix + base + "-qa.json"
+        report = prefix + f"reports/{ref['sha256']}/" + base + "-qa.json"
+        frozen = f.store.data.copy()
+        assert direct not in frozen and digest(frozen[report]) == ref["sha256"]
+        assert json.loads(frozen[report])["original_sha256"] == digest(original)
+        assert json.loads(frozen[prefix + "accepted/1.json"])["original_sha256"] == digest(replacement)
+
+        for case in ("no-pin", "no-report", "damaged", "foreign", "changed-attempt", "changed-bytes",
+                     "ambiguous", "selected", "legacy", "intact"):
+            f.store.data = frozen.copy()
+            data = f.store.data
+            if case in ("no-pin", "legacy"):
+                del data[pin]
+            if case == "legacy":
+                data[direct] = data[report]
+            if case == "no-report":
+                del data[report]
+            if case == "damaged":
+                data[report] += b" "
+            if case == "foreign":
+                data[pin] = pipeline.json_bytes({**ref, "operation": "another/legends/1/" + step})
+            if case == "changed-attempt":
+                data[prefix + base + ".json"] = b"{}"
+            if case == "changed-bytes":
+                data[prefix + base + ".jpeg"] = replacement
+            if case == "ambiguous":
+                data[direct] = b"{}"
+            if case == "selected":
+                # Even a matching pointer and raw attempt cannot excuse missing
+                # QA for pixels that were actually used by the package.
+                for path in (report, prefix + base + ".json"):
+                    data[path] = pipeline.json_bytes({**json.loads(data[path]), "original_sha256": digest(replacement)})
+                data[prefix + base + ".jpeg"] = replacement
+                sha = digest(data[report])
+                data[pin] = pipeline.json_bytes({**ref, "sha256": sha})
+                data[report.replace(ref["sha256"], sha)] = data[report]
+            before = data.copy()
+            try:
+                execute(f.cloud, article_id, "fixture", target="package", transport=denied,
+                        balance=denied, guard=lambda *_: 0, account=denied, claudy=denied)
+            except core.CoreBlocked as exc:
+                assert case not in ("intact", "legacy") and str(exc) == "package_required_reply_missing", (case, str(exc))
+                assert prefix + "delivery/manifest.json" not in f.store.data
+            else:
+                assert case in ("intact", "legacy") and prefix + "delivery/manifest.json" in f.store.data
+            denied.assert_not_called()
+            assert all(f.store.data.get(k) == value for k, value in before.items() if k.startswith(prefix))
+
+
 def verify_package_replay():
     from src.editorial_routerai_receipts import reply_proof
     from src.editorial_zen_executor import Session
@@ -809,6 +891,7 @@ if __name__ == "__main__":
 
     if sys.argv[1:] == ["package-replay"]:
         verify_package_replay()
+        verify_closed_pixel_review()
         assert not forbidden
         print("package receipts verified")
         sys.exit(0)
