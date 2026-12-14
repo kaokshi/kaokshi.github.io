@@ -169,6 +169,8 @@ def warm_visual_matcher():
 
 @timed("clip_similarity")
 def similarity(image, captions):
+    from .editorial_visual_matching import validate_visual_result
+
     try:
         with VISUAL_LOCK:
             import torch
@@ -179,8 +181,11 @@ def similarity(image, captions):
                 result = model(**batch)
                 scores = (result.logits_per_image / model.logit_scale.exp())[0].tolist()
                 embedding = result.image_embeds[0].tolist()
+    except (ArithmeticError, AttributeError, IndexError):
+        raise Blocked("visual_matcher_invalid_result") from None
     except (ImportError, OSError, ValueError, RuntimeError, TypeError) as exc:
         raise Blocked("visual_matcher_unavailable_" + type(exc).__name__) from None
+    validate_visual_result(scores, embedding, len(captions))
     return model_id, [round(x, 4) for x in scores], [round(x, 4) for x in embedding]
 
 
