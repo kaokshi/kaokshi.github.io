@@ -14,7 +14,7 @@ permissions:
   contents: read
 jobs:
   verify:
-    if: github.repository == 'kaokshi/kaokshi.github.io' && github.ref == 'refs/heads/dot/routerai-readonly-preflight-20261214' && github.run_attempt == 1 && ((github.event_name == 'workflow_dispatch' && inputs.confirm) || (github.event_name == 'push' && github.event.head_commit.message == 'Read-only RouterAI key allowance check 2026-12-14'))
+    if: github.repository == 'kaokshi/kaokshi.github.io' && github.ref == 'refs/heads/dot/routerai-readonly-preflight-20261214' && github.run_attempt == 1 && ((github.event_name == 'workflow_dispatch' && inputs.confirm) || (github.event_name == 'push' && github.event.head_commit.message == 'Read-only ZEN owner chat spend guard 2026-12-14'))
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -25,6 +25,8 @@ jobs:
         env:
           EDITORIAL_PRIVATE_TOKEN: ${{ secrets.EDITORIAL_PRIVATE_TOKEN }}
           ZEN_CORE_INTAKE_SECRET: ${{ secrets.ZEN_CORE_INTAKE_SECRET }}
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_OWNER_ID: ${{ secrets.TELEGRAM_OWNER_ID }}
           ROUTERAI_API_KEY: ${{ secrets.ROUTERAI_API_KEY }}
         run: |
           python -B - <<'PY'
@@ -107,8 +109,40 @@ jobs:
               finally:
                   conn.close()
 
-          stage('key_allowance_schema', allowance)
 
+          def chat_readiness():
+              import math
+              import sys
+              sys.path.insert(0, 'telegram-control')
+              from chat_order import owner_request
+              call = owner_request(os.environ.get('TELEGRAM_BOT_TOKEN'), os.environ.get('TELEGRAM_OWNER_ID'))
+              view = call('/api/core/agent', {})
+              if view.get('provider') != 'routerai':
+                  return 'different_provider'
+              if view.get('independentBalance') is not False:
+                  return 'independent_or_unknown_key'
+              if view.get('enabled') is not True or view.get('chargeHold') is not False or view.get('productionHold') is not False:
+                  return 'held_or_disabled'
+              if view.get('model') != 'anthropic/claude-sonnet-5.5':
+                  return 'model_changed'
+              limit, spent, call_cap = (view.get(k) for k in ('limit','chargedOrReserved','perCall'))
+              if not all(type(v) in (float, int) and math.isfinite(v) and v >= 0 for v in (limit,spent,call_cap)):
+                  return 'chat_budget_unknown'
+              if not 0 < call_cap <= 15 or Decimal(str(limit)) - Decimal(str(spent)) < Decimal(str(call_cap)):
+                  return 'chat_budget_insufficient'
+              jobs = call('/api/core/jobs', {})
+              if jobs.get('requestedMode') != 'autonomous' or jobs.get('stopped') is not False:
+                  return 'mode_not_autonomous'
+              models = call('/api/core/models', {})
+              if models.get('pendingSync') is not False or models.get('publicationAuthorized') is not False or models.get('rssEnabled') is not False:
+                  return 'models_or_publication_guard'
+              requested, effective = [models.get(k) for k in ('requested','effective')]
+              if not isinstance(requested,dict) or not isinstance(effective,dict) or any(requested.get(k) is None or requested[k] != effective.get(k) for k in ('revision','hash')):
+                  return 'models_not_aligned'
+              return 'shared_routerai_key_and_chat_cap_verified'
+
+          stage('key_allowance_schema', allowance)
+          stage('owner_chat_readiness', chat_readiness)
           def fresh_scope():
               rows = read_data(scope, 'get_jobs', secret)['jobs']
               return 'candidate_present' if any(
@@ -119,7 +153,6 @@ jobs:
                       all(s['status'] == 'not_started' for s in a['stages'])
                       for a in j['articles']) for j in rows) else 'no_recent_blank_candidate'
 
-          stage('key_allowance_schema', allowance)
           stage('recent_blank_scope', fresh_scope)
           print('scope=read_only_no_inference_no_ledger_write_no_delivery', flush=True)
           PY
