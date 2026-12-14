@@ -331,6 +331,25 @@ class AtomicLimits(unittest.TestCase):
         return lane.access(lambda c: c.reserve_call(a + "/plan", a, "plan", "new_article",
                                                     price, hold=hold), change=True)
 
+    def test_recovery_only_repeats_known_blockers_without_payment_or_new_stage(self):
+        # The earlier scan has no pending claim. Nothing may be sent or settled.
+        for reason, detail, expected in (
+                ("recovery_review_required", "routerai_balance_insufficient", "shared_stop:routerai_balance_insufficient"),
+                ("recovery_review_required", "routerai_http_429", "shared_stop:routerai_http_429"),
+                ("recovery_review_required", "private unknown detail", "shared_stop:unverified"),
+                ("financial_reconciliation_required", "image_decision_ambiguous", "shared_stop:unverified"),
+                ("recovery_review_required", "image_decision_ambiguous", "image_decision_ambiguous")):
+            with self.subTest(reason=reason, detail=detail):
+                lane = self.lane()
+                lane.owns_payer = False
+                frozen = dict(self.store.data)
+                blocked = {"status": "blocked", "reason": reason, "recovery": {"reason": detail}}
+                with patch("src.editorial_zen_parallel.dispatch_one", return_value=blocked) as dispatch:
+                    self.assertEqual(lane.run(), expected)
+                    dispatch.assert_called_once()
+                self.assertEqual(lane.batch.stop.is_set(), expected.startswith("shared_stop:"))
+                self.assertEqual(self.store.data, frozen)
+
     def test_concurrent_compare_and_swap_admits_only_one_hold(self):
         from concurrent.futures import ThreadPoolExecutor
         barrier, lock = Barrier(2, timeout=10), Lock()
