@@ -51,6 +51,13 @@ REASONING_LEVELS = ("off", "low", "medium", "high")
 PROVIDERS = ("routerai", "claudy")
 
 
+def _check_spend_article(request_id, article):
+    """Executor IDs encode job/channel/ordinal/step. Keep historical opaque keys unchanged."""
+    parts = request_id.split("/", 3)
+    if len(parts) == 4 and (not parts[3] or "/".join(parts[:3]) != article):
+        raise CoreBlocked("ledger_operation_mismatch")
+
+
 def image_evidence(row):
     """The full, immutable registration shared by admission and recovery."""
     fields = ("sha256", "original_sha256", "perceptual_hash", "match_model", "image_embedding")
@@ -487,6 +494,7 @@ class Core:
             self.db.execute("BEGIN IMMEDIATE")
             day = self.day()
             results = self.check_stage(article, stage)
+            _check_spend_article(request_id, article)
             if json.loads(results.get(stage, "{}")).get("status") == "passed":
                 raise CoreBlocked("stage_already_passed")
             if self.db.execute("SELECT 1 FROM spend WHERE id=?", (request_id,)).fetchone():
@@ -553,11 +561,18 @@ class Core:
             "(SELECT request FROM bounded_uncertain_charges)").fetchall()
         return sum((amount(row["main"]) + amount(row["reserve"]) for row in rows), Decimal(0))
 
+    def checked_spend(self, request_id):
+        """Check the selected reservation inside the caller's existing transaction, even on replay."""
+        row = self.db.execute("SELECT * FROM spend WHERE id=?", (request_id,)).fetchone()
+        if row is not None:
+            _check_spend_article(row["id"], row["article"])
+        return row
+
     def release_unsent(self, request_id):
         """Only call after a definite pre-transport denial."""
         with self.db:
             self.db.execute("BEGIN IMMEDIATE")
-            row = self.db.execute("SELECT actual FROM spend WHERE id=?", (request_id,)).fetchone()
+            row = self.checked_spend(request_id)
             if not row or row["actual"] is not None or self.db.execute(
                     "SELECT 1 FROM bounded_uncertain_charges WHERE request=?", (request_id,)).fetchone():
                 raise CoreBlocked("request_not_pending")
@@ -567,7 +582,7 @@ class Core:
         actual = amount(actual)
         with self.db:
             self.db.execute("BEGIN IMMEDIATE")
-            row = self.db.execute("SELECT * FROM spend WHERE id=?", (request_id,)).fetchone()
+            row = self.checked_spend(request_id)
             if not row:
                 raise CoreBlocked("request_not_pending")
             if row["actual"] is not None:
@@ -626,7 +641,7 @@ class Core:
         maximum = amount(maximum)
         with self.db:
             self.db.execute("BEGIN IMMEDIATE")
-            row = self.db.execute("SELECT main,reserve,actual FROM spend WHERE id=?", (request_id,)).fetchone()
+            row = self.checked_spend(request_id)
             if not row or row["actual"] is not None:
                 raise CoreBlocked("request_not_pending")
             if maximum > amount(row["main"]) + amount(row["reserve"]):
@@ -647,7 +662,7 @@ class Core:
         actual = amount(actual)
         with self.db:
             self.db.execute("BEGIN IMMEDIATE")
-            row = self.db.execute("SELECT * FROM spend WHERE id=?", (request_id,)).fetchone()
+            row = self.checked_spend(request_id)
             if not row or row["actual"] is not None:
                 raise CoreBlocked("request_not_pending")
             main, reserve = amount(row["main"]), amount(row["reserve"])

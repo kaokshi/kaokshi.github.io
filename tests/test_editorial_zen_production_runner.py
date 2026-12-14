@@ -404,6 +404,27 @@ class TestCycle(unittest.TestCase):
         runner.recover_recorded_response(self.cloud, account, "legends")
         self.assertEqual(closed, [((self.job, operation, "settled"), {"lane": "legends"})])
 
+    def test_saved_reply_cannot_close_a_reservation_restored_against_a_sibling(self):
+        operation = self.article + "/plan"
+
+        def seed(core):
+            core.reserve_call(operation, self.article, "plan", "new_article", 2)
+            with core.db:
+                core.db.execute("UPDATE spend SET article=? WHERE id=?", (self.job + "/legends/2", operation))
+
+        self.cloud.access(seed, change=True)
+        prefix = "articles/" + digest(self.article) + "/requests/plan.json"
+        self.store.immutable(prefix, json.dumps({"fingerprint": "a"*64, "answer": {"usage": {"cost": "1.25"}}}).encode())
+        before = self.store.data.copy()
+
+        def account(action, *args, **kwargs):
+            self.assertEqual(action, "status")
+            return {"production": {"id": self.job, "operation": operation}}
+
+        with self.assertRaisesRegex(CoreBlocked, "ledger_operation_mismatch"):
+            runner.recover_recorded_response(self.cloud, account)
+        self.assertEqual(self.store.data, before)
+
     def test_pilot_scope_requires_existing_article_and_does_not_dispatch_unselected_material(self):
         other = "agent:test/legends/2"
         job = {"id": self.job, "articles": [{"id": self.article}]}

@@ -78,11 +78,11 @@ def inspect(cloud, account, now=None, *, lane=None, allow_execution=False):
         if hold is None:
             report["productionRecovery"] = "no_hold"
         else:
-            row = core.db.execute("SELECT article,actual FROM spend WHERE id=?",
-                                  (hold["operation"],)).fetchone()
+            row = core.checked_spend(hold["operation"])
             if row is None:
                 report["productionRecovery"] = "missing_reservation_requires_evidence"
-            elif row["article"].split("/", 1)[0] != hold["id"]:
+            elif (row["article"].split("/", 1)[0] != hold["id"]
+                  or LANES[lane] == "productionLanes" and row["article"].split("/")[1:2] != [lane]):
                 raise CoreBlocked("ledger_operation_mismatch")
             elif row["actual"] is None:
                 bounded = next(item for item in report["pending"] if item["operation"] == hold["operation"])

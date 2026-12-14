@@ -26,6 +26,32 @@ class CoreTest(unittest.TestCase):
             self.core.stage_result(article, stage, {"status": "passed"})
         return article
 
+    def test_operation_cannot_reserve_for_a_different_article_and_legacy_ids_still_work(self):
+        article = "test/legends/1"
+        for key in ("test/legends/2/plan", "test/science/1/plan", "other/legends/1/plan", "test/legends/1/"):
+            with self.subTest(key=key), self.assertRaisesRegex(CoreBlocked, "ledger_operation_mismatch"):
+                self.core.reserve_call(key, article, "plan", "new_article", 2)
+        self.assertEqual(self.core.db.execute("SELECT count(*) FROM spend").fetchone()[0], 0)
+        for key in ("opaque", article + "/plan", article + "/legacy/step"):
+            self.core.reserve_call(key, article, "plan", "new_article", 2)
+            self.core.settle(key, "1.25")
+            self.core.settle(key, "1.25")
+        self.assertEqual(self.core.budget(self.core.day())["meteredRub"], "3.75")
+
+    def test_restored_row_cannot_settle_or_release_another_articles_reservation(self):
+        article = "test/legends/1"
+        op = article + "/plan"
+        self.core.reserve_call(op, article, "plan", "new_article", 2)
+        with self.core.db:
+            self.core.db.execute("UPDATE spend SET article='test/legends/2' WHERE id=?", (op,))
+        saved = self.core.db.serialize()
+        for operation, args in ((self.core.release_unsent, ()), (self.core.settle, ("1.25",)),
+                                (self.core.reconcile, ("1.25", "a" * 64)),
+                                (self.core.retain_bounded_uncertain, ("1.80", "b" * 64))):
+            with self.subTest(operation=operation.__name__), self.assertRaisesRegex(CoreBlocked, "ledger_operation_mismatch"):
+                operation(op, *args)
+            self.assertEqual(self.core.db.serialize(), saved)
+
     def test_rejects_new_work_on_extra_reserve_and_accounts_correction(self):
         article = self.started()
         self.core.reserve_call("image", article, "images", "missing_image", "300", slot=4)
