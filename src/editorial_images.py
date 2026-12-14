@@ -192,8 +192,10 @@ def similarity(image, captions):
 def image_hashes(path):
     from PIL import Image, ImageOps
     import imagehash
-    with Image.open(path) as image:
-        return digest(path.read_bytes()), str(imagehash.phash(ImageOps.exif_transpose(image)))
+    # A concurrent replacement must not mix a new digest with old pixels.
+    raw = path.read_bytes()
+    with Image.open(io.BytesIO(raw)) as image:
+        return digest(raw), str(imagehash.phash(ImageOps.exif_transpose(image)))
 
 
 def decode_candidate(raw):
