@@ -1,20 +1,550 @@
-name: Create one private ZEN chat proposal
+name: One sealed private Legends editorial validation
 on:
   push:
     branches: ['dot/routerai-readonly-preflight-20261214']
     paths: ['.github/workflows/zen-core-performance-validation.yml']
 permissions:
   contents: read
+concurrency:
+  group: private-once-e4ecfc46
+  cancel-in-progress: false
 jobs:
-  verify:
-    if: github.repository == 'kaokshi/kaokshi.github.io' && github.ref == 'refs/heads/dot/routerai-readonly-preflight-20261214' && github.run_attempt == 1 && github.event_name == 'push' && github.event.head_commit.message == 'Create single approved private ZEN chat proposal 2026-12-14'
+  private-check:
+    if: >-
+      github.repository == 'kaokshi/kaokshi.github.io' &&
+      github.ref == 'refs/heads/dot/routerai-readonly-preflight-20261214' &&
+      github.actor == 'kaokshi' && github.triggering_actor == 'kaokshi' &&
+      github.event_name == 'push' && github.run_attempt == 1 &&
+      github.event.before == '5f86f23389119bc75abcbbe7407aa2d5679aad6b' &&
+      github.event.after == github.sha && github.event.forced == false &&
+      github.event.created == false && github.event.deleted == false &&
+      github.event.head_commit.message == 'Execute sealed private Legends pilot e4ecfc46 once' &&
+      vars.ZEN_CORE_PRODUCTION_ENABLED != 'true' &&
+      vars.ZEN_CORE_TELEGRAM_DOCX_JOB != 'agent:e4ecfc46-cf44-4970-9659-03d92f4abae8'
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 200
+    env:
+      ZEN_ONCE_UNATTENDED_DISABLED: ${{ vars.ZEN_CORE_PRODUCTION_ENABLED != 'true' && vars.ZEN_CORE_TELEGRAM_DOCX_JOB != 'agent:e4ecfc46-cf44-4970-9659-03d92f4abae8' && 'true' || 'false' }}
+      OMP_NUM_THREADS: '2'
+      HF_HUB_DISABLE_XET: '1'
     steps:
       - uses: actions/checkout@v4
         with:
+          ref: 4751e14b02e2a0b8ef5d3bc7fc228fe13710abdc
           persist-credentials: false
-      - name: Verify budgets and submit the approved single proposal
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Check sealed source and authorization window
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "4751e14b02e2a0b8ef5d3bc7fc228fe13710abdc"
+          test "$ZEN_ONCE_UNATTENDED_DISABLED" = true
+          python -I -B -c 'import time; assert 1797230580 <= time.time() < 1797234300'
+          umask 077
+          mkdir "$RUNNER_TEMP/zen-one"
+          cat > "$RUNNER_TEMP/zen-one/balance_only.py" <<'BALANCE_PY'
+          """Owner-run same-key balance probe. Never an execution permit."""
+          import json
+          import os
+          import re
+          import urllib.request
+          from decimal import Decimal, localcontext
+
+
+          class Blocked(Exception):
+              pass
+
+
+          def require(ok):
+              if not ok:
+                  raise Blocked
+
+
+          def unique(pairs):
+              obj = dict(pairs)
+              require(len(obj) == len(pairs))
+              return obj
+
+
+          class NoRedirect(urllib.request.HTTPRedirectHandler):
+              def redirect_request(self, *args, **kwargs):
+                  return None
+
+
+          def amount(value):
+              # Both endpoints specify JSON numbers in RUB. Reject booleans, coercions,
+              # NaN, infinity or precision beyond our validated decimal context.
+              require(type(value) is Decimal and value.is_finite() and
+                      -28 <= value.as_tuple().exponent <= 16 and value.adjusted() <= 16)
+              return value
+
+
+          def available(key, opener):
+              require(isinstance(key, str) and not key.startswith("rmcp_")
+                      and re.fullmatch("[!-~]{8,512}", key))
+
+              def read(path):
+                  require(path in ("key", "credits"))
+                  request = urllib.request.Request(
+                      "https://routerai.ru/api/v1/" + path,
+                      headers={"Authorization": "Bearer " + key, "Accept": "application/json",
+                               "Cache-Control": "no-store"}, method="GET")
+                  with opener.open(request, timeout=15) as response:
+                      require(response.status == 200 and
+                              response.headers.get("Content-Type", "").split(";")[0].strip().lower() == "application/json")
+                      raw = response.read(65537)
+                  require(len(raw) <= 65536)
+                  doc = json.loads(raw, parse_float=Decimal, parse_int=Decimal, object_pairs_hook=unique,
+                                   parse_constant=lambda _: require(False))
+                  require(isinstance(doc, dict) and "error" not in doc and isinstance(doc.get("data"), dict))
+                  return doc["data"]
+
+              # router-ai/bb-plugin-routerai src/routerai/api.ts, RouterAiKeyInfo.
+              # null for BOTH members (not a missing field) denotes a key with no limit.
+              info = read("key")
+              require(info.get("disabled") is False)
+              usage = amount(info["usage"])
+              require(usage >= 0 and info["limit_reset"] in (None, "daily", "weekly", "monthly"))
+              limit, remaining = info["limit"], info["limit_remaining"]
+              if limit is None and remaining is None:
+                  mode, ceiling = "no_key_limit", None
+              else:
+                  limit, remaining = amount(limit), amount(remaining)
+                  require(limit >= 0 and 0 <= remaining <= limit)
+                  with localcontext() as ctx:
+                      ctx.prec = 64
+                      calculated = max(Decimal(0), limit - usage)
+                      # Never add a cent or give the benefit of a rounded-up remainder.
+                      require(abs(calculated - remaining) <= Decimal("0.01"))
+                      ceiling = min(calculated, remaining)
+                  mode = "limited"
+              credits = amount(read("credits")["credits"])
+              funds = credits if ceiling is None else min(credits, ceiling)
+              return mode, max(Decimal(0), funds)
+
+
+          def main():
+              try:
+                  mode, headroom = available(os.environ.pop("ROUTERAI_API_KEY", ""),
+                                             urllib.request.build_opener(NoRedirect))
+                  outcome = {"status": "verified", "key_mode": mode, "headroom_positive": headroom > 0,
+                             "proposal_ceiling_fits_this_key": headroom >= Decimal(15)}
+              except Exception:
+                  outcome = {"status": "unverified"}
+              print(json.dumps({**outcome, "permit": False, "inference": False}, sort_keys=True))
+              return 0 if outcome.get("headroom_positive") else 1
+
+
+          if __name__ == "__main__":
+              raise SystemExit(main())
+          BALANCE_PY
+          cat > "$RUNNER_TEMP/zen-one/zen_once.py" <<'RUNNER_PY'
+          """One approved private article. Imported by two isolated owner-run steps; no CLI."""
+          from contextlib import redirect_stdout
+          from decimal import Decimal
+          from pathlib import Path
+          from time import monotonic, time
+          import io, json, os, re, sys, urllib.request
+
+          sys.path.insert(0, str(Path.cwd() / "telegram-control"))
+          from balance_only import NoRedirect, available
+          from chat_order import QUESTIONS, ENDPOINT, CONTROL
+          from intake_client import accept, build_receipt, pull, push_receipt
+          from settings_client import owner_budget
+          from src.editorial_memory import digest, json_bytes
+          from src.editorial_plan_contract import checkpoint_record
+          from src.editorial_zen_core import STAGES, CoreBlocked, amount
+          from src.editorial_zen_cloud import STATE, CloudCore, blob_sha
+          from src.editorial_zen_chat_mailbox import bridge_read, read_data
+          from src.editorial_zen_control import configured_guard, configured_account
+          from src.editorial_zen_dispatch import dispatch_one, select_stage
+          from src.editorial_routerai import call as provider_call
+
+          BASE = "4751e14b02e2a0b8ef5d3bc7fc228fe13710abdc"
+          NONCE = "e4ecfc46-cf44-4970-9659-03d92f4abae8"
+          JOB = "agent:" + NONCE
+          ARTICLE = JOB + "/legends/1"
+          ROOT = "private-tests/" + NONCE + "/"
+          PREFIX = "articles/" + digest(ARTICLE) + "/"
+          QUESTION = QUESTIONS["legends"].format(count=1, articles="одну новую оригинальную статью")
+          MAX = Decimal(150)
+          NONE = (None, None)
+
+
+          def need(ok, reason):
+              if not ok:
+                  raise CoreBlocked("scope_" + reason)
+
+
+          def exact_plan(plan):
+              return (isinstance(plan, dict) and set(plan) == {"items", "day", "instructions"} and
+                      plan["items"] == [{"channel": "legends", "count": 1}] and
+                      type(plan["items"][0]["count"]) is int and plan["day"] is None and
+                      type(plan["instructions"]) is str and len(plan["instructions"]) <= 1000)
+
+
+          def stamp(value):
+              return digest(json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":")))
+
+
+          def create(store, name, data):
+              path, raw = ROOT + name + ".json", json_bytes(data)
+              need(store.read(path) == NONE, "claimed")
+              sha = store.write(path, raw, None)  # create-only; no CAS retry, even for identical bytes
+              need(sha == blob_sha(raw) and store.read(path) == (raw, sha), "claim_unconfirmed")
+
+
+          def proof(store, name):
+              raw, rev = store.read(ROOT + name + ".json")
+              need(raw and blob_sha(raw) == rev, "claim_missing")
+              return checkpoint_record(raw, "scope_claim_invalid")
+
+
+          def funds(token):
+              return available(token, urllib.request.build_opener(NoRedirect))[1]
+
+
+          def run_identity():
+              run, sha = os.environ["GITHUB_RUN_ID"], os.environ["GITHUB_SHA"]
+              need(re.fullmatch("[1-9][0-9]{0,19}", run) and re.fullmatch("[a-f0-9]{40}", sha)
+                   and os.environ.get("GITHUB_RUN_ATTEMPT") == "1"
+                   and os.environ.get("GITHUB_REPOSITORY") == "kaokshi/kaokshi.github.io"
+                   and os.environ.get("GITHUB_ACTOR") == "kaokshi"
+                   and os.environ.get("GITHUB_TRIGGERING_ACTOR") == "kaokshi"
+                   and os.environ.get("GITHUB_EVENT_NAME") == "push"
+                   and 1797230580 <= time() < 1797234300
+                   and os.environ.get("GITHUB_REF") == "refs/heads/dot/routerai-readonly-preflight-20261214"
+                   and os.environ.get("ZEN_ONCE_UNATTENDED_DISABLED") == "true", "workflow_not_isolated")
+              return {"run": run, "sha": sha, "base": BASE, "job": JOB}
+
+
+          def account_clear(secret):
+              status = bridge_read(secret, "account")
+              observed = status.get("observedAt")
+              need(status.get("schema") == "zen-core/account-status-v1"
+                   and type(observed) is int and -5000 <= int(time()*1000)-observed <= 30000
+                   and status.get("executionEnabled") is True
+                   and all(status[k] is None for k in ("production", "chat", "claudyEditorial"))
+                   and status["productionLanes"] == dict.fromkeys(("legends", "science", "cinema")), "held")
+
+
+          def clean(c, *, existing_ok=False):
+              if not existing_ok:
+                  need(not c.db.execute("SELECT 1 FROM jobs WHERE id=?", (JOB,)).fetchone(), "already_present")
+              for name in ("stages", "spend", "images", "approvals", "prose", "titles", "recovery_attempts"):
+                  need(not c.db.execute("SELECT 1 FROM " + name + " WHERE article GLOB ?", (JOB+"/*",)).fetchone(),
+                       "prior_activity")
+              need(not c.db.execute("SELECT 1 FROM stage_intents WHERE job=?", (JOB,)).fetchone(), "stage_intent")
+              need(not c.db.execute("SELECT 1 FROM spend WHERE id GLOB ?", (JOB+"/*",)).fetchone(), "prior_activity")
+
+
+          def preflight(store, secret, token, *, existing_ok=False):
+              need(os.environ.get("ZEN_CORE_PRODUCTION_ENABLED") != "true"
+                   and not any(os.getenv(k) for k in ("ZEN_CHAT_DISPATCH_TOKEN", "CLAUDY_EDITORIAL_API_KEY",
+                              "ZEN_CORE_TELEGRAM_DOCX_JOB", "ZEN_CORE_WAIVE_LANE", "ZEN_CORE_RELEASE",
+                              "ZEN_CORE_PILOT_JOB", "ZEN_CORE_RESUME_LEDGER_REVISION")), "unexpected_route")
+              account_clear(secret)
+              policy = owner_budget(ENDPOINT, secret)
+              budget = read_data(store, "get_budget", secret)
+              b = budget["budget"]
+              need(amount(b["mainDailyRub"]) == amount(policy) and all(
+                  b[k] is False for k in ("overrun", "unsettledRequest", "rollingOverrun")), "budget")
+              settings = read_data(store, "get_models", secret)
+              need(settings.get("policyMatches") is True and settings.get("catalogueVerified") is True
+                   and settings["requested"] == settings["executorSnapshot"] and not settings["requested"].get("providers")
+                   and settings.get("publicationAuthorized") is False and settings.get("rssEnabled") is False, "models")
+              cap = min(MAX, amount(b["mainRemainingRub"]), amount(b["rollingRemainingRub"]),
+                        funds(token) - amount(b["rollingBoundedUncertainRub"]))
+              need(cap > 0, "no_funds")
+              need(not store.list(PREFIX, require_complete=True), "prior_assets")
+              cloud = CloudCore(store)
+              cloud.access(lambda c: clean(c, existing_ok=existing_ok), expected_revision=budget["ledgerRevision"])
+              return {"modelSha": stamp(settings["requested"]), "main": policy, "day": b["day"],
+                      "cap": str(cap), "uncertain": b["rollingBoundedUncertainRub"]}
+
+
+          def apply_only(store, secret, token, call):
+              """Existing paid proposal only. No chat generation, no dispatch."""
+              ident = run_identity()
+              for name in ("apply-claim", "applied", "execute-claim", "verified"):
+                  need(store.read(ROOT + name + ".json") == NONE, "claimed")
+              report = preflight(store, secret, token)
+              jobs = call("/api/core/jobs", {})
+              readiness = jobs["readiness"]
+              need(jobs["requestedMode"] == "autonomous" and jobs["stopped"] is False and
+                   not any(j["id"] == JOB for j in jobs["jobs"]) and
+                   readiness["verified"] is True and readiness["publicationEnabled"] is False and
+                   readiness["projectLaunched"] is False and readiness["privateExecutionConfigured"] is True and
+                   readiness["budgetConflict"] is False, "owner_mode")
+              view = call("/api/core/agent", {})
+              need(view["provider"] == "routerai" and view["independentBalance"] is False
+                   and view["chargeHold"] is False and view["productionHold"] is False and
+                   view["model"] == "anthropic/claude-sonnet-5.5", "chat_route")
+              found = [m for m in view["messages"] if m["id"] == NONCE]
+              need(len(found) == 1, "proposal_missing")
+              msg = found[0]
+              need(msg["status"] == "complete" and msg.get("text") == QUESTION and
+                   msg["costVerified"] is True and type(msg["cost"]) in (int, float) and
+                   type(msg["reserved"]) in (int, float) and 0 <= msg["cost"] <= msg["reserved"] <= 15 and
+                   msg.get("applicationState") is None and msg.get("proposal") is None and
+                   exact_plan(msg.get("job")), "proposal_mismatch")
+              claim = {**ident, **report, "planSha": stamp(msg["job"]), "chatRub": str(msg["cost"])}
+              create(store, "apply-claim", claim)
+              job = call("/api/core/agent/apply", {"id": NONCE, "confirm": True})["job"]
+              need(job["id"] == JOB and job["origin"] == "agent" and job["status"] == "blocked_prelaunch"
+                   and job["executed"] is False and job["publicationAuthorized"] is False
+                   and job["releaseAt"] is None and job["preview"]["executorMode"] == "autonomous"
+                   and stamp(job["plan"]) == claim["planSha"], "application_unconfirmed")
+              create(store, "applied", {"claimSha": stamp(claim), **ident})
+
+
+          def costs(c):
+              rows = c.db.execute("SELECT main,reserve,actual FROM spend WHERE article=?", (ARTICLE,)).fetchall()
+              total = Decimal(0)
+              for row in rows:
+                  need(amount(row["reserve"]) == 0, "reserve_forbidden")
+                  # Never ignore either a hold or an overrun.
+                  total += max(amount(row["main"]), amount(row["actual"]) if row["actual"] is not None else Decimal(0))
+              return total
+
+
+          class Limited(CloudCore):
+              """Extra check INSIDE each CAS retry; real accounting/receipt values stay unchanged."""
+              def __init__(self, store, report):
+                  super().__init__(store)
+                  self.report, self.cap = report, amount(report["cap"])
+
+              def access(self, operation, *, change=False, expected_revision=None):
+                  def restricted(c):
+                      real = c.reserve_call
+                      def reserve(request_id, article, stage, reason, estimate, **kw):
+                          need(article == ARTICLE and request_id.startswith(ARTICLE+"/")
+                               and c.day() == self.report["day"] and c.main == amount(self.report["main"])
+                               and not kw.get("parallel_requests"), "reservation_changed")
+                          b = c.budget(c.day())
+                          required = amount(estimate) + amount(kw.get("hold", 0))
+                          need(not c.db.execute("SELECT 1 FROM spend WHERE article=? AND actual IS NULL", (ARTICLE,)).fetchone()
+                               and not b["unsettledRequest"] and amount(b["rollingBoundedUncertainRub"]) == amount(self.report["uncertain"])
+                               and required <= amount(b["mainRemainingRub"]) and required <= amount(b["rollingRemainingRub"])
+                               and required + costs(c) <= self.cap, "cap_or_hold")
+                          return real(request_id, article, stage, reason, estimate, **kw)
+                      c.reserve_call = reserve
+                      return operation(c)
+                  return super().access(restricted, change=change, expected_revision=expected_revision)
+
+          class SerialGate:
+              """A single real account lock per new transport; a replayed close never sends."""
+              def __init__(self, cloud, models, token, secret, cutoff):
+                  self.cloud, self.models, self.token, self.secret, self.cutoff = cloud, models, token, secret, cutoff
+                  self.real = configured_account()
+                  self.current = None
+                  self.sent = set()
+
+              def account(self, action, job, operation, outcome=None, **kwargs):
+                  need(job == JOB and operation.startswith(ARTICLE + "/") and not kwargs, "foreign_operation")
+                  if action == "claim":
+                      need(self.current is None and operation not in self.sent, "duplicate_operation")
+                      result = self.real(action, job, operation, outcome)
+                      self.current = operation
+                      return result
+                  need(action == "close" and outcome == "settled" and operation in self.sent
+                       and self.current in (None, operation), "unsettled")
+                  result = self.real(action, job, operation, outcome)
+                  self.current = None
+                  return result
+
+              def check(self, c):
+                  row = c.checked_spend(self.current)
+                  b = c.budget(c.day())
+                  need(c.day() == self.cloud.report["day"] and row and row["actual"] is None
+                       and row["article"] == ARTICLE and row["day"] == c.day()
+                       and amount(row["main"]) > 0 and amount(row["reserve"]) == 0 and
+                       costs(c) <= self.cloud.cap and not b["overrun"] and not b["rollingOverrun"]
+                       and not c.db.execute(
+                          "SELECT 1 FROM spend WHERE actual IS NULL AND id<>? AND "
+                          "(article=? OR id NOT IN (SELECT request FROM bounded_uncertain_charges))",
+                          (self.current, ARTICLE)).fetchone(), "spend_changed")
+
+              def transport(self, path, token, payload=None, **kwargs):
+                  need(token == self.token, "key_mismatch")
+                  if payload is not None:
+                      models = {self.models["images"]} if path == "/images" else {
+                          self.models[k] for k in ("plan", "draft", "edit", "visual_plan")}
+                      need(path in ("/images", "/chat/completions") and payload["model"] in models
+                           and self.current is not None and self.current not in self.sent, "transport_scope")
+                      need(owner_budget(ENDPOINT, self.secret) == self.cloud.report["main"], "budget_changed")
+                      self.cloud.access(self.check)
+                      need(monotonic() < self.cutoff, "deadline")
+                      self.sent.add(self.current)
+                  return provider_call(path, token, payload, **kwargs)
+
+
+          class MetricOnly(io.TextIOBase):
+              """Retain only bounded timing data from the executor, never arbitrary prints."""
+              def __init__(self, stage):
+                  self.stage = stage
+                  self.metrics = {}
+              def write(self, line):
+                  if line.startswith('{"schema": "zen-core/performance-v1"') and len(line) < 65536:
+                      try:
+                          row = json.loads(line)
+                          if row["stage"] == self.stage:
+                              self.metrics = {
+                                  k: {field:v[field] for field in ("count","totalSeconds","maxSeconds")}
+                                  for k,v in row["metrics"].items()
+                                  if re.fullmatch("[a-z_]{1,60}", k)
+                                  and all(type(v[n]) in (int,float) and 0 <= v[n] < 1000000
+                                          for n in ("count","totalSeconds","maxSeconds"))}
+                      except (ValueError, KeyError, TypeError, AttributeError):
+                          pass
+                  return len(line)
+
+          def bound_guard(guard, secret, report, revision):
+              def check(job, mode):
+                  need(job == JOB and mode == "autonomous", "wrong_job")
+                  actual = guard(job, mode)
+                  need(type(actual) is int and actual == revision, "mode_changed")
+                  return actual
+              return check
+
+
+          def receive(cloud, secret, count):
+              receipt = cloud.access(lambda c: build_receipt(c, JOB, production=True))
+              need(receipt["jobId"] == JOB and receipt["effectiveMode"] == "autonomous"
+                   and len(receipt["articles"]) == 1 and receipt["articles"][0]["id"] == ARTICLE
+                   and all(receipt[k] is False for k in ("executionEnabled","publicationAuthorized","rssEnabled")), "receipt")
+              stages = receipt["articles"][0]["stages"]
+              need([(s["id"], s["status"]) for s in stages] == [
+                   (stage, "passed" if i < count else "not_started") for i, stage in enumerate(STAGES)],
+                   "stage_not_passed")
+              need(not any(receipt["budget"][k] for k in ("overrun","rollingOverrun","unsettledRequest")), "unsettled")
+              push_receipt(ENDPOINT, secret, receipt)
+              return receipt["modeRevision"]
+
+
+          def verify(cloud):
+              from src.editorial_publish import verified_package
+              from src.editorial_package import verify_dzen_upload_zip
+              def ledger(c):
+                  need(c.article_work(ARTICLE)[1] is None and costs(c) <= cloud.cap, "unfinished")
+                  need(c.db.execute("SELECT COUNT(*) FROM spend WHERE article=? AND actual IS NULL",
+                                    (ARTICLE,)).fetchone()[0] == 0, "unsettled")
+                  return str(costs(c))
+              charged = cloud.access(ledger)
+              row, _ = cloud.store.read(PREFIX + "delivery/manifest.json")
+              manifest = checkpoint_record(row, "scope_manifest")
+              need(manifest["article"] == ARTICLE and manifest["publication_authorized"] is False, "manifest")
+              _, photos, records, _, _, _ = verified_package(cloud.store, PREFIX, "legends", manifest)
+              word, _ = cloud.store.read(PREFIX + "delivery/article.docx")
+              bundle, _ = cloud.store.read(PREFIX + "delivery/dzen-upload.zip")
+              need(digest(word) == manifest["sha256"] and len(photos) == len(records) == manifest["images"], "package")
+              verify_dzen_upload_zip(bundle, word, records)
+              return {"status": "private_package_verified", "manifestSha256": digest(row),
+                      "wordSha256": digest(word), "zipSha256": digest(bundle), "imageCount": len(photos),
+                      "articleRub": charged, "publicationAuthorized": False, "rssEnabled": False, "delivery": False}
+
+
+          def execute_only(store, secret, token, *, execute_fn=None, event=lambda _: None):
+              """New, exact, previously applied ID only. Never calls chat/order/delivery."""
+              need(not any(os.getenv(key) for key in ("TELEGRAM_BOT_TOKEN", "TELEGRAM_OWNER_ID",
+                   "CLAUDY_EDITORIAL_API_KEY", "ZEN_CHAT_DISPATCH_TOKEN")), "credentials")
+              ident = run_identity()
+              need(store.read(ROOT+"execute-claim.json") == NONE and store.read(ROOT+"verified.json") == NONE, "claimed")
+              claim, applied = proof(store, "apply-claim"), proof(store, "applied")
+              need(all(claim[k] == v for k,v in ident.items())
+                   and applied == {"claimSha": stamp(claim), **ident}, "wrong_run")
+              report = preflight(store, secret, token, existing_ok=True)
+              need(all(claim[k] == report[k] for k in ("day","main","modelSha","uncertain")), "settings_changed")
+              report["cap"] = str(min(amount(report["cap"]), amount(claim["cap"]), MAX))
+              envelope = pull(ENDPOINT, secret, JOB)
+              intent = envelope["intent"]
+              need(intent["id"] == JOB and intent["mode"] == "autonomous" and intent["releaseAt"] is None
+                   and exact_plan(intent["plan"]) and stamp(intent["plan"]) == claim["planSha"]
+                   and stamp(envelope["editorialSettings"]) == claim["modelSha"]
+                   and envelope.get("modeTransition", {}).get("mode", "autonomous") == "autonomous"
+                   and "stageIntent" not in envelope, "changed_intent")
+              os.environ.update(ZEN_CORE_PRODUCTION_ENABLED="true", ZEN_CORE_CHANNEL="legends",
+                                ZEN_CORE_OWNER_MAIN_DAILY_RUB=report["main"], ZEN_CORE_IMAGE_WORKERS="1",
+                                ZEN_CORE_CONTROL_ENDPOINT=CONTROL, ZEN_CORE_INTAKE_SECRET=secret)
+              if execute_fn is None:
+                  from src.editorial_zen_executor import execute as execute_fn
+              guard = configured_guard()
+              cloud = Limited(store, report)
+              def approve(c):
+                  clean(c, existing_ok=True)
+                  need(accept(c, envelope, JOB, production=True, enforce_future_models=True) == JOB, "intake")
+                  need(c.article_work(ARTICLE)[1] == "plan", "not_new")
+              # Rehearse all gates in memory first, then pin a single-use attempt.
+              cloud.access(approve)
+              create(store, "execute-claim", {**ident, "claimSha":stamp(claim), "cap":report["cap"]})
+              cloud.access(approve, change=True)
+              revision = receive(cloud, secret, 0)
+              pinned = bound_guard(guard, secret, report, revision)
+              cutoff = monotonic() + 150*60
+              gate = SerialGate(cloud, envelope["editorialSettings"]["models"]["value"], token, secret, cutoff)
+              uncertain = amount(report["uncertain"])
+              def balance(key):
+                  need(key == token, "key_mismatch")
+                  return max(Decimal(0), funds(key) - uncertain)
+              for index, stage in enumerate(STAGES):
+                  event(stage)
+                  need(monotonic() < cutoff and owner_budget(ENDPOINT, secret) == report["main"], "deadline_or_budget_change")
+                  account_clear(secret)
+                  selected = cloud.access(lambda c: select_stage(c, ARTICLE))
+                  need(selected.get("stage") == stage and selected["status"] == "ready"
+                       and selected.get("retryReason") is None and selected.get("approvalRequired") is False
+                       and selected["modeRevision"] == revision, "no_retry")
+                  def one(core, article, key, *, target, guard):
+                      need(target == stage and article == ARTICLE and key == token, "wrong_stage")
+                      with redirect_stdout(profile):
+                          return execute_fn(core, article, key, target=target, guard=guard, account=gate.account,
+                                            transport=gate.transport, balance=balance, paid_call_cutoff=cutoff, lane=None)
+                  profile = MetricOnly(stage)
+                  started, before = monotonic(), len(gate.sent)
+                  try:
+                      result = dispatch_one(cloud, ARTICLE, token, guard=pinned, execute=one)
+                  finally:
+                      create(store, "stage-" + stage, {**ident, "stage":stage,
+                             "elapsedSeconds":round(monotonic()-started, 3), "metrics":profile.metrics,
+                             "overlapping":True, "transportAttempts":len(gate.sent)-before})
+                  need(gate.current is None, "unsettled")
+                  need(result == {"status":"attempt_finished","stage":stage}, "attempt")
+                  need(receive(cloud, secret, index+1) == revision, "mode_changed")
+              account_clear(secret)
+              completed = verify(cloud)
+              create(store, "verified", {**ident, **completed, "chatRub":claim["chatRub"]})
+              return completed
+
+          def entry(which, emit):
+              from src.editorial_zen_cloud import GitHubStore
+              store = GitHubStore(os.environ["EDITORIAL_PRIVATE_TOKEN"])
+              key, secret = os.environ["ROUTERAI_API_KEY"], os.environ["ZEN_CORE_INTAKE_SECRET"]
+              run_identity()
+              if which == "apply":
+                  from chat_order import owner_request
+                  api = owner_request(os.environ.pop("TELEGRAM_BOT_TOKEN"), os.environ.pop("TELEGRAM_OWNER_ID"))
+                  apply_only(store, secret, key, api)
+                  emit("approved_intent_pinned")
+              elif which == "execute":
+                  def event(stage):
+                      if stage in STAGES:
+                          emit("private_stage_" + stage)
+                  execute_only(store, secret, key, event=event)
+                  emit("private_package_verified_no_delivery")
+              else:
+                  raise CoreBlocked("scope_invalid_step")
+          RUNNER_PY
+          python -I -B -m py_compile "$RUNNER_TEMP/zen-one/"*.py
+      - name: Prepare production checks without any owner secret
+        run: |
+          set -euo pipefail
+          python -m pip install --index-url https://download.pytorch.org/whl/cpu 'torch==2.11.0' 'torchvision==0.26.0'
+          python -m pip install -r requirements-production.txt 'sentencepiece==0.2.1' ruts
+          aiw-ru models install modernbert lightgbm transformer
+          python -B -m unittest tests.test_editorial_chat_order tests.test_editorial_zen_control tests.test_editorial_zen_dispatch -q
+          git diff --exit-code --quiet
+      - name: Pin only the already paid owner proposal
         env:
           EDITORIAL_PRIVATE_TOKEN: ${{ secrets.EDITORIAL_PRIVATE_TOKEN }}
           ZEN_CORE_INTAKE_SECRET: ${{ secrets.ZEN_CORE_INTAKE_SECRET }}
@@ -22,156 +552,50 @@ jobs:
           TELEGRAM_OWNER_ID: ${{ secrets.TELEGRAM_OWNER_ID }}
           ROUTERAI_API_KEY: ${{ secrets.ROUTERAI_API_KEY }}
         run: |
-          python -B - <<'PY'
-          from decimal import Decimal
-          import os
-          from src.editorial_routerai import credits, UnsafeToTest
-          from src.editorial_zen_chat_mailbox import read_data
-          from src.editorial_zen_cloud import GitHubStore
-
-          def stage(label, work):
-              try:
-                  print(label + '=' + work(), flush=True)
-              except UnsafeToTest as exc:
-                  code = str(exc)
-                  known = {"routerai_http_401","routerai_http_402","routerai_http_403",
-                           "routerai_http_429","routerai_http_503"}
-                  print(label + '=' + (code if code in known else 'unavailable'), flush=True)
-              except Exception:
-                  print(label + '=unavailable', flush=True)
-
-          secret = os.environ.get('ZEN_CORE_INTAKE_SECRET', '')
-          scope = GitHubStore(os.environ.get('EDITORIAL_PRIVATE_TOKEN', ''))
-          token = os.environ.get('ROUTERAI_API_KEY', '')
-
-          stage('provider_balance', lambda: ('positive' if credits(token) > 0 else 'not_positive') if token else 'missing_binding')
-
-          def status():
-              value = read_data(scope, 'get_status', secret)
-              if not value['privateExecutionConfigured'] or value['stopped']:
-                  return 'stopped_or_unconfigured'
-              if value['productionHold'] or value['claudyHold'] or value['chatHold'] or any(value['laneHolds'].values()):
-                  return 'account_hold'
-              return 'clear'
-
-          def budget():
-              row = read_data(scope, 'get_budget', secret)['budget']
-              if any(row.get(flag) is not False for flag in ('unsettledRequest','overrun','rollingOverrun')):
-                  return 'blocked_by_ledger'
-              if not all(Decimal(row[k]) > 0 for k in ('mainRemainingRub','rollingRemainingRub')):
-                  return 'insufficient'
-              return 'positive'
-
-          def route():
-              row = read_data(scope, 'get_models', secret)
-              return 'matches' if row['policyMatches'] is True and row['catalogueVerified'] is True else 'mismatch_or_unverified'
-
-          stage('editorial_control', status)
-          stage('editorial_budget', budget)
-          stage('premium_model_route', route)
-          def allowance():
-              import http.client
-              import json
-              if not token:
-                  return 'missing_binding'
-              conn = http.client.HTTPSConnection('routerai.ru', timeout=12)
-              try:
-                  conn.request('GET', '/api/v1/key', headers={'Authorization': 'Bearer ' + token, 'Accept': 'application/json'})
-                  response = conn.getresponse()
-                  if response.status != 200:
-                      return 'lookup_rejected'
-                  payload = json.loads(response.read(65536), parse_float=Decimal, parse_int=Decimal)
-                  info = payload.get('data')
-                  if not isinstance(info, dict) or 'limit_remaining' not in info:
-                      return 'unknown'
-                  remaining = info['limit_remaining']
-                  if remaining is None:
-                      usage = info.get('usage')
-                      if 'limit' in info and info['limit'] is None and info.get('disabled') is False and isinstance(usage, Decimal) and usage.is_finite() and usage >= 0:
-                          return 'no_key_cap'
-                      return 'null_remaining'
-                  if info.get('disabled') is not False:
-                      return 'disabled_or_unknown'
-                  if not isinstance(remaining, Decimal) or not remaining.is_finite():
-                      return 'unknown'
-                  if remaining >= 165:
-                      return 'at_least_165'
-                  if remaining >= 15:
-                      return 'at_least_15_below_165'
-                  return 'less_than_15'
-              finally:
-                  conn.close()
-
-
-          def chat_readiness():
-              import math
-              import sys
-              sys.path.insert(0, 'telegram-control')
-              from chat_order import owner_request
-              call = owner_request(os.environ.get('TELEGRAM_BOT_TOKEN'), os.environ.get('TELEGRAM_OWNER_ID'))
-              view = call('/api/core/agent', {})
-              if view.get('provider') != 'routerai':
-                  return 'different_provider'
-              if view.get('independentBalance') is not False:
-                  return 'independent_or_unknown_key'
-              if view.get('enabled') is not True or view.get('chargeHold') is not False or view.get('productionHold') is not False:
-                  return 'held_or_disabled'
-              if view.get('model') != 'anthropic/claude-sonnet-5.5':
-                  return 'model_changed'
-              limit, spent, call_cap = (view.get(k) for k in ('limit','chargedOrReserved','perCall'))
-              if not all(type(v) in (float, int) and math.isfinite(v) and v >= 0 for v in (limit,spent,call_cap)):
-                  return 'chat_budget_unknown'
-              if not 0 < call_cap <= 15 or Decimal(str(limit)) - Decimal(str(spent)) < Decimal(str(call_cap)):
-                  return 'chat_budget_insufficient'
-              jobs = call('/api/core/jobs', {})
-              if jobs.get('requestedMode') != 'autonomous' or jobs.get('stopped') is not False:
-                  return 'mode_not_autonomous'
-              models = call('/api/core/models', {})
-              if models.get('pendingSync') is not False or models.get('publicationAuthorized') is not False or models.get('rssEnabled') is not False:
-                  return 'models_or_publication_guard'
-              requested, effective = [models.get(k) for k in ('requested','effective')]
-              if not isinstance(requested,dict) or not isinstance(effective,dict) or any(requested.get(k) is None or requested[k] != effective.get(k) for k in ('revision','hash')):
-                  return 'models_not_aligned'
-              return 'shared_routerai_key_and_chat_cap_verified'
-
-          from datetime import datetime, timezone
-          from decimal import Decimal
-          import os
-          import sys
-          import urllib.error
-          sys.path.insert(0, 'telegram-control')
-          from chat_order import QUESTIONS, exact_plan, owner_request
-          from src.editorial_routerai import credits
-          request_id = 'e4ecfc46-cf44-4970-9659-03d92f4abae8'
-          def run():
-              if not datetime(2026,12,14,6,43,tzinfo=timezone.utc) <= datetime.now(timezone.utc) < datetime(2026,12,14,7,3,tzinfo=timezone.utc):
-                  return 'authorization_window_closed'
-              if status() != 'clear' or budget() != 'positive' or route() != 'matches':
-                  return 'blocked_by_editorial_preflight'
-              if allowance() != 'at_least_165' or credits(token) < Decimal('15'):
-                  return 'blocked_by_routerai'
-              if chat_readiness() != 'shared_routerai_key_and_chat_cap_verified':
-                  return 'blocked_by_chat_preflight'
-              call = owner_request(os.environ.get('TELEGRAM_BOT_TOKEN'), os.environ.get('TELEGRAM_OWNER_ID'))
-              prior = call('/api/core/agent', {})
-              cap = prior.get('perCall')
-              if prior.get('provider') != 'routerai' or prior.get('independentBalance') is not False or type(cap) not in (int,float) or not 0 < cap <= 15:
-                  return 'blocked_by_chat_route'
-              if any(m.get('id') == request_id for m in prior.get('messages', []) if isinstance(m,dict)):
-                  return 'prior_attempt_do_not_repeat'
-              text = QUESTIONS['legends'].format(count=1, articles='одну новую оригинальную статью')
-              try:
-                  msg = call('/api/core/agent/chat', {'id': request_id, 'text': text, 'consent': True}).get('message')
-              except urllib.error.HTTPError as error:
-                  return 'request_rejected_check_receipt_no_retry_' + str(error.code)
-              if not isinstance(msg,dict) or msg.get('id') != request_id:
-                  return 'unverified_check_receipt_no_retry'
-              cost = msg.get('cost')
-              if msg.get('costVerified') is not True or type(cost) not in (int,float) or not 0 <= cost <= cap:
-                  return 'unverified_check_receipt_no_retry'
-              if msg.get('status') != 'complete' or msg.get('proposal') is not None or not exact_plan(msg.get('job'), {'channel':'legends','count':1}):
-                  return 'verified_cost_but_no_valid_proposal_no_retry'
-              return 'proposal_verified_within_cap_not_applied'
-          stage('chat_proposal_outcome', run)
-          print('scope=one_owner_approved_chat_call_no_apply_no_delivery', flush=True)
+          python -I -B - <<'PY'
+          import os, sys
+          saved = os.dup(1)
+          sink = os.open(os.devnull, os.O_WRONLY)
+          for stream in (1, 2):
+              os.dup2(sink, stream)
+          os.close(sink)
+          def emit(value):
+              os.write(saved, ("zen_once=" + value + "\n").encode("ascii"))
+          try:
+              sys.path[:0] = [os.path.join(os.environ["RUNNER_TEMP"], "zen-one"), os.getcwd()]
+              from zen_once import entry, CoreBlocked
+              entry("apply", emit)
+          except BaseException as exc:
+              category = "blocked_no_retry"
+              if type(exc).__name__ == "CoreBlocked" and str(exc) in ["scope_claimed","scope_claim_unconfirmed","scope_claim_missing","scope_scope_claim_invalid","scope_workflow_not_isolated","scope_account","scope_cinema","scope_held","scope_already_present","scope_recovery_attempts","scope_stage_intent","scope_prior_activity","scope_unexpected_route","scope_budget","scope_models","scope_no_funds","scope_prior_assets","scope_verified","scope_owner_mode","scope_chat_route","scope_proposal_missing","scope_proposal_mismatch","scope_application_unconfirmed","scope_reserve_forbidden","scope_reservation_changed","scope_cap_or_hold","scope_foreign_operation","scope_duplicate_operation","scope_unsettled","scope_spend_changed","scope_key_mismatch","scope_visual_plan","scope_transport_scope","scope_budget_changed","scope_deadline","scope_wrong_job","scope_mode_changed","scope_receipt","scope_unfinished","scope_scope_manifest","scope_manifest","scope_package","scope_credentials","scope_applied","scope_wrong_run","scope_settings_changed","scope_autonomous","scope_changed_intent","scope_intake","scope_not_new","scope_deadline_or_budget_change","scope_no_retry","scope_wrong_stage","scope_attempt"]:
+                  category = str(exc) + "_no_retry"
+              emit(category)
+              raise SystemExit(1)
+          PY
+      - name: Verify one article without messaging credentials or dispatch
+        env:
+          EDITORIAL_PRIVATE_TOKEN: ${{ secrets.EDITORIAL_PRIVATE_TOKEN }}
+          ZEN_CORE_INTAKE_SECRET: ${{ secrets.ZEN_CORE_INTAKE_SECRET }}
+          ROUTERAI_API_KEY: ${{ secrets.ROUTERAI_API_KEY }}
+          ZEN_CORE_PROFILE: 'true'
+        run: |
+          python -I -B - <<'PY'
+          import os, sys
+          saved = os.dup(1)
+          sink = os.open(os.devnull, os.O_WRONLY)
+          for stream in (1, 2):
+              os.dup2(sink, stream)
+          os.close(sink)
+          def emit(value):
+              os.write(saved, ("zen_once=" + value + "\n").encode("ascii"))
+          try:
+              sys.path[:0] = [os.path.join(os.environ["RUNNER_TEMP"], "zen-one"), os.getcwd()]
+              from zen_once import entry, CoreBlocked
+              entry("execute", emit)
+          except BaseException as exc:
+              category = "blocked_no_retry"
+              if type(exc).__name__ == "CoreBlocked" and str(exc) in ["scope_claimed","scope_claim_unconfirmed","scope_claim_missing","scope_scope_claim_invalid","scope_workflow_not_isolated","scope_account","scope_cinema","scope_held","scope_already_present","scope_recovery_attempts","scope_stage_intent","scope_prior_activity","scope_unexpected_route","scope_budget","scope_models","scope_no_funds","scope_prior_assets","scope_verified","scope_owner_mode","scope_chat_route","scope_proposal_missing","scope_proposal_mismatch","scope_application_unconfirmed","scope_reserve_forbidden","scope_reservation_changed","scope_cap_or_hold","scope_foreign_operation","scope_duplicate_operation","scope_unsettled","scope_spend_changed","scope_key_mismatch","scope_visual_plan","scope_transport_scope","scope_budget_changed","scope_deadline","scope_wrong_job","scope_mode_changed","scope_receipt","scope_unfinished","scope_scope_manifest","scope_manifest","scope_package","scope_credentials","scope_applied","scope_wrong_run","scope_settings_changed","scope_autonomous","scope_changed_intent","scope_intake","scope_not_new","scope_deadline_or_budget_change","scope_no_retry","scope_wrong_stage","scope_attempt"]:
+                  category = str(exc) + "_no_retry"
+              emit(category)
+              raise SystemExit(1)
           PY
