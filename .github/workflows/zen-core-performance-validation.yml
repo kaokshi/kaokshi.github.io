@@ -154,9 +154,9 @@ jobs:
           def fresh_scope():
               rows = read_data(scope, 'get_jobs', secret)['jobs']
               return 'candidate_present' if any(
-                  j['mode'] == 'autonomous' and any(
+                  j['mode'] == 'autonomous' and j['day'] is None and any(
                       a['id'].endswith('/legends/1') and
-                      a['acceptedImageSlots'] == 0 and
+                      a['acceptedImageSlots'] == [] and
                       Decimal(a['meteredRub']) == 0 and a['stages'] and
                       all(s['status'] == 'not_started' for s in a['stages'])
                       for a in j['articles']) for j in rows) else 'no_recent_blank_candidate'
