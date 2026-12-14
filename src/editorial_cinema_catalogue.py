@@ -11,8 +11,8 @@ from urllib.parse import unquote, urlencode
 from .editorial_http import Blocked, ProviderError, request
 from .editorial_cinema import (COMMONS_MOVIE_FIELDS, MAX_VIDEO_BYTES, MIN_RELEASE_YEAR, archive_film_identity,
                                archive_movie_files, archive_source_record, commons_video_rights, distinct_still_indices,
-                               eligible_year, internet_archive_rights, matching_commons_movie, verify_fresh_release,
-                               wikidata_entity_id)
+                               eligible_year, internet_archive_rights, matching_commons_movie, read_cinema_index,
+                               verify_fresh_release, wikidata_entity_id)
 from .editorial_images import decode_candidate
 from .editorial_memory import digest
 
@@ -235,16 +235,7 @@ def refresh_catalogue(store, *, sources=None, extract=video_frames, verify=autho
         )
     name = "sources/cinema.json"
     raw, rev = store.read(name)
-    try:
-        rows = json.loads(raw) if raw is not None else {}
-    except (TypeError, ValueError):
-        raise Blocked("cinema_source_registry_invalid") from None
-    if not isinstance(rows, dict) or any(
-            not re.fullmatch(r"Q[1-9][0-9]*", qid) or not isinstance(row, dict)
-            or type(row.get("year")) is not int
-            or (row.get("source_page") is not None and not isinstance(row["source_page"], str))
-            for qid, row in rows.items()):
-        raise Blocked("cinema_source_registry_invalid")
+    rows = read_cinema_index(raw) if raw is not None else {}
     eligible = {qid: row for qid, row in rows.items() if eligible_year(row.get("year"))}
     added = 0
     # Modern films from official press galleries first (owner decision 2026-11-29).

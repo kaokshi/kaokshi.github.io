@@ -45,6 +45,49 @@ def eligible_year(year):
     return type(year) is int and MIN_RELEASE_YEAR <= year <= date.today().year
 
 
+def read_cinema_index(raw, *, optional=False):
+    """Do not resolve conflicting film identities or licence fields by JSON order."""
+    duplicate = object()
+
+    def fields(pairs):
+        row = {}
+        for key, value in pairs:
+            if key in row:
+                if not optional:
+                    raise ValueError
+                row[key] = duplicate
+            else:
+                row[key] = value
+        return row
+
+    def ambiguous(value):
+        if isinstance(value, dict):
+            return any(ambiguous(item) for item in value.values())
+        if isinstance(value, list):
+            return any(ambiguous(item) for item in value)
+        return value is duplicate
+
+    try:
+        index = json.loads(raw, object_pairs_hook=fields)
+        if not isinstance(index, dict):
+            raise ValueError
+        films = {}
+        for qid, row in index.items():
+            if (not re.fullmatch(r"Q[1-9][0-9]*", qid) or not isinstance(row, dict)
+                    or row.get("qid", qid) != qid or row.get("film_id", qid) != qid
+                    or type(row.get("year")) is not int or (optional and ambiguous(row))
+                    or (not optional and row.get("source_page") is not None and not isinstance(row["source_page"], str))):
+                if optional:
+                    continue  # Keep unrelated kits in the supplemental library.
+                raise ValueError
+            films[qid] = row
+        return films
+    except (ValueError, TypeError, RecursionError):
+        if optional:
+            return {}
+        raise Blocked("cinema_source_registry_invalid") from None
+
+
 def wikidata_entity_id(binding):
     """Use a Wikidata entity URI, not an arbitrary identifier with a Q-number suffix."""
     if not isinstance(binding, dict) or binding.get("type", "uri") != "uri":

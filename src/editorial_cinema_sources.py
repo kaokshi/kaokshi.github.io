@@ -12,8 +12,8 @@ from urllib.parse import unquote, urlencode, urlsplit
 
 from . import editorial_commons_images as commons
 from .editorial_cinema import (COMMONS_DOMAINS, CinemaAssets, eligible_year, prepare_fresh_stills, press_scene_candidate,
-                               recent_releases, registered_press_ids, registered_stills, reviewed_source,
-                               still_title_consistent)
+                               read_cinema_index, recent_releases, registered_press_ids, registered_stills,
+                               reviewed_source, still_title_consistent)
 from .editorial_cinema_press import searchlight_stills
 from .editorial_http import Blocked, ProviderError, check_url, request
 from .editorial_images import LICENSES, NONPHOTO, RESTRICTED, decode_candidate
@@ -169,15 +169,9 @@ def merge_library(registry, raw):
     # Ignore an unreadable optional index, not a storage/integrity failure.
     # No record from it is usable; the independent catalogue still has to
     # pass the same identity, source and image checks as before.
-    try:
-        library = json.loads(raw) if raw else {}
-    except (ValueError, TypeError):
-        return
-    if not isinstance(library, dict):
-        return
+    library = read_cinema_index(raw, optional=True)
     for qid, row in library.items():
-        if (not re.fullmatch(r"Q[1-9]\d*", qid) or not isinstance(row, dict)
-                or not eligible_year(row.get("year")) or not isinstance(row.get("stills"), list)
+        if (not eligible_year(row["year"]) or not isinstance(row.get("stills"), list)
                 or not all(isinstance(row.get(k), str) and row[k].strip() for k in ("title", "original_title"))):
             continue
         target = registry.get(qid, row)
