@@ -144,6 +144,54 @@ class PublishTest(unittest.TestCase):
             with self.assertRaises(PreflightBlocked):
                 inspect_private(Store(broken), ARTICLE, qa_pin)
 
+    def test_package_resume_checks_cached_rss_before_sealing_or_rewriting(self):
+        from src.editorial_rss_body import rss_article
+        from src.editorial_zen_core import CoreBlocked
+
+        data = artifacts(images=8)
+        key = PREFIX + "delivery/rss-article.json"
+        doc = PREFIX + "delivery/article.docx"
+        word = data[doc]
+        manifest = json.loads(data[PREFIX + "delivery/manifest.json"])
+        report = json.loads(data[PREFIX + "quality/" + manifest["quality_sha256"] + ".json"])
+        checks = json.loads(data[PREFIX + "reports/" + manifest["text_qa_sha256"] + "/legends/text-qa.json"])
+        rows = [json.loads(data[PREFIX + f"accepted/{i}.json"]) for i in range(8)]
+        session = SimpleNamespace(quality_report=report, channel="legends", article=ARTICLE,
+                                  read=lambda name: data.get(PREFIX + name),
+                                  save=lambda name, raw: self.fail("unexpected write: " + name))
+
+        def resume():
+            Session.document(session, "Тест & проверка", report["article"], checks, rows, Path(folder))
+
+        with tempfile.TemporaryDirectory() as folder:
+            for row in rows:
+                (Path(folder) / row["file"]).write_bytes(data[PREFIX + "legends/images/" + row["file"]])
+            feed = json.loads(data[key])
+            data[key] = json.dumps(feed, sort_keys=True).encode()
+            resume()
+            legacy = {**feed, **rss_article(word, 8, "legends", rows)}
+            del legacy["asset_namespace"]
+            data[key] = json_bytes(legacy)
+            unpin(data)
+            resume()
+            del data[PREFIX + "delivery/manifest.json"]
+            for change in ({"article": ARTICLE + "1"}, {"body_html": "<p>Other text</p>"},
+                           {"image_paths": feed["image_paths"][::-1]}, {"image_files": []},
+                           {"asset_namespace": "0" * 64}, {"source_docx_sha256": "0" * 64},
+                           {"images": 8.0}, {"publication_authorized": 0}, {"publication_authorized": True}):
+                with self.subTest(field=next(iter(change))), self.assertRaisesRegex(CoreBlocked, "delivery_feed_conflict"):
+                    data[key] = json_bytes({**feed, **change})
+                    resume()
+            for raw in (b"{", b"[]", b'{"article":"other",' + json_bytes(feed)[1:],
+                        json_bytes({**legacy, "body_html": feed["body_html"]})):
+                data[key] = raw
+                with self.assertRaisesRegex(CoreBlocked, "delivery_feed_conflict"):
+                    resume()
+            data[key] = json_bytes(feed)
+            del data[doc]
+            with self.assertRaisesRegex(CoreBlocked, "delivery_feed_conflict"):
+                resume()
+
     def test_legacy_nested_reports_and_missing_rss_use_the_exact_docx(self):
         data = artifacts(images=8)
         unpin(data)
