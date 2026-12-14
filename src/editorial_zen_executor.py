@@ -607,6 +607,60 @@ def _delivery_record(raw, reason):
     return record
 
 
+def _delivery_seal(raw, read, channel):
+    """Read only the two exact report paths authorized by a valid seal."""
+    from .editorial_manifest import delivery_hashes
+
+    manifest = _delivery_record(raw, "delivery_manifest_conflict")
+    try:
+        source, visible = delivery_hashes(manifest)
+    except ValueError:
+        raise CoreBlocked("delivery_manifest_conflict") from None
+    if "quality_sha256" not in manifest:
+        return manifest, source, visible, None  # Pre-pin records stay immutable.
+
+    def pinned(key, template):
+        pin = manifest[key]
+        body = read(template.format(pin))
+        if not isinstance(body, bytes) or digest(body) != pin:
+            raise CoreBlocked("delivery_review_conflict")
+        return _delivery_record(body, "delivery_review_conflict")
+
+    text = pinned("text_qa_sha256", "reports/{}/" + channel + "/text-qa.json")
+    quality = pinned("quality_sha256", "quality/{}.json")
+    return manifest, source, visible, (text, quality)
+
+
+def _check_delivery_reviews(reviews, checks, current, rows, visible):
+    """Compare stable review evidence, not run durations or diagnostic timestamps."""
+    from .editorial_ai_check import threshold_review
+    from .editorial_review import canonical
+
+    text, quality = reviews
+    try:
+        valid = (
+            text["text_sha256"] == quality["source_markdown_sha256"] == checks["text_sha256"]
+            and all(type(text[key]) is int and text[key] == checks[key]
+                    for key in ("chars_without_spaces", "editorial_attempts"))
+            and text["issues"] == [] and text.get("fact_issues", []) == []
+            and text.get("fact_evidence", []) == checks.get("fact_evidence", [])
+            and text.get("editorial_issues", []) == checks.get("editorial_issues", [])
+            and quality["text_sha256"] == digest(canonical(quality["article"])) == visible
+            and all(quality["article"][key] == current["article"][key] for key in ("intro", "sections"))
+            and quality["image_sha256"] == [row["sha256"] for row in rows]
+            and quality["contact_sheet"]["reviewed_set_matches"] is True
+            and quality["issues"] == [] and quality["editorial"].get("issues", []) == []
+            and all(quality[key]["status"] == "completed" for key in ("model_a", "grammar", "editorial"))
+            and threshold_review(quality["detectors"])["status"] == "completed"
+            and quality["facts"]["status"] == current["facts"]["status"]
+            and quality["facts"].get("issues", []) == []
+            and quality["facts"].get("evidence", []) == current["facts"].get("evidence", []))
+    except (AttributeError, KeyError, TypeError, ValueError, RecursionError):
+        valid = False
+    if not valid:
+        raise CoreBlocked("delivery_review_conflict")
+
+
 def delivery_feed(article, channel, word, rows, cached, *, check_blocks=None):
     """Derive the private feed from the exact DOCX, including on interrupted assembly."""
     from zipfile import BadZipFile
@@ -1093,7 +1147,7 @@ class Session:
     def document(self, title, article, checks, rows, image_folder):
         from zipfile import BadZipFile
         from zlib import error as ZlibError
-        from .editorial_manifest import SCHEMA, delivery_hashes
+        from .editorial_manifest import SCHEMA
         from .editorial_package import dzen_upload_zip, package, verify_dzen_upload_zip
         from .editorial_review import canonical
         from .editorial_subscription import approved_url, split_cta
@@ -1148,16 +1202,14 @@ class Session:
         if old is not None:
             # QA may contain timestamps. Never change which successful review
             # a sealed package refers to, or rewrite paid legacy checkpoints.
-            previous = _delivery_record(old, "delivery_manifest_conflict")
-            try:
-                source, visible = delivery_hashes(previous)
-            except ValueError:
-                raise CoreBlocked("delivery_manifest_conflict") from None
+            previous, source, visible, reviews = _delivery_seal(old, self.read, self.channel)
             if (source != checks["text_sha256"] or visible not in (None, normalized_hash)
                     or previous.get("title_sha256", digest(title)) != digest(title)
                     or any(type(previous.get(k)) is not type(v) or previous[k] != v
                            for k, v in manifest.items())):
                 raise CoreBlocked("delivery_manifest_conflict")
+            if reviews is not None:
+                _check_delivery_reviews(reviews, checks, self.quality_report, rows, normalized_hash)
 
         feed = delivery_feed(self.article, self.channel, existing, rows, cached, check_blocks=check_blocks)
         if upload is None:
@@ -1483,6 +1535,12 @@ def execute(core, article, token, *, target=None, transport=call, balance=credit
         try:
             # Orders keep the length policy pinned at submission (legacy orders: v1).
             with length_policy(session.plan.get("lengthPolicy", DEFAULT_POLICY)):
+                if session.next_stage == "package":
+                    # Never let replay recreate a missing pinned report before
+                    # we establish which original evidence actually survived.
+                    seal = session.read("delivery/manifest.json")
+                    if seal is not None:
+                        _delivery_seal(seal, session.read, session.channel)
                 catalogue = session.science_options(history, fresh=raw is None) if science else []
                 pipeline(session.channel, router, session.evidence, report, index, path, catalogue,
                          (history["titles"], [(name, set(terms)) for name, terms in history["prose"]]),

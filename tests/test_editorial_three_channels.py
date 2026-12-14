@@ -298,9 +298,30 @@ class Fixture:
         self.run(channel, target="qa")
         prefix = "articles/" + digest(f"{JOB}/{channel}/1") + "/requests/"
         paid = {k: v for k, v in self.store.data.items() if k.startswith(prefix)}
+        before_package = dict(self.store.data)
         assert (channel, "article_visual_review") in self.sent
         self.run(channel, target="package")
         assert paid == {k: v for k, v in self.store.data.items() if k.startswith(prefix)}
+
+        # Simulate interruption after the seal but before the final ledger
+        # transition. A replay must not recreate either lost review in place.
+        root = prefix.removesuffix("requests/")
+        delivery = {k: v for k, v in self.store.data.items() if k.startswith(root + "delivery/")}
+        seal = json.loads(delivery[root + "delivery/manifest.json"])
+        for missing in (f"quality/{seal['quality_sha256']}.json",
+                        f"reports/{seal['text_qa_sha256']}/{channel}/text-qa.json"):
+            store = Store()
+            store.data = {**before_package, **delivery}
+            del store.data[root + missing]
+            with patch.object(self, "cloud", CloudCore(store)):
+                try:
+                    self.run(channel, target="package")
+                except core.CoreBlocked as exc:
+                    assert str(exc) == "delivery_review_conflict"
+                else:
+                    raise AssertionError("missing pinned report regenerated")
+            assert root + missing not in store.data
+            assert all(store.data[k] == v for k, v in {**delivery, **paid}.items())
 
     def reject_bad_provenance_before_spend(self):
         # Corrupt only an isolated copy. The clean snapshot still has to pass.
