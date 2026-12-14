@@ -1,4 +1,5 @@
 """Synthetic evidence for the scoped storage and visual optimizations."""
+import base64
 import os
 from pathlib import Path
 import tempfile
@@ -53,6 +54,151 @@ class StorageVisualPerformanceTest(unittest.TestCase):
         store.immutable(STATE, data)
         store._metadata.assert_not_called()
         self.assertNotIn(STATE, store._verified_immutable)
+
+    def test_large_ledger_reuses_only_verified_git_bytes_at_fresh_revision(self):
+        store = self.store()
+        data = b"x" * 1_100_000
+        changed = b"y" + data[1:]
+        private = {"full_name": REPO, "visibility": "private", "private": True}
+        metadata = {"path": ROOT + "/" + STATE, "type": "file", "encoding": "none",
+                    "size": len(data), "sha": blob_sha(data), "content": ""}
+        other = {**metadata, "sha": blob_sha(changed)}
+        payload = {"content": base64.b64encode(data).decode()}
+        new = {"content": base64.b64encode(changed).decode()}
+        store.api = Mock(side_effect=[private, metadata, payload, private, metadata, private, other, new])
+        self.assertEqual(store.read(STATE), (data, metadata["sha"]))
+        self.assertEqual(store.read(STATE), (data, metadata["sha"]))
+        self.assertEqual(store.read(STATE), (changed, other["sha"]))
+        route = "/contents/" + ROOT + "/" + STATE + "?ref=main"
+        self.assertEqual([call.args[0] for call in store.api.call_args_list], [
+            "", route, "/git/blobs/" + metadata["sha"], "", route, "", route, "/git/blobs/" + other["sha"]])
+        # A bad cached byte string is no more trustworthy than a bad GET.
+        store._ledger_blob = (*store._ledger_blob[:3], data)
+        store.api.side_effect = [private, other]
+        with self.assertRaisesRegex(CoreBlocked, "cloud_artifact_integrity_failed"):
+            store.read(STATE)
+        self.assertIsNone(store._ledger_blob)
+        store.api.side_effect = [private, other, payload]
+        with self.assertRaisesRegex(CoreBlocked, "cloud_artifact_integrity_failed"):
+            store.read(STATE)
+        self.assertIsNone(store._ledger_blob)
+
+    def test_large_ledger_checks_live_authority_invalidates_on_miss_and_keeps_writes_live(self):
+        from src.editorial_zen_cloud import Conflict
+
+        store = self.store()
+        data = b"d" * 1_048_577
+        private = {"full_name": REPO, "visibility": "private", "private": True}
+        metadata = {"path": ROOT + "/" + STATE, "type": "file", "encoding": "none",
+                    "size": len(data), "sha": blob_sha(data), "content": ""}
+        payload = {"content": base64.b64encode(data).decode()}
+
+        def cold():
+            store.api = Mock(side_effect=[private, metadata, payload])
+            self.assertEqual(store.read(STATE)[0], data)
+            self.assertEqual(store.api.call_count, 3)
+
+        cold()
+        store.token = "different-test-scope"
+        cold()
+        store.branch = "another"
+        cold()
+        for action, replies, reason in (
+                (lambda: store.read(STATE), [{**private, "private": False}], "cloud_repository_not_private"),
+                (lambda: store.read(STATE), [private, {**metadata, "size": len(data) + 1}],
+                 "cloud_artifact_integrity_failed"),
+                (lambda: store.read(STATE), [private, {**metadata, "path": "other"}],
+                 "cloud_artifact_metadata_invalid"),
+                (lambda: store.write(STATE, data, None), [{**private, "private": False}],
+                 "cloud_repository_not_private"),
+                (lambda: store.write(STATE, data, metadata["sha"]), [private, Conflict("conflict")], "conflict")):
+            store.api = Mock(side_effect=replies)
+            with self.assertRaisesRegex(CoreBlocked, reason):
+                action()
+            self.assertEqual(store.api.call_count, len(replies))
+            cold()
+        store.api = Mock(side_effect=[private, None])
+        self.assertEqual(store.read(STATE), (None, None))
+        cold()
+        store.api = Mock(side_effect=[private, {"content": metadata}])
+        self.assertEqual(store.write(STATE, data, metadata["sha"]), metadata["sha"])
+        self.assertEqual(store.api.call_args.args[1]["sha"], metadata["sha"])
+        cold()
+
+    def test_read_overlapping_write_never_installs_stale_bytes_or_bypasses_cas(self):
+        from src.editorial_zen_cloud import StorageUnavailable
+
+        store = self.store()
+        data = b"d" * 1_048_577
+        private = {"full_name": REPO, "visibility": "private", "private": True}
+        metadata = {"path": ROOT + "/" + STATE, "type": "file", "encoding": "none",
+                    "size": len(data), "sha": blob_sha(data), "content": ""}
+        payload = {"content": base64.b64encode(data).decode()}
+        calls = []
+        def stale_blob(path, *args, **kwargs):
+            calls.append(path)
+            if not path:
+                return private
+            if args:
+                self.assertEqual(args[0]["sha"], metadata["sha"])
+                return {"content": metadata}
+            if path.startswith("/git/blobs/"):
+                store.write(STATE, data, metadata["sha"])
+                return payload
+            return metadata
+        store.api = stale_blob
+        self.assertEqual(store.read(STATE)[0], data)
+        self.assertEqual(len(calls), 5)
+        self.assertIsNone(store._ledger_blob)
+
+        def uncertain_write(path, *args, **kwargs):
+            if not path:
+                return private
+            if args:
+                self.assertEqual(args[0]["sha"], metadata["sha"])
+                self.assertEqual(store.read(STATE)[0], data)
+                raise StorageUnavailable("uncertain")
+            return payload if path.startswith("/git/blobs/") else metadata
+        store.api = uncertain_write
+        with self.assertRaisesRegex(StorageUnavailable, "uncertain"):
+            store.write(STATE, data, metadata["sha"])
+        self.assertIsNone(store._ledger_blob)
+        store.api = Mock(side_effect=[private, metadata, payload])
+        store.read(STATE)
+        self.assertEqual(store.api.call_count, 3)
+        def changed(path, **kwargs):
+            if not path:
+                return private
+            store.branch = "other"
+            return metadata
+        store.api = changed
+        with self.assertRaisesRegex(CoreBlocked, "cloud_read_scope_changed"):
+            store.read(STATE)
+        self.assertIsNone(store._ledger_blob)
+
+    def test_ledger_reuse_requires_profile_and_does_not_hide_inline_bytes_or_cross_paths(self):
+        data = b"z" * 1_100_000
+        private = {"full_name": REPO, "visibility": "private", "private": True}
+        metadata = {"path": ROOT + "/" + STATE, "type": "file", "encoding": "none",
+                    "size": len(data), "sha": blob_sha(data), "content": ""}
+        payload = {"content": base64.b64encode(data).decode()}
+        for name, profile, limit in ((STATE, False, 2_000_000), ("other.bin", True, 2_000_000),
+                                     (STATE, True, len(data)-1)):
+            with patch.dict(os.environ, {"ZEN_CORE_PROFILE": str(profile).lower()}), \
+                    patch("src.editorial_zen_cloud.MAX_LEDGER_REUSE", limit):
+                store = GitHubStore("test")
+                store.api = Mock(side_effect=[private, {**metadata, "path": ROOT + "/" + name}, payload] * 2)
+                for _ in range(2):
+                    self.assertEqual(store.read(name)[0], data)
+                self.assertEqual(store.api.call_count, 6)
+                self.assertIsNone(store._ledger_blob)
+        store = self.store()
+        store.api = Mock(side_effect=[private, metadata, payload,
+                                     private, {**metadata, "encoding": "base64", "content": "!"}])
+        store.read(STATE)
+        with self.assertRaisesRegex(CoreBlocked, "cloud_artifact_encoding_invalid"):
+            store.read(STATE)
+        self.assertIsNone(store._ledger_blob)
 
     def test_nested_cgroup_honors_all_parent_memory_limits(self):
         gib = 1024 ** 3

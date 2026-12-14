@@ -27,6 +27,7 @@ REPO = "kaokshi/zen-editorial-review"
 ROOT = "zen-core/v1"
 STATE = "ledger.sqlite"
 MAX_BYTES = 20_000_000
+MAX_LEDGER_REUSE = 8 * 1024 * 1024
 
 
 class Conflict(CoreBlocked):
@@ -54,6 +55,8 @@ class GitHubStore:
         self._profile_storage = os.getenv("ZEN_CORE_PROFILE") == "true"
         self._verified_immutable = OrderedDict()
         self._immutable_lock = RLock()
+        self._ledger_generation = None
+        self._ledger_blob = None
 
     @timed("github_api")
     def api(self, route, payload=None, *, missing=False, accept=None):
@@ -167,23 +170,62 @@ class GitHubStore:
             names.append(name + item["name"] + "/")
         return sorted(names)
 
+    def _take_ledger_blob(self):
+        # A failed read or a write, including an ambiguous write, discards
+        # the previous bytes. An overlapping read must not put them back.
+        with self._immutable_lock:
+            self._ledger_generation = object()
+            cached, self._ledger_blob = self._ledger_blob, None
+            return self._ledger_generation, cached
+
     @timed("github_read")
     def read(self, name):
+        ledger = self._profile_storage and name == STATE
+        if ledger:
+            generation, cached = self._take_ledger_blob()
+            token, branch = self.token, self.branch
+        # Always check live privacy, branch path, size and revision. Only
+        # the extra immutable Git blob GET is eligible, never the ledger read.
         obj = self._metadata(name)
         if obj is None:
             return None, None
         sha = obj["sha"]
-        encoded = obj if obj.get("encoding") == "base64" else self.api("/git/blobs/" + sha)
-        try:
-            data = base64.b64decode("".join(encoded["content"].split()), validate=True)
-        except (KeyError, ValueError, TypeError, AttributeError):
-            raise CoreBlocked("cloud_artifact_encoding_invalid") from None
+        if ledger and (token is not self.token or branch != self.branch):
+            raise CoreBlocked("cloud_read_scope_changed")
+        reusable = (ledger and obj.get("type") == "file" and obj.get("encoding") == "none"
+                    and obj.get("content") == "" and 1_000_000 < obj["size"] <= MAX_LEDGER_REUSE)
+        if reusable:
+            key = (hashlib.sha256(token.encode()).digest(), branch, sha)
+        if reusable and cached is not None and cached[:3] == key:
+            data = cached[3]
+        else:
+            cached = None  # Do not retain the old revision while downloading its replacement.
+            encoded = obj if obj.get("encoding") == "base64" else self.api("/git/blobs/" + sha)
+            try:
+                data = base64.b64decode("".join(encoded["content"].split()), validate=True)
+            except (KeyError, ValueError, TypeError, AttributeError):
+                raise CoreBlocked("cloud_artifact_encoding_invalid") from None
         if len(data) != obj["size"] or blob_sha(data) != sha:
             raise CoreBlocked("cloud_artifact_integrity_failed")
+        if reusable:
+            with self._immutable_lock:
+                if token is not self.token or branch != self.branch:
+                    raise CoreBlocked("cloud_read_scope_changed")
+                if self._ledger_generation is generation:
+                    self._ledger_blob = (*key, data)
         return data, sha
 
     @timed("github_write")
     def write(self, name, data, previous):
+        if not self._profile_storage or name != STATE:
+            return self._write(name, data, previous)
+        self._take_ledger_blob()
+        try:
+            return self._write(name, data, previous)
+        finally:
+            self._take_ledger_blob()
+
+    def _write(self, name, data, previous):
         path = self.verified_path(name)
         if len(data) > MAX_BYTES:
             raise CoreBlocked("cloud_artifact_too_large")
