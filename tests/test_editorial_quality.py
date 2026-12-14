@@ -131,6 +131,36 @@ class QualityTests(unittest.TestCase):
             report = q.inspect_article(path)
             self.assertIn("fiction_claim_of_reality_review", report["warnings"])
 
+    def test_repeated_references_are_not_cover_metadata_or_copies_with_a_new_name(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(q, "ROOT", Path(tmp)):
+            first, second = Path(tmp) / "one.json", Path(tmp) / "two.json"
+            name, copy = "cover.jpg", "copy.jpg"
+            for file in (name, copy):
+                (Path(tmp) / file).write_bytes(b"fixture")
+            record = {"channel": "cinema", "slug": "one-slug", "image_files": [name],
+                      "cover_url": name, "image_sources": [{"file": name}],
+                      "body_html": '<img src="cover.jpg">'}
+            first.write_text(json.dumps(record))
+            self.assertEqual(q.image_hash_audit([first, first])["duplicates"], [])
+            first.write_text(json.dumps({**record, "image_files": [name, name]}))
+            second.write_text(json.dumps({**record, "channel": "science", "image_files": [name, copy]}))
+            report = q.image_hash_audit([first, second])
+            repeated = [r for r in report["duplicates"] if r["method"] == "same_reference"]
+            self.assertEqual([(r["scope"], r["slots"], r["channels"]) for r in repeated], [
+                ("within_article", [0, 1], ["cinema", "cinema"]),
+                ("across_articles", [1, 0], ["cinema", "science"])])
+            self.assertEqual([r["images"] for r in report["sha256_duplicates"]], [[name, copy]])
+            self.assertIn("repeated_image_file", q.inspect_article(first)["warnings"])
+
+    def test_repeated_missing_reference_does_not_claim_a_verified_hash(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(q, "ROOT", Path(tmp)), patch.dict(sys.modules, PIL=None):
+            article = Path(tmp) / "one.json"
+            article.write_text(json.dumps({"image_files": ["missing.jpg", "missing.jpg"]}))
+            report = q.image_hash_audit([article])
+            self.assertEqual(report["sha256_duplicates"], [])
+            self.assertEqual([r["method"] for r in report["duplicates"]], ["same_reference"])
+            self.assertTrue(report["near_duplicate_status"].startswith("unavailable"))
+
     def test_internal_duplicate_titles(self):
         with tempfile.TemporaryDirectory() as tmp:
             paths = []
