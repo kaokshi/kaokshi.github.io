@@ -11,6 +11,7 @@ from .editorial_dzen_transfer import transfer_zip
 from .editorial_memory import digest
 from .editorial_image_provenance import image_record, metadata_matches
 from .editorial_manifest import delivery_hashes
+from .editorial_plan_contract import checkpoint_record
 from .editorial_review import canonical, working_heading_issues, CTA
 from .editorial_subscription import approved_url, split_cta
 from .editorial_rss_body import rss_article
@@ -101,7 +102,7 @@ def preflight(article_id, word, report_bytes, rows, image_bytes, *, release=Fals
     if not isinstance(word, bytes) or not isinstance(report_bytes, bytes):
         raise PreflightBlocked("artifact_invalid")
     try:
-        report = json.loads(report_bytes)
+        report = checkpoint_record(report_bytes, "package_invalid")
         article = report["article"]
         text_hash = digest(canonical(article))
         sections = article["sections"]
@@ -165,16 +166,16 @@ def inspect_private(store, article_id, quality_sha256):
         return raw
 
     try:
-        manifest = json.loads(read("delivery/manifest.json"))
+        manifest = checkpoint_record(read("delivery/manifest.json"), "private_manifest_mismatch")
+        count = manifest.get("images")
+        if (manifest.get("article") != article_id or manifest.get("publication_authorized") is not False
+                or manifest.get("quality_sha256", quality_sha256) != quality_sha256
+                or type(count) is not int or count not in (7, 8)):
+            raise PreflightBlocked("private_manifest_mismatch")
+        source_hash, visible = delivery_hashes(manifest)
         word = read("delivery/article.docx")
         report = read("quality/" + quality_sha256 + ".json")
-        if (manifest.get("article") != article_id or manifest.get("sha256") != digest(word)
-                or manifest.get("publication_authorized") is not False
-                or manifest.get("quality_sha256", quality_sha256) != quality_sha256
-                or digest(report) != quality_sha256):
-            raise PreflightBlocked("private_manifest_mismatch")
-        count = manifest.get("images")
-        if type(count) is not int or count not in (7, 8):
+        if manifest.get("sha256") != digest(word) or digest(report) != quality_sha256:
             raise PreflightBlocked("private_manifest_mismatch")
         rows = [image_record(read(f"accepted/{i}.json")) for i in range(count)]
         names = [row["file"] for row in rows]
@@ -183,7 +184,6 @@ def inspect_private(store, article_id, quality_sha256):
             raise PreflightBlocked("image_filename_invalid")
         images = [read(f"{channel}/images/{name}") for name in names]
         result = preflight(article_id, word, report, rows, images)
-        source_hash, visible = delivery_hashes(manifest)
         if visible is not None and visible != result["text_sha256"]:
             raise PreflightBlocked("private_manifest_mismatch")
         result["source_markdown_sha256"] = source_hash

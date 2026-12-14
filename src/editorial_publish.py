@@ -56,12 +56,9 @@ class PublishBlocked(ValueError):
 
 def object_from(raw, error):
     try:
-        record = json.loads(raw)
-    except (ValueError, TypeError) as exc:
+        return checkpoint_record(raw, error)
+    except ValueError as exc:
         raise PublishBlocked(error) from exc
-    if not isinstance(record, dict):
-        raise PublishBlocked(error)
-    return record
 
 
 def reports(store, prefix, channel, manifest, kind):
@@ -294,10 +291,7 @@ def public_article(store, article_id, *, owner_approved=False, publish_at=None):
                 raise PublishBlocked("film_still_grant_invalid") from exc
     if channel == "cinema":
         raw, _ = store.read(prefix + "inputs/cinema-evidence.json")
-        try:
-            identity = checkpoint_record(raw, "film_evidence_missing").get("film")
-        except ValueError as exc:
-            raise PublishBlocked("film_evidence_missing") from exc
+        identity = object_from(raw, "film_evidence_missing").get("film")
         qid = identity.get("qid") if isinstance(identity, dict) else None
         if (not isinstance(qid, str) or not re.fullmatch(r"Q[1-9][0-9]*", qid)
                 or any(r["film_id"] != qid or r["kind"] != "photo" or r["ai_generated"] is not False
@@ -351,15 +345,24 @@ def write_once(path, raw):
         temp.unlink(missing_ok=True)
 
 
+def require_release_permission(owner_approved):
+    if owner_approved is not True:
+        raise PublishBlocked("owner_approval_missing")
+    try:
+        settings = object_from(SITE_CONFIG.read_bytes(), "publication_disabled")
+    except OSError as exc:
+        raise PublishBlocked("publication_disabled") from exc
+    if settings.get("publication_enabled") is not True:
+        raise PublishBlocked("publication_disabled")
+
+
 def publish(store, article_id, *, owner_approved=False, dry_run=False, publish_at=None):
     """Publish one private article to the public repository.
 
     Returns what was written. The global publication flag of `config/site.json`
     must be on: a single article decision never opens the site by itself.
     """
-    settings = json.loads(SITE_CONFIG.read_text(encoding="utf-8"))
-    if settings.get("publication_enabled") is not True:
-        raise PublishBlocked("publication_disabled")
+    require_release_permission(owner_approved)
     record = public_article(store, article_id, owner_approved=owner_approved,
                             publish_at=publish_at)
     images = []
@@ -393,39 +396,65 @@ def publish(store, article_id, *, owner_approved=False, dry_run=False, publish_a
     return {**result, "written": path.relative_to(ROOT).as_posix()}
 
 
-def finished_articles(store):
-    """The identifiers of every finished article of the private store.
-
-    An article is finished when its package carries a delivery manifest with
-    the accepted text and the illustrations of the article.
-    """
+def finished_articles(store, *, owner_approved=False, refused=None):
+    """Collect only identities bound to their own directories, before any body read."""
+    require_release_permission(owner_approved)
     folders = getattr(store, "folders", None)
-    if not folders:
-        return []
-    found = []
-    for prefix in folders("articles/"):
-        raw, _ = store.read(prefix + "delivery/manifest.json")
-        if not raw:
+    if not callable(folders):
+        raise PublishBlocked("private_inventory_unavailable")
+
+    def reject(reason):
+        # A malformed record cannot safely identify an article. Never include
+        # unverified IDs, directory names, or the contents in the run summary.
+        if refused is not None:
+            refused.append({"article": None, "reason": reason})
+
+    # If access itself fails, an empty or partial list is not evidence that
+    # the other packages are ready. Finish the inventory before opening bodies.
+    try:
+        prefixes = folders("articles/")
+    except (OSError, ValueError, RuntimeError):
+        raise PublishBlocked("private_inventory_unavailable") from None
+    if not isinstance(prefixes, (list, tuple)):
+        raise PublishBlocked("private_inventory_unavailable")
+    found, seen = set(), set()
+    for prefix in prefixes:
+        if not isinstance(prefix, str) or not re.fullmatch(r"articles/[a-f0-9]{64}/", prefix):
+            reject("private_package_folder_invalid")
             continue
+        if prefix in seen:
+            continue
+        seen.add(prefix)
         try:
-            manifest = json.loads(raw)
+            raw, _ = store.read(prefix + "delivery/manifest.json")
+        except (OSError, ValueError, RuntimeError, TypeError):
+            raise PublishBlocked("private_inventory_unavailable") from None
+        if raw is None:
+            continue  # An in-progress article does not have a seal yet.
+        try:
+            manifest = object_from(raw, "private_manifest_invalid")
+            article = manifest.get("article")
+            if not isinstance(article, str):
+                raise PublishBlocked("article_id_invalid")
+            slug_of(article)
         except ValueError:
+            reject("private_manifest_invalid")
             continue
-        article = manifest.get("article")
-        if isinstance(article, str) and article.startswith("agent:"):
-            found.append(article)
-    return sorted(set(found))
+        if prefix != "articles/" + digest(article) + "/":
+            reject("package_identity_mismatch")
+            continue
+        found.add(article)
+    return sorted(found)
 
 
 def publish_all(store, *, owner_approved=False, dry_run=False, publish_at=None):
     """Publish every finished article that passes its own checks.
 
-    One article that fails its checks does not stop the others: the report
-    names every article and why it was refused, so the owner sees exactly
-    what reached the site and what did not.
+    A malformed package does not stop unrelated articles. Only verified
+    identities are included in the report, never untrusted names or paths.
     """
     published, refused = [], []
-    for article in finished_articles(store):
+    for article in finished_articles(store, owner_approved=owner_approved, refused=refused):
         try:
             result = publish(store, article, owner_approved=owner_approved,
                              dry_run=dry_run, publish_at=publish_at)
