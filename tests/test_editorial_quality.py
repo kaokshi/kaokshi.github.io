@@ -161,6 +161,105 @@ class QualityTests(unittest.TestCase):
             self.assertEqual([r["method"] for r in report["duplicates"]], ["same_reference"])
             self.assertTrue(report["near_duplicate_status"].startswith("unavailable"))
 
+    def test_one_snapshot_per_path_for_exact_and_visual_hashes_but_not_across_runs(self):
+        image = SimpleNamespace(open=lambda stream: stream, DecompressionBombError=RuntimeError)
+        hash_module = SimpleNamespace(phash=Mock(side_effect=lambda stream: stream.read()[0]))
+        with tempfile.TemporaryDirectory() as tmp, patch.object(q, "ROOT", Path(tmp)), \
+                patch.dict(sys.modules, PIL=SimpleNamespace(Image=image), imagehash=hash_module):
+            article, first, copy = (Path(tmp) / name for name in ("one.json", "one.jpg", "copy.jpg"))
+            article.write_text(json.dumps({"image_files": [first.name, first.name, copy.name]}))
+            first.write_bytes(b"a")
+            copy.write_bytes(b"a")
+            reads, original = [], Path.read_bytes
+
+            def replace_after_read(path):
+                raw = original(path)
+                reads.append(path)
+                if path == first:
+                    first.write_bytes(b"z")
+                return raw
+
+            with patch.object(Path, "read_bytes", replace_after_read):
+                report = q.image_hash_audit([article, article])
+            self.assertEqual(reads, [first, copy])
+            self.assertEqual(hash_module.phash.call_count, 2)
+            self.assertEqual(report["near_duplicate_status"], "completed")
+            self.assertEqual(report["scanned_images"], 3)
+            self.assertEqual([r["method"] for r in report["duplicates"]],
+                             ["same_reference", "sha256", "perceptual_hash", "perceptual_hash"])
+            self.assertEqual([r["method"] for r in q.image_hash_audit([article])["duplicates"]],
+                             ["same_reference"])
+
+    def test_partial_image_audit_keeps_exact_hashes_and_identifies_unverified_slots(self):
+        def decode(stream):
+            if stream.getvalue() == b"broken":
+                raise OSError("private decoder detail")
+            return stream
+
+        image = SimpleNamespace(open=decode, DecompressionBombError=RuntimeError)
+        with tempfile.TemporaryDirectory() as tmp, patch.object(q, "ROOT", Path(tmp)), \
+                patch.dict(sys.modules, PIL=SimpleNamespace(Image=image),
+                           imagehash=SimpleNamespace(phash=lambda stream: stream.read()[0])):
+            article = Path(tmp) / "one.json"
+            files = ["good.jpg", "missing.jpg", "broken.jpg", "copy.jpg", "unreadable.jpg",
+                     "empty.jpg", "incomplete.jpg"]
+            article.write_text(json.dumps({"channel": "cinema", "image_files": files}))
+            for name in (files[0], files[2], files[3], files[4]):
+                (Path(tmp) / name).write_bytes(b"good" if name == files[0] else b"broken")
+            (Path(tmp) / files[5]).write_bytes(b"")
+            (Path(tmp) / files[6]).write_bytes(b"original")
+            original = Path.read_bytes
+
+            def read(path):
+                if path.name == files[4]:
+                    raise OSError("private read detail")
+                if path.name == files[6]:
+                    return b"good"  # Partial bytes must not count as a copy.
+                return original(path)
+
+            with patch.object(Path, "read_bytes", read):
+                report = q.image_hash_audit([article])
+            self.assertEqual(report["near_duplicate_status"], "partial")
+            self.assertEqual(report["scanned_images"], 1)
+            self.assertEqual([r["images"] for r in report["sha256_duplicates"]], [files[2:4]])
+            self.assertEqual([(r["slot"], r["reason"]) for r in report["unverified"]], [
+                (1, "missing_file"), (2, "decode_failed"), (3, "decode_failed"), (4, "read_failed"),
+                (5, "empty_file"), (6, "incomplete_read")])
+            self.assertNotIn("private", json.dumps(report))
+
+    def test_missing_optional_visual_dependency_keeps_the_exact_hash_audit(self):
+        image = SimpleNamespace(open=lambda stream: stream, DecompressionBombError=RuntimeError)
+        hash_module = SimpleNamespace(phash=Mock(side_effect=ImportError("optional dependency")))
+        with tempfile.TemporaryDirectory() as tmp, patch.object(q, "ROOT", Path(tmp)), \
+                patch.dict(sys.modules, PIL=SimpleNamespace(Image=image), imagehash=hash_module):
+            article = Path(tmp) / "one.json"
+            files = ["one.jpg", "two.jpg"]
+            article.write_text(json.dumps({"image_files": files}))
+            for name in files:
+                (Path(tmp) / name).write_bytes(b"fixture")
+            report = q.image_hash_audit([article])
+            self.assertTrue(report["near_duplicate_status"].startswith("unavailable"))
+            self.assertEqual([r["images"] for r in report["sha256_duplicates"]], [files])
+            self.assertEqual([r["reason"] for r in report["unverified"]], ["visual_hash_unavailable"] * 2)
+
+    def test_invalid_image_references_leave_neighbors_and_original_slots_intact(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(q, "ROOT", Path(tmp)), patch.dict(sys.modules, PIL=None):
+            article = Path(tmp) / "one.json"
+            (Path(tmp) / "ok.jpg").write_bytes(b"fixture")
+            for bad in (None, {}, [], 7, "", "  ", "broken\x00name"):
+                with self.subTest(bad=bad):
+                    article.write_text(json.dumps({"image_files": ["ok.jpg", bad, "ok.jpg"]}))
+                    inspection = q.inspect_article(article)
+                    self.assertIn("invalid_image_reference", inspection["warnings"])
+                    self.assertEqual(inspection["images"]["count"], 2)
+                    self.assertTrue(inspection["human_review_needed"])
+                    report = q.image_hash_audit([article])
+                    self.assertEqual([r["slots"] for r in report["duplicates"]], [[0, 2]])
+                    self.assertEqual([r["slot"] for r in report["unverified"]], [1])
+            article.write_text(json.dumps({"image_files": "not a list"}))
+            self.assertIn("invalid_image_list", q.inspect_article(article)["warnings"])
+            self.assertEqual(q.image_hash_audit([article])["unverified"][0]["reason"], "invalid_image_list")
+
     def test_internal_duplicate_titles(self):
         with tempfile.TemporaryDirectory() as tmp:
             paths = []
