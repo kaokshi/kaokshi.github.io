@@ -674,6 +674,20 @@ def available_photo_pool(scene, cache, private_review):
     return ranked_photo_pool(scene, cache, pending=True)
 
 
+def completed_science_photos(channel, checkpoints, count):
+    """Skip only new candidate discovery, never validation of the saved images."""
+    if channel not in SCIENCE_CHANNELS or getattr(checkpoints, "next_stage", None) not in ("qa", "package"):
+        return False
+    registered = getattr(checkpoints, "registered_images", None)
+    if count not in (7, 8) or not isinstance(registered, dict) or set(registered) != set(range(count)):
+        return False
+    # A paid correction may depend on the exact missing slots in the
+    # original search. Preserve that reconstruction and receipt verification.
+    return (checkpoints.read(f"{channel}/qwen-visual-plan-correction.json") is None
+            and checkpoints.read("inputs/science-plan-photo-recovery.json") is None
+            and not has_request_marker(checkpoints, "image-plan-correction", "science-plan-photo-recovery"))
+
+
 def require_findable_photos(scenes, cache, *, private_review=False):
     """Look for a source-backed candidate before paying to evaluate the plan."""
     missing = []
@@ -3293,7 +3307,9 @@ def evaluate_channel(channel, spend, save, report, index, path, catalogue, prior
     if correction_prompt is None:
         try:
             visual, scenes = plan_images(audit, article["sections"], **visual_options)
-            if findable:
+            # illustrate() still reopens every slot through Session.image(),
+            # then complete_images() checks the full set against the current ledger.
+            if findable and not completed_science_photos(channel, checkpoints, len(scenes)):
                 require_findable_photos(scenes, photo_cache, private_review=private_review)
         except UnsafeToTest as exc:
             if not checkpoints or str(exc) not in {"image_plan_anchor_outside_section", "image_plan_count",
