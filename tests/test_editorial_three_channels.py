@@ -274,6 +274,23 @@ class Fixture:
         assert proof["canonical_sha256"] == manifest["text_sha256"]
         assert proof["image_metadata_sha256"] == digest(
             json.dumps(rows, sort_keys=True, ensure_ascii=False, separators=(",", ":")))
+        if channel == "cinema":
+            from src.editorial_publish import public_article, PublishBlocked
+
+            # Read only the synthetic package. A second ID must not disappear
+            # during JSON decoding, even if the last ID matches every picture.
+            copy = Store()
+            copy.data = dict(self.store.data)
+            name = prefix + "inputs/cinema-evidence.json"
+            copy.data[name] = copy.data[name].replace(b'"qid":', b'"qid":"Q2","qid":', 1)
+            before = dict(copy.data)
+            try:
+                public_article(copy, key, owner_approved=True)
+            except PublishBlocked as exc:
+                assert str(exc) == "film_evidence_missing"
+            else:
+                raise AssertionError("ambiguous film identity")
+            assert copy.data == before
         target = subscription.approved_url(channel)
         assert target in feed["body_html"]
         with ZipFile(BytesIO(files["delivery/dzen-upload.zip"])) as bundle:

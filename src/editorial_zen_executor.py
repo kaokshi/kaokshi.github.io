@@ -1019,10 +1019,7 @@ class Session:
             return rows
 
         def saved(raw):
-            try:
-                return checked(json.loads(raw))
-            except (TypeError, ValueError, RecursionError):
-                raise CoreBlocked("source_checkpoint_input_changed") from None
+            return checked(checkpoint_record(raw, "source_checkpoint_input_changed", kind=list))
 
         def ready(rows):
             return len(rows) >= 2 and all(r["status"] == "accessible" for r in rows)
@@ -1209,8 +1206,8 @@ class Session:
             result = verify(plan, registry)
         else:
             try:
-                result = json.loads(raw)
-            except (TypeError, ValueError) as exc:
+                result = checkpoint_record(raw, "cinema_evidence_checkpoint_invalid")
+            except CoreBlocked as exc:
                 raise Blocked("cinema_evidence_checkpoint_invalid") from exc
         validate_evidence_binding(plan, result)
         identity = cinema_key(result["film"])
@@ -1439,7 +1436,9 @@ class Session:
             for row in rows)}
         if self.channel in CINEMA_CHANNELS:
             del checks["rights"]
-            evidence = json.loads(self.read("inputs/cinema-evidence.json"))
+            evidence = checkpoint_record(self.read("inputs/cinema-evidence.json"), "cinema_evidence_checkpoint_invalid")
+            if not isinstance(evidence.get("film"), dict) or not evidence["film"].get("qid"):
+                raise CoreBlocked("cinema_evidence_checkpoint_invalid")
             checks["film_still_provenance"] = all(
                 row.get("kind") == "photo" and row.get("rights_status") == "not_checked"
                 and row.get("film_id") == evidence["film"]["qid"] for row in rows)
