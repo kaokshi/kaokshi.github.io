@@ -1019,6 +1019,11 @@ class PressBackoffTests(unittest.TestCase):
 
 class FreshArchiveQueueTests(unittest.TestCase):
     @staticmethod
+    def candidate(entry, qid):
+        # Distinct films sharing one provider, not a conflict within a film.
+        return {**entry, "qid": qid, "stills": [{**row, "qid": qid} for row in entry["stills"]]}
+
+    @staticmethod
     def archive():
         entry, files = private_entry(ONE)
         entry["source_page"] = "https://archive.org/details/fixture"
@@ -1073,7 +1078,7 @@ class FreshArchiveQueueTests(unittest.TestCase):
         store = Store()
         store.data.update(files)
         key = "sources/cinema.json"
-        store.data[key] = json.dumps({f"Q{n}": entry for n in range(1, 13)}).encode()
+        store.data[key] = json.dumps({f"Q{n}": self.candidate(entry, f"Q{n}") for n in range(1, 13)}).encode()
         session = executor(store)
         with (patch("src.editorial_zen_executor.archive_film_identity",
                     side_effect=ProviderError("http_429_quota_or_rate_limit", stop=True)) as verify,
@@ -1096,7 +1101,7 @@ class FreshArchiveQueueTests(unittest.TestCase):
         for stop in (True, False):
             store = Store()
             store.data.update(files)
-            entries = {f"Q{n}": entry for n in range(1, 13)}
+            entries = {f"Q{n}": self.candidate(entry, f"Q{n}") for n in range(1, 13)}
             entries[TWO["qid"]] = independent
             store.data["sources/cinema.json"] = json.dumps(entries).encode()
             session = executor(store)
@@ -1131,7 +1136,8 @@ class FreshArchiveQueueTests(unittest.TestCase):
             store = Store()
             store.data.update(files)
             store.data.update(other_files)
-            rows = {refused["qid"]: refused, "Q993": refused, available["qid"]: available}
+            rows = {refused["qid"]: refused, "Q993": self.candidate(refused, "Q993"),
+                    available["qid"]: available}
             store.data["sources/cinema.json"] = json.dumps(rows).encode()
             session = executor(store)
             calls = []
@@ -1407,6 +1413,62 @@ class CinemaSourcesTest(unittest.TestCase):
                 session.register_topic(cinema_key(candidate))
                 self.assertEqual(session.core.access(lambda c: c.title_history("other/cinema/1", "cinema")),
                                  [cinema_key(candidate)])
+
+    def test_invalid_film_index_stops_before_discovery_or_plan_on_initial_and_paid_reads(self):
+        from src.editorial_zen_core import CoreBlocked
+
+        entry, files = private_entry(ONE)
+        qid = ONE["qid"]
+
+        def encoded(**changes):
+            return json.dumps({qid: {**entry, **changes}}).encode()
+
+        good = encoded()
+        invalid = (b"{", b"[]", b'{"Q1":null}', encoded(year=True), encoded(stills=None), encoded(source_page=[]),
+                   encoded(title=" "), encoded(original_title=""), encoded(qid=TWO["qid"]),
+                   encoded(film_id=TWO["qid"]), b'{"' + qid.encode() + b'":null,' + good[1:],
+                   good.replace(b'"license":', b'"license":"denied","license":', 1))
+        for source in ("fresh", "paid", "refreshed"):
+            for number, raw in enumerate(invalid):
+                with self.subTest(source=source, number=number):
+                    store = Store()
+                    store.data.update(files)
+                    session = executor(store)
+                    if source == "fresh":
+                        reason = "cinema_source_registry_invalid"
+                        store.data["sources/cinema.json"] = raw
+                    else:
+                        reason = "cinema_source_checkpoint_invalid"
+                        session.save("requests/plan.json", b"{}")
+                        session.save("inputs/cinema-sources.json", raw if source == "paid" else good)
+                        if source == "refreshed":
+                            session.save("inputs/cinema-sources-refreshed.json", raw)
+                    before = dict(store.data)
+                    spend = Mock(image_price=0)
+                    with (patch("src.editorial_cinema_sources.supplement", side_effect=AssertionError("search")),
+                          patch("src.editorial_cinema_sources.request", side_effect=AssertionError("remote")),
+                          patch("src.editorial_zen_executor.archive_film_identity", side_effect=AssertionError("ID"))):
+                        with self.assertRaisesRegex(CoreBlocked, reason):
+                            plan(session, spend)
+                    spend.chat.assert_not_called()
+                    for key, value in before.items():
+                        if key != "ledger.sqlite":
+                            self.assertEqual(store.data[key], value)
+                    if source != "refreshed":
+                        self.assertIsNone(session.read("inputs/cinema-sources-refreshed.json"))
+
+    def test_ambiguous_optional_film_never_displaces_an_independent_kit(self):
+        first, _ = private_entry(ONE)
+        second, _ = private_entry(TWO)
+        second.pop("qid")  # Legacy rows can be keyed only by the outer identifier.
+        raw = json.dumps({ONE["qid"]: first, TWO["qid"]: second}).encode()
+        for bad in (b'{"' + ONE["qid"].encode() + b'":null,' + raw[1:],
+                    raw.replace(b'"license":', b'"license":"denied","license":', 1),
+                    json.dumps({ONE["qid"]: {**first, "qid": TWO["qid"]}, TWO["qid"]: second}).encode()):
+            registry = {}
+            merge_library(registry, bad)
+            self.assertEqual(list(registry), [TWO["qid"]])
+            self.assertEqual(registry[TWO["qid"]]["stills"], second["stills"])
 
     def test_paid_replays_never_change_candidates_or_rebuild_a_missing_snapshot(self):
         from src.editorial_zen_core import CoreBlocked

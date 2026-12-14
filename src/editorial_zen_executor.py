@@ -20,8 +20,8 @@ from .editorial_claudy import (CLAUDY_PATH, EDITORIAL_LANE, RATES as CLAUDY_RATE
                                configured_claudy, counter_eligible, counter_settlement, editorial_request,
                                inspect_response, request_bound, request_identifier)
 from .editorial_cinema import (CINEMA_GALLERY_ROUNDS, CREATOR_STUDIO_GALLERY, CinemaAssets, archive_film_identity, archive_source_record, eligible_year, prepare_fresh_stills,
-                               press_scene_candidate, registered_stills, validate_evidence_binding,
-                               verify_fresh_release)
+                               press_scene_candidate, read_cinema_index, registered_stills,
+                               validate_evidence_binding, verify_fresh_release)
 from .editorial_images import ImageIndex
 from .editorial_memory import digest
 from .editorial_length import DEFAULT_POLICY, length_policy
@@ -1019,6 +1019,18 @@ class Session:
         self.save(key, expected)
         return True
 
+    @staticmethod
+    def _planning_films(raw, reason):
+        try:
+            records = read_cinema_index(raw)
+        except Blocked:
+            raise CoreBlocked(reason) from None
+        if any(not isinstance(row.get("stills"), list)
+               or not all(isinstance(row.get(k), str) and row[k].strip() for k in ("title", "original_title"))
+               for row in records.values()):
+            raise CoreBlocked(reason)
+        return records
+
     def cinema_registry(self):
         key = "inputs/cinema-sources.json"
         raw = self.read(key)
@@ -1031,19 +1043,14 @@ class Session:
             # snapshot of the catalogue instead (owner decision 2026-11-29).
             key, raw = "inputs/cinema-sources-refreshed.json", None
         if raw is not None:
-            return {qid: row for qid, row in json.loads(raw).items() if eligible_year(row.get("year"))}
+            records = self._planning_films(raw, "cinema_source_checkpoint_invalid")
+            return {qid: row for qid, row in records.items() if eligible_year(row["year"])}
         if has_request_marker(self, "plan"):
             raise CoreBlocked("cinema_paid_plan_snapshot_missing")
         raw = self.core.store.read("sources/cinema.json")[0]
         if raw is None:
             raw = (ROOT / "config/editorial_cinema.json").read_bytes()
-        registry = json.loads(raw)
-        if not isinstance(registry, dict) or any(
-                not re.fullmatch(r"Q[1-9][0-9]*", qid) or not isinstance(row, dict)
-                or not isinstance(row.get("title"), str) or not isinstance(row.get("original_title"), str)
-                or type(row.get("year")) is not int or not isinstance(row.get("stills"), list)
-                for qid, row in registry.items()):
-            raise CoreBlocked("cinema_source_registry_invalid")
+        registry = self._planning_films(raw, "cinema_source_registry_invalid")
         from .editorial_cinema_sources import merge_library, needs_release_day, supplement
         merge_library(registry, self.core.store.read("sources/cinema-library.json")[0])
         pending, awaiting_release = {}, {}

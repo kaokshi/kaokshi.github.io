@@ -530,7 +530,9 @@ class ArchiveSourceRecoveryTests(unittest.TestCase):
         key = "sources/cinema.json"
         source = ("commons_film", (catalogue.UPLOAD,), lambda: [self.candidate(12)], self.lookup)
         with patch.object(catalogue, "request", return_value=b"video") as download:
-            for raw in (b"", b"[]", b'{"Q10":null}', b'{"Q11":{"year":2024,"source_page":[]}}', b"invalid"):
+            for raw in (b"", b"[]", b'{"Q10":null}', b'{"Q11":{"year":2024,"source_page":[]}}', b"invalid",
+                        b'{"Q10":{"year":2024,"qid":"Q12"}}', b'{"Q10":{"year":2024,"film_id":"Q12"}}',
+                        b'{"Q10":null,"Q10":{"year":2024}}', b'{"Q10":{"year":2023,"year":2024}}'):
                 store.data[key] = raw
                 with self.assertRaisesRegex(Blocked, "cinema_source_registry_invalid"):
                     refresh_catalogue(store, sources=(source,), extract=self.frames, verify=Mock())
