@@ -41,7 +41,7 @@ from .editorial_routerai_two_articles import (ARCHIVED_DIAGRAM_ROUND, ARCHIVED_P
                                               saved_cinema_evidence, science_plan_options,
                                               reviewed_layout_rows, saved_editorial_selection, science_source_domains, science_source_urls, usage_details)
 from .editorial_performance import measure, timed, profile_execution
-from .editorial_zen_cloud import CloudCore, GitHubStore
+from .editorial_zen_cloud import CloudCore, GitHubStore, RequestInventory
 from .editorial_zen_core import CONFIG, SEEDREAM_EDITOR_PLAN, SEEDREAM_EDITOR_ROUND, STAGES, CoreBlocked, image_evidence, image_registration
 from .editorial_zen_recovery import release_blocked_stage
 from .editorial_zen_control import configured_guard, configured_account
@@ -933,11 +933,19 @@ class Session:
 
     def has_request_artifacts(self, names):
         """Check exact names afresh; never cache the absence of a receipt."""
+        names = tuple(names)
         if any(name in self._checkpoint_reads for name in names):
             return True
-        if not isinstance(self.core.store, GitHubStore):
+        store = self.core.store
+        if isinstance(store, GitHubStore):
+            return not self._request_inventory().isdisjoint(names)
+        inventory = getattr(store, "request_inventory", None)
+        if inventory is None:
+            # Do not trust an arbitrary adapter's list() to prove absence.
             return any(self.read(name) is not None for name in names)
-        return not self._request_inventory().isdisjoint(names)
+        if type(inventory) is not RequestInventory:
+            raise CoreBlocked("cloud_request_inventory_scope_invalid")
+        return inventory.has_any(store, self.prefix, names)
 
     def _request_inventory(self):
         # Never infer absence from a truncated listing. This is only
