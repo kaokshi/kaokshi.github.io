@@ -13,10 +13,10 @@ jobs:
     if: >-
       github.repository == 'kaokshi/kaokshi.github.io' && github.ref == 'refs/heads/dot/routerai-legend-images-ab-20261214' &&
       github.actor == 'kaokshi' && github.triggering_actor == 'kaokshi' &&
-      github.run_attempt == 1 && github.event_name == 'push' && github.event.before == '09df3fde37e8f18e923934d01ba921364ccf8d1d' &&
+      github.run_attempt == 1 && github.event_name == 'push' && github.event.before == '25b9137e09ddc7f332892123e5faae2cad2939cd' &&
       github.event.after == github.sha && github.event.forced == false &&
       github.event.created == false && github.event.deleted == false &&
-      github.event.head_commit.message == 'Compare one private nine-frame Legends benchmark without add-ons' &&
+      github.event.head_commit.message == 'Compile and compare the private nine-frame Legends benchmark once' &&
       vars.ZEN_CORE_PRODUCTION_ENABLED != 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 32
@@ -225,7 +225,7 @@ jobs:
                   require(rev_now==rev and day_now==day and held_now==held,"budget_changed")
                   require(charged+quote<=CAP and quote<=min(remaining,available-charged),"budget_guard")
                   p=payload_for(model,scene,ref)
-              require(not any(k in p for k in ("tools","plugins","web_search_options")) and not model.endswith(":online"),"add_on_not_allowed")
+                  require(not any(k in p for k in ("tools","plugins","web_search_options")) and not model.endswith(":online"),"add_on_not_allowed")
                   key=scene+"-"+lab
                   save(store,key+"-claim.json",canonical({**ident,"label":lab,"scene":scene,"model":model,"quoteRub":str(quote),"requestSha256":digest(canonical(p))}))
                   route()
