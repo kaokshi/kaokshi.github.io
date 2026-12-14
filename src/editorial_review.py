@@ -1,5 +1,6 @@
 """Immutable article versions, source evidence, and checks on canonical visible text."""
 from collections import Counter
+from decimal import Decimal
 from functools import lru_cache
 from html.parser import HTMLParser
 import re
@@ -379,6 +380,88 @@ def _unit_conflict(asserted, evidence):
     # An unspecified unit on either side is not an explicit scale conflict.
     return any(not asserted[value] <= evidence[value] for value in asserted.keys() & evidence.keys())
 
+# v10 only. Preserve v9's exact checks/complaint strings for paid corrections.
+# A whole unit is required: м is not мин, and m/s or м² is not a distance.
+_LINEAR_NUMBER = re.compile(r"(?:\d{1,3}(?:[ \u00a0\u2009\u202f]\d{3})+|\d+)(?:[.,]\d+)?(?!\d)")
+_LINEAR_UNIT = re.compile(
+    r"[^\S\r\n]*(?:(?P<km>км|километр(?:а|ов|ы|ам|е|ах|ом|ами)?|km|kilomet(?:er|re)s?)|"
+    r"(?P<m>м|метр(?:а|ов|ы|ам|е|ах|ом|ами)?|m|met(?:er|re)s?)|"
+    r"(?P<minute>минут(?:а|ы|у|е|ой|ам|ами|ах)?|мин|mins?|minutes?))"
+    r"(?!\w|[^\S\r\n]*(?:[/^²³]|(?:per|на)\s+(?:seconds?|minutes?|hours?|секунд\w*|минут\w*|час\w*)\b))",
+    re.I,
+)
+
+
+def _linear_measurements(text):
+    """Number spans and whole-unit ends, with exact meters or distinct minutes."""
+    spans, previous = {}, None
+
+    def value(number, kind, unit):
+        number = "".join(number.split())
+        # In an English excerpt, 1,000 m is ambiguous with decimal comma.
+        # Require a non-ambiguous representation instead of guessing its scale.
+        if unit.isascii() and re.fullmatch(r"-?[1-9]\d{0,2},\d{3}", number):
+            return None
+        return ("minutes" if kind == "minute" else "meters",
+                Decimal(number.replace(",", ".") + ("e3" if kind == "km" else "")))
+
+    for num in _LINEAR_NUMBER.finditer(text):
+        start, end = num.span()
+        prefix = NEGATIVE_PREFIX.search(text, max(0, start - 16), start)
+        if prefix:
+            start = prefix.start()
+        literal = ("-" if prefix else "") + num[0]
+        unit = _LINEAR_UNIT.match(text, end)
+        if unit:
+            kind, label = unit.lastgroup, unit[unit.lastgroup]
+            if (label.casefold() == "m"
+                    and re.search(r"\b\d+\s*h(?:ours?)?\s*$", text[max(0, start - 24):start], re.I)):
+                kind = "minute"
+            spans[start, end] = (unit.end(), value(literal, kind, label))
+            if previous and previous[0] not in spans:
+                (a, b), preceding = previous
+                if text[b:start].strip() in {"-", "–", "—"}:
+                    spans[a, b] = (unit.end(), value(preceding, kind, label))
+        previous = (start, end), literal
+    return spans
+
+
+def _linear_values(spans):
+    return {measure for _, measure in spans.values()}
+
+
+def _non_linear_numbers(text, spans):
+    return {v for a, b, v in _measurements(text) if not any(x <= a and b <= y for x, y in spans)}
+
+
+def _linear_quoted(quotes, document, spans):
+    """Do not match a unit in the wrong sentence or the start of a compound unit."""
+    matched = set()
+    for quote in quotes:
+        typed = _linear_values(_linear_measurements(quote))
+        if not typed:
+            continue
+        if None in typed or len(quote) > 1600:
+            raise ValueError
+        exact = r"(?<!\w)" + r"\s+".join(map(re.escape, quote.split())) + r"(?!\w)"
+        if not any(typed <= {key for (start, _), (end, key) in spans.items()
+                            if hit.start() <= start and end <= hit.end()}
+                   for hit in re.finditer(exact, document, re.I)):
+            raise ValueError
+        matched.update(typed)
+    return matched
+
+
+def _linear_sentence_conflict(sentence, spans, verified, sources):
+    for (a, b), (_, measure) in spans.items():
+        linked = [values for claim, values in verified
+                  if sentence.strip() in claim or any(hit.start() <= a and b <= hit.end()
+                     for hit in re.finditer(re.escape(claim), sentence))]
+        if measure is None or (not all(measure in values for values in linked) if linked else measure not in sources):
+            return True
+    return False
+
+
 # Classification fields on the distributor's own title page. Editorial reviews,
 # search snippets and the presence of the same number elsewhere cannot confirm them.
 RATING_AUTHORITIES = (
@@ -512,6 +595,15 @@ def citable_evidence(row):
 def fact_evidence_for_version(version, text, audit, records):
     if version not in (*LEGACY_FACT_CHECKERS, CURRENT_FACT_CHECKER):
         raise ValueError("fact_checker_version_unknown")
+    return _fact_evidence(version, text, audit, records)
+
+
+def preview_distance_evidence_v10(text, audit, records):
+    """Explicit v10 research preview, not a workflow or paid-replay version."""
+    return _fact_evidence("v9", text, audit, records, preview_distance=True)
+
+
+def _fact_evidence(version, text, audit, records, *, preview_distance=False):
     # Keep legacy verdicts and finding strings stable for paid prompt replay.
     verbatim = version in {"verbatim-single", "verbatim-excerpts"}
     level = 0 if verbatim else int(version[1:])
@@ -523,6 +615,7 @@ def fact_evidence_for_version(version, text, audit, records):
     verified = []
     issues = []
     source_units = {}
+    linear_sources, linear_verdicts = {}, []
     corpus = "\n".join(row["text"] for row in records if isinstance(row, dict)
                        and row.get("status") == "accessible" and isinstance(row.get("text"), str)
                        and (not cited_only or citable_evidence(row)))
@@ -555,6 +648,16 @@ def fact_evidence_for_version(version, text, audit, records):
                 short = len(quote) < 18
                 if short and not allow_short and version != "verbatim-single":
                     raise ValueError
+            metric_quote = set()
+            claim_numbers = numeric(claim)
+            if preview_distance:
+                measures = _linear_measurements(claim)
+                if source not in linear_sources:
+                    linear_sources[source] = _linear_measurements(evidence["text"])
+                metric_quote = _linear_quoted(quotes, evidence["text"], linear_sources[source])
+                if not _linear_values(measures) <= metric_quote:
+                    raise ValueError
+                claim_numbers = _non_linear_numbers(claim, measures)
             if strict_fields and (statement := RATING_CLAIM.fullmatch(claim.rstrip("."))):
                 if not rating_field_supported(statement, quotes, evidence):
                     raise ValueError
@@ -564,7 +667,7 @@ def fact_evidence_for_version(version, text, audit, records):
             # A second value elsewhere on the page cannot repair a citation
             # that gives the opposite sign for this measurement.
             if signed:
-                claimed, cited = numeric(claim), numeric(quote)
+                claimed, cited = claim_numbers, numeric(quote)
                 # A different measurement elsewhere on the same page cannot
                 # replace the value in the cited excerpt. A range may share
                 # one unit across both endpoints, so compare missing values only.
@@ -594,7 +697,7 @@ def fact_evidence_for_version(version, text, audit, records):
             quoted = (not short and evidence["status"] == "accessible"
                       and all(quote_found(item, evidence["text"], legacy=not cited_only, signed=signed)
                               for item in quotes)
-                      and numeric(claim) <= set().union(numeric(evidence["text"]),
+                      and claim_numbers <= set().union(numeric(evidence["text"]),
                                                         *(numeric(item) for item in quotes)))
             if verbatim:
                 quoted = (not short and evidence["status"] == "accessible"
@@ -612,14 +715,23 @@ def fact_evidence_for_version(version, text, audit, records):
                 claim = claim.strip()[:240] if isinstance(claim, str) else "malformed_claim"
         if ok:
             verified.append({"claim": claim, "source": evidence["url"], "quote": quote})
+            if preview_distance:
+                linear_verdicts.append((claim, metric_quote))
         else:
             issues.append("unsupported_claim: " + claim)
     # A number that literally appears in an accessible source is supported too
     # (years, counts and dates in film records were rejected before).
     sourced = set() if verbatim else numeric(corpus)
-    available_units = None
+    available_units, available_linear = None, None
     for sentence in re.split(r"(?<=[.!?])\s+|\n+", text):
-        values = numeric(sentence)
+        linear = _linear_measurements(sentence) if preview_distance else {}
+        values = _non_linear_numbers(sentence, linear) if linear else numeric(sentence)
+        if linear and "unsupported_claim: " + sentence.strip() not in issues:
+            if available_linear is None:
+                available_linear = set().union(*(_linear_values(_linear_measurements(page["text"]))
+                                                 for page in records if citable_evidence(page)))
+            if _linear_sentence_conflict(sentence, linear, linear_verdicts, available_linear):
+                issues.append("unsupported_measurement_unit: " + sentence.strip()[:240])
         supported = {value for row in verified if row["claim"] in sentence or sentence.strip() in row["claim"]
                      for value in numeric(row["claim"])} | sourced
         if values - supported:
