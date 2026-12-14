@@ -781,6 +781,41 @@ class CommonsThumbnailTests(unittest.TestCase):
 
         return list(commons_stills(ONE, fetch)), attempts
 
+    def test_science_rejects_other_file_metadata_before_scoring_or_a_paid_replan(self):
+        from src import editorial_routerai_two_articles as pipeline
+
+        scene = {"kind": "photo", "query": "glacier", "subject": "glacier"}
+        first, second = thumbnail(ONE, 1), thumbnail(ONE, 2)
+        first["imageinfo"][0]["thumburl"] = second["imageinfo"][0]["thumburl"]
+        second["imageinfo"][0]["descriptionurl"] = first["imageinfo"][0]["descriptionurl"]
+        with (patch("src.editorial_images.request", return_value=CommonsResponseTests.results(first, second)) as search,
+              patch.object(pipeline, "request", side_effect=AssertionError("unexpected download")),
+              patch.object(pipeline, "compare_pixels", side_effect=AssertionError("unexpected scoring"))):
+            with self.assertRaisesRegex(Blocked, "photo_search_unavailable"):
+                pipeline.require_findable_photos([scene], {}, private_review=True)
+            search.assert_called_once()
+
+    def test_valid_science_preview_keeps_its_rights_but_not_an_unrelated_original(self):
+        from src import editorial_images as images
+
+        good, unrelated, conflict = [thumbnail(ONE, n) for n in range(3)]
+        correct = good["imageinfo"][0]["url"]
+        changed = unrelated["imageinfo"][0]
+        changed["url"] = changed["url"].replace("a/ab/", "c/cd/")
+        changed["extmetadata"]["LicenseShortName"] = {"value": "PD"}
+        del changed["extmetadata"]["LicenseUrl"]
+        conflict["title"] = "File:Another.jpg"
+        cache = {}
+        raw = CommonsResponseTests.results(conflict, good, unrelated)
+        with patch.object(images, "request", return_value=raw) as search:
+            for private in (True, False):
+                rows = list(images.commons_photos("glacier", private_review=private, discovery_cache=cache))
+                self.assertEqual([row["original_asset_url"] for row in rows], [correct, None])
+                self.assertEqual([row["rights_status"] for row in rows],
+                                 ["license_metadata_verified", "rights_review_pending"])
+                self.assertEqual(rows[1]["asset_url"], changed["thumburl"])
+            search.assert_called_once()
+
     def test_real_preplan_pins_the_original_only_after_other_previews(self):
         rows = [thumbnail(ONE, i) for i in range(7)]
         info = [r["imageinfo"][0] for r in rows]

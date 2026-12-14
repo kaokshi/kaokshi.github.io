@@ -11,7 +11,7 @@ import json
 from pathlib import Path
 import re
 import sys
-from urllib.parse import urlencode, urlsplit
+from urllib.parse import unquote, urlencode, urlsplit
 from urllib.request import Request, urlopen
 
 
@@ -61,6 +61,54 @@ def asset_url_ok(url):
                 and parts.port in (None, 443) and parts.username is None and parts.password is None)
     except ValueError:
         return False
+
+
+def matching_primary(hit):
+    """A valid JPEG can belong to a different file than the search metadata."""
+    try:
+        source, asset = map(urlsplit, (hit["source_page"], hit["asset_url"]))
+        if (source.hostname != "commons.wikimedia.org" or asset.hostname != "upload.wikimedia.org"
+                or any(url.query or url.fragment for url in (source, asset))):
+            return False
+        title = hit["title"].replace(" ", "_")
+        if unquote(source.path, errors="strict").replace(" ", "_") != "/wiki/" + title:
+            return False
+        filename = title.removeprefix("File:")
+        if not filename or "/" in filename:
+            return False
+        path = unquote(asset.path, errors="strict").replace(" ", "_")
+        root = "/wikipedia/commons/"
+        if not path.startswith(root):
+            # Preserve direct upload routes: no preview may claim this exception.
+            return hit["asset_url"] == hit.get("original_asset_url")
+        name = re.escape(filename)
+        upload = r"[0-9a-f]/[0-9a-f]{2}/" + name
+        if path.startswith(root + "thumb/"):
+            return bool(re.fullmatch(root + "thumb/" + upload + r"/[1-9][0-9]*px-" + name, path))
+        return bool(re.fullmatch(root + upload, path))
+    except ValueError:
+        return False
+
+
+def compatible_original(hit):
+    """After matching_primary, keep an optional source only for that exact thumbnail."""
+    original = hit.get("original_asset_url")
+    if not original or original == hit["asset_url"]:
+        return original
+    try:
+        source, preview = map(urlsplit, (original, hit["asset_url"]))
+        root = "/wikipedia/commons/"
+        if (not asset_url_ok(original) or source.hostname != "upload.wikimedia.org"
+                or source.query or source.fragment):
+            return None
+        path = unquote(source.path, errors="strict").replace(" ", "_")
+        thumb = unquote(preview.path, errors="strict").replace(" ", "_")
+        if (path.startswith(root) and thumb.startswith(root + "thumb/")
+                and thumb.rsplit("/", 1)[0] == root + "thumb/" + path[len(root):]):
+            return original
+    except ValueError:
+        pass
+    return None
 
 
 def candidate(page):
