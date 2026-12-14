@@ -584,11 +584,13 @@ def _independent_pair_first(rows, *, limit, visible):
             if not other:
                 continue
             if other == publisher:
-                if (publisher == "disney.com" and first["url"] in visible and second["url"] in visible
+                if (publisher == "disney.com"
                         and _publisher(first, group_studios=False) != _publisher(second, group_studios=False)):
-                    # Do not silently search for a different paid plan just
-                    # because two editions of the studio copy used to pass.
-                    rejection = "cinema_review_publisher_not_independent"
+                    # Tightening independence cannot turn a previous hard
+                    # excerpt/edition failure into a paid shortage fallback.
+                    rejection = ("cinema_review_publisher_not_independent"
+                                 if first["url"] in visible and second["url"] in visible
+                                 else "cinema_review_title_outside_excerpt")
                 continue
             if first.get("body_sha256") and first["body_sha256"] == second.get("body_sha256"):
                 continue
@@ -729,9 +731,10 @@ def evidence(plan, rights_registry, resolver=_film_metadata, fetch=None, *, requ
             # A newly disqualified gallery is a known source mismatch, not a
             # shortage that may spend on replacing the film. Real reviews
             # found above still take precedence over this diagnostic.
-            if require_review_sources in (1, 2) and any(
-                    row["url"] in visible and _standalone_disney_assets(row) for row in candidates):
-                raise Blocked("cinema_review_media_not_independent")
+            media = [row for row in candidates if _standalone_disney_assets(row)]
+            if require_review_sources in (1, 2) and media:
+                raise Blocked("cinema_review_media_not_independent" if any(
+                    row["url"] in visible for row in media) else "cinema_review_title_outside_excerpt")
             raise Blocked("cinema_review_source_depth_missing")
         result.extend(editorial[:4])
     else:
