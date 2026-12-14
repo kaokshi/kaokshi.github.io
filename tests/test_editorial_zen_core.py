@@ -141,6 +141,58 @@ class CoreTest(unittest.TestCase):
                          [json.dumps(row, sort_keys=True)])
         self.core.register_image(article, 1, {**other, "image_embedding": [1.0, 0.0]})
 
+    def _prose_pair(self):
+        pair = ("test/legends/1", "test/legends/2")
+        for article in pair:
+            for stage in ("plan", "draft", "edit"):
+                self.core.stage_result(article, stage, {"status": "passed"})
+        return pair
+
+    def test_bad_archive_words_block_overlap_check_instead_of_disabling_it(self):
+        first, second = self._prose_pair()
+        text = "Соседняя улица вспыхнула сотнями фонарей."
+        self.core.register_prose(first, text)
+        for raw in ('{}', '"потеряно"', 'null', '[null]', '[1]', '[{}]', '[[]]', '[""]',
+                    '["фонари", "фонари"]', '["ФОНАРИ"]', '["два слова"]', '{', None):
+            with self.subTest(raw=raw):
+                with self.core.db:
+                    self.core.db.execute("UPDATE prose SET terms=? WHERE article=?", (raw, first))
+                for article, body in ((first, text), (second, text + "!")):
+                    with self.assertRaisesRegex(CoreBlocked, "archive_prose_invalid"):
+                        self.core.register_prose(article, body)
+                self.assertEqual([r[0] for r in self.core.db.execute("SELECT terms FROM prose")], [raw])
+        with self.core.db:
+            self.core.db.execute("UPDATE prose SET sha=?,terms=?", ("bad", "[]"))
+        with self.assertRaisesRegex(CoreBlocked, "archive_prose_invalid"):
+            self.core.register_prose(second, text)
+
+    def test_prose_replay_checks_words_as_well_as_hash_without_rewriting_history(self):
+        first, second = self._prose_pair()
+        text = "После дождя на тёмной аллее зажглись фонари."
+        self.core.register_prose(first, text)
+        original = self.core.db.execute("SELECT terms FROM prose").fetchone()[0]
+        legacy = json.dumps(json.loads(original), ensure_ascii=False, indent=2)
+        with self.core.db:
+            self.core.db.execute("UPDATE prose SET terms=?", (legacy,))
+        self.core.register_prose(first, text)
+        with self.assertRaisesRegex(CoreBlocked, "archive_overlap"):
+            self.core.register_prose(second, text + "!")
+        self.assertEqual([r[0] for r in self.core.db.execute("SELECT terms FROM prose")], [legacy])
+        for swapped in ('["другой"]', '[]'):
+            with self.core.db:
+                self.core.db.execute("UPDATE prose SET terms=?", (swapped,))
+            with self.assertRaisesRegex(CoreBlocked, "accepted_prose_immutable"):
+                self.core.register_prose(first, text)
+            self.assertEqual(self.core.db.execute("SELECT terms FROM prose").fetchone()[0], swapped)
+
+    def test_prose_without_retained_words_keeps_exact_matching(self):
+        first, second = self._prose_pair()
+        self.core.register_prose(first, "Я и ты.")
+        self.core.register_prose(first, "Я и ты.")
+        with self.assertRaisesRegex(CoreBlocked, "archive_overlap"):
+            self.core.register_prose(second, "Я и ты.")
+        self.core.register_prose(second, "Летняя прогулка по аллее.")
+
     def test_bad_historical_vector_cannot_disable_comparison_with_the_next_image(self):
         article = self.started()
         row = {"sha256": "a" * 64, "original_sha256": "b" * 64,
