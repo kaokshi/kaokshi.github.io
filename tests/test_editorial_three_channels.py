@@ -448,6 +448,40 @@ def verify_ambiguous_image():
                     assert frozen == (records, f.sent)
 
 
+def verify_partial_feature_decisions():
+    channel = "legends"
+    prefix = "articles/" + digest(f"{JOB}/{channel}/1") + "/"
+    review, supplement = "image-00-attempt-1-qas", "image-00-attempt-1-features-qas"
+    yes = {"index": 0, "visible": True, "evidence": "Window is visible."}
+    no = {"index": 0, "visible": False, "evidence": "Window is missing."}
+    complete = [yes, {**yes, "index": 1}]
+    for mode, rows in (("conflict", [no, yes]), ("malformed", [no, None]), ("partial", [yes])):
+        f = Fixture()
+        f.bad_score = False
+        plan = audit(channel)
+        plan["images"][0]["must_show"].append({"feature": "Blue river", "anchor": FACTS[channel]})
+        f.replies["editorial_and_image_plan"] = plan
+        f.replies[review] = {"passed": True, "issues": [], "evidence": "Fixture", "required_features": rows}
+        f.replies[supplement] = {"required_features": complete}
+        with ExitStack() as stack:
+            f.install(stack)
+            for repeat in (False, True):
+                try:
+                    f.run(channel, target="images")
+                except core.CoreBlocked as exc:
+                    assert mode != "partial" and str(exc) == "image_decision_ambiguous"
+                else:
+                    assert mode == "partial"
+                assert (channel, review) in f.sent
+                assert ((channel, supplement) in f.sent) == (mode == "partial")
+                assert (prefix + "accepted/0.json" in f.store.data) == (mode == "partial")
+                assert not any(stage.startswith("image-00-attempt-2") for _, stage in f.sent)
+                requests = {k: v for k, v in f.store.data.items() if "/requests/" in k}
+                if repeat:
+                    assert frozen == (requests, f.sent)
+                frozen = requests, set(f.sent)
+
+
 def verify_ambiguous_patch():
     channel = "legends"
     prefix = "articles/" + digest(f"{JOB}/{channel}/1") + "/"
@@ -721,6 +755,7 @@ if __name__ == "__main__":
 
     if sys.argv[1:] == ["ambiguous-image"]:
         verify_ambiguous_image()
+        verify_partial_feature_decisions()
         assert not forbidden
         print("ambiguous image stopped")
         sys.exit(0)
