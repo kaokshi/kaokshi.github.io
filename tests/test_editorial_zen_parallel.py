@@ -246,6 +246,15 @@ def verify_batches(Fixture, job, channels):
             with unittest.TestCase().assertRaisesRegex(CoreBlocked, "batch_approval_changed"):
                 p.run()
         root = "private-batches/" + digest(articles["science"]) + "/"
+        for name, changes in (
+                ("manifest.json", {"title_sha256": "0" * 64}),
+                ("manifest.json", {"editorial_attempts": True}),
+                ("manifest.json", {"chars_without_spaces": 0}),
+                ("rss-article.json", {"publication_authorized": 0})):
+            changed = {**json.loads(f.store.data[root + name]), **changes}
+            with patch.dict(f.store.data, {root + name: json.dumps(changed).encode()}):
+                assert p.run()[articles["science"]] == "shared_stop:unverified"
+            assert before == (f.store.data, p.claims, p.headroom)
         original = f.store.data[root + "dzen-upload.zip"]
         f.store.data[root + "dzen-upload.zip"] = b"changed"
         assert p.run()[articles["science"]] == "shared_stop:unverified"

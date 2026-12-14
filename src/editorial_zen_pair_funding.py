@@ -1,6 +1,7 @@
 """Pure private reconciliation. No HTTP, API keys, dispatch, or account mutations."""
 from dataclasses import dataclass
-from decimal import Decimal, localcontext
+from datetime import date
+from decimal import Decimal, InvalidOperation, localcontext
 import re
 
 from .editorial_routerai_receipts import decode_evidence
@@ -15,14 +16,18 @@ def _check(value):
         raise CoreBlocked("batch_headroom_unverified")
 
 
+def _success(row):
+    _check(type(row) is dict and "error" not in row and row.get("isError", False) is False)
+    return row
+
+
 def _record(raw):
     _check(type(raw) is bytes and 0 < len(raw) <= 65536)
     try:
         row = decode_evidence(raw, parse_float=Decimal)
-    except (ValueError, RecursionError, TypeError):
+    except (ValueError, RecursionError, TypeError, InvalidOperation):
         raise CoreBlocked("batch_headroom_unverified") from None
-    _check(type(row) is dict and "error" not in row and row.get("isError", False) is False)
-    return row
+    return _success(row)
 
 
 def _rub(value):
@@ -41,6 +46,24 @@ class Exposure:
     evidence_sha256: str
 
 
+_IDENTITY = ("scene", "label", "model", "run", "scope", "base", "commit", "referenceSha256", "maxRub")
+
+
+def _identity(key, row, kind, generations):
+    # Keep amount-only inventories readable. Once provenance is present,
+    # removing part of it must never turn a bill into a matching receipt.
+    if not any(k in row for k in (*_IDENTITY, "generationId", "requestSha256")):
+        return None
+    _check(all(type(row.get(k)) is str and row[k] and row[k] == row[k].strip() for k in _IDENTITY))
+    _check((row["scene"], row["label"]) == (key[:2], key[-1]))
+    if kind == "billing":
+        generation = row.get("generationId")
+        _check(type(generation) is str and generation.strip() == generation
+               and generation and generation not in generations)
+        generations.add(generation)
+    return tuple(row[k] for k in _IDENTITY)
+
+
 def benchmark_exposure(records, expected_pin, external_cap):
     """All financial entries from a complete, pinned 3 x 3 private inventory.
 
@@ -50,18 +73,25 @@ def benchmark_exposure(records, expected_pin, external_cap):
     """
     _check(type(records) is dict and 1 <= len(records) <= 18)
     claims, bills, pins = {}, {}, {}
+    identities, generations, labels, prefixes = {}, set(), set(), set()
     for name, raw in records.items():
         _check(type(name) is str)
         match = re.fullmatch(r"([a-z][1-3]-[A-Z])-(claim|billing)\.json", name)
         _check(match)
         key, kind = match.groups()
+        prefixes.add(key[0])
+        labels.add(key[-1])
+        _check(len(prefixes) == 1 and len(labels) <= 3)
         row = _record(raw)
+        identity = _identity(key, row, kind, generations)
+        _check(identities.setdefault(key, identity) == identity)
         pins[name] = blob_sha(raw)
         if kind == "claim":
             claims[key] = _rub(row.get("quoteRub"))
         else:
             bills[key] = _rub(row.get("quotedRub")), _rub(row.get("costRub"))
-    _check(plan_hash(pins) == expected_pin and set(bills) <= set(claims))
+    _check(type(expected_pin) is str and plan_hash(pins) == expected_pin and set(bills) <= set(claims))
+    _check(len({value is None for value in identities.values()}) == 1)
     with localcontext() as ctx:
         ctx.prec = 64
         spent = held = Decimal(0)
@@ -78,9 +108,7 @@ def benchmark_exposure(records, expected_pin, external_cap):
 
 
 def _fields(data):
-    _check(type(data) is dict and type(data.get("key_limit_rub")) is dict
-           and "error" not in data and data.get("isError", False) is False)
-    mirror = data["key_limit_rub"]
+    mirror = _success(_success(data).get("key_limit_rub"))
     return tuple(_rub(x) for x in (data.get("balance_rub"), mirror.get("limit_rub"),
                                     mirror.get("limit_remaining_rub"), mirror.get("usage_rub"),
                                     mirror.get("usage_monthly_rub")))
@@ -92,8 +120,11 @@ def _balance(result):
         text = result["content"]
         _check(type(text) is list and len(text) == 1 and type(text[0]) is dict
                and text[0].get("type") == "text" and type(text[0].get("text")) is str)
-        other = _record(text[0]["text"].encode("utf-8"))
-        _check(data is None or (_fields(data) == _fields(other) and data == other))
+        try:
+            other = _record(text[0]["text"].encode("utf-8"))
+        except UnicodeEncodeError:
+            raise CoreBlocked("batch_headroom_unverified") from None
+        _check("structuredContent" not in result or (_fields(data) == _fields(other) and data == other))
         data = other
     return _fields(data)
 
@@ -110,10 +141,13 @@ def verified_observation(key_raw, credits_raw, mcp_raw, *, day, observed_ms, dai
            and type(day) is str and re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", day)
            and type(exposure.evidence_sha256) is str and re.fullmatch("[0-9a-f]{64}", exposure.evidence_sha256)
            and all(type(v) is Decimal and _rub(v) >= 0 for v in (exposure.settled, exposure.held)))
-    raw_key = _record(key_raw).get("data")
-    credits = _record(credits_raw).get("data")
-    _check(type(raw_key) is dict and type(credits) is dict and raw_key.get("disabled") is False
-           and raw_key.get("limit_reset") == "daily")
+    try:
+        date.fromisoformat(day)
+    except ValueError:
+        raise CoreBlocked("batch_headroom_unverified") from None
+    raw_key = _success(_record(key_raw).get("data"))
+    credits = _success(_record(credits_raw).get("data"))
+    _check(raw_key.get("disabled") is False and raw_key.get("limit_reset") == "daily")
     mirrored = _balance(_record(mcp_raw))
     _check(type(credits.get("credits")) in (int, Decimal) and all(
         type(raw_key.get(k)) in (int, Decimal) for k in ("limit", "limit_remaining", "usage", "usage_monthly")))

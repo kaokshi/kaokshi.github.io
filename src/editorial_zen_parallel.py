@@ -158,14 +158,21 @@ class _PrivateStore:
         word = read("delivery/article.docx")
         require(seal.get("article") == article and seal.get("publication_authorized") is False
                 and isinstance(word, bytes) and digest(word) == seal.get("sha256")
-                and seal.get("images") in (7, 8) and reviews and reviews[0].get("text_sha256") == source
+                and type(seal.get("images")) is int and seal["images"] in (7, 8)
+                and visible and reviews and reviews[0].get("text_sha256") == source
+                and all(type(seal.get(k)) is int and type(reviews[0].get(k)) is int
+                        and seal[k] == reviews[0][k] for k in ("chars_without_spaces", "editorial_attempts"))
+                and reviews[0].get("issues") == [] and reviews[0].get("fact_issues", []) == []
+                and type(reviews[1].get("contact_sheet")) is dict
+                and reviews[1]["contact_sheet"].get("reviewed_set_matches") is True
                 and reviews[1].get("source_markdown_sha256") == source, "batch_seal_invalid")
         rows = [image_record(read(f"accepted/{i}.json")) for i in range(seal["images"])]
         images = [read(f"{channel}/images/image-{i:02d}.jpg") for i in range(len(rows))]
         report = read("quality/" + seal["quality_sha256"] + ".json")
-        proof = preflight(article, word, report, rows, images)
+        proof = preflight(article, word, report, rows, images, title_sha256=seal["title_sha256"])
         cached = checkpoint_record(read("delivery/rss-article.json"), "batch_seal_invalid")
         require(proof["text_sha256"] == visible and digest(report) == seal["quality_sha256"]
+                and cached.get("publication_authorized") is False and type(cached.get("images")) is int
                 and cached == {"article": article, **proof["rss"], "source_docx_sha256": digest(word),
                                "images": len(rows), "asset_namespace": digest(article),
                                "publication_authorized": False}, "batch_seal_invalid")

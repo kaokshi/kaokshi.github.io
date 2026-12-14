@@ -66,6 +66,17 @@ class PrivateRssPreflightTest(unittest.TestCase):
         with self.assertRaisesRegex(PreflightBlocked, "layout_contents_invalid"):
             self.run_preflight()
 
+    def test_title_must_match_its_own_pin_even_with_unchanged_prose(self):
+        doc = Document(io.BytesIO(self.word))
+        pin = digest(doc.paragraphs[0].text)
+        report = json.dumps(self.report).encode()
+        preflight(self.id, self.word, report, self.rows, self.raw_images, title_sha256=pin)
+        doc.paragraphs[0].text = "Changed synthetic title"
+        output = io.BytesIO()
+        doc.save(output)
+        with self.assertRaisesRegex(PreflightBlocked, "article_title_mismatch"):
+            preflight(self.id, output.getvalue(), report, self.rows, self.raw_images, title_sha256=pin)
+
     def test_hash_and_quality_fail_closed(self):
         self.raw_images[0] = b"changed"
         with self.assertRaisesRegex(PreflightBlocked, "image_digest_mismatch"):
