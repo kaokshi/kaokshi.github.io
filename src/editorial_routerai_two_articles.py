@@ -3677,6 +3677,7 @@ def evaluate_channel(channel, spend, save, report, index, path, catalogue, prior
         passing_replay = None
         rejected_base = None
         latest_issues = issues
+        audited_texts = {canonical(article)}
         pinned_replay = (0, revised, article, checks, audit) if selection and selection["attempt"] == 0 else None
         for attempt in range(edit_attempts + 1, 6):
             operation = f"audit-correction-{attempt}"
@@ -3750,6 +3751,18 @@ def evaluate_channel(channel, spend, save, report, index, path, catalogue, prior
                 continue
             require_review_input(findings, operation + "-qa" if paid else None)
             require_subscription(candidate, operation + "-qa")
+            # Compare exactly what the semantic auditor would see. A soft wrap,
+            # a Markdown-only change or a cycle back to an earlier rejected
+            # version is not a fresh correction. Don't retry the same edit.
+            visible = canonical(candidate)
+            if visible in audited_texts and checkpoints.skip_repeated_text_review(
+                    attempt, paid=paid, locked=bool(selection or prose_locked)):
+                status["text_qa"] = "failed"
+                save(f"{channel}/{operation}-qa.json", json_bytes({
+                    **candidate_checks, "issues": ["editorial_audit_text_repeated"],
+                    "canonical_sha256": digest(visible)}))
+                raise UnsafeToTest("qwen_text_or_source_qa_failed")
+            audited_texts.add(visible)
             fresh = audit_text(candidate, operation + "-qa")
             fresh_issues = fresh.get("issues")
             if not isinstance(fresh_issues, list) or any(not isinstance(x, str) for x in fresh_issues):
@@ -4154,8 +4167,10 @@ def evaluate_channel(channel, spend, save, report, index, path, catalogue, prior
                          pictures=(contact_sheet(previews),), reserve=other_images * spend.image_price)
     # Once QA has passed, package-only recovery must reconstruct the original
     # report and verify its paid receipt, not apply a new rule to that report.
-    if (channel == "legends" and checkpoints is not None and active_policy() != "v1"
-            and checkpoints.next_stage != "package"):
+    if ((channel == "legends" or channel in SCIENCE_CHANNELS) and checkpoints is not None
+            and active_policy() != "v1" and checkpoints.next_stage != "package"):
+        # Science uses the same advisory contract as Legends: a valid
+        # disagreement is still advisory, a missing verdict is not.
         review = legends_contact_sheet_response(verdict, len(rows))
     else:
         review = object_response(verdict)

@@ -44,6 +44,9 @@ class ThreeChannelRegression(unittest.TestCase):
     def test_conflicting_patch_keys_stop_both_edit_paths_without_a_new_request(self):
         self.assertEqual(self.run_fixture("ambiguous-patch"), "ambiguous patches stopped")
 
+    def test_repeated_visible_prose_does_not_buy_another_audit(self):
+        self.assertEqual(self.run_fixture("visible-recheck"), "same text stopped")
+
     def test_accepted_third_edit_replays_from_its_exact_original_or_rejected_base(self):
         self.assertEqual(self.run_fixture("correction-base"), "correction bases verified")
 
@@ -625,6 +628,102 @@ def verify_ambiguous_patch():
                     assert frozen == (records, f.sent)
 
 
+def verify_visible_recheck():
+    """Changing the raw Markdown need not change the text sent to the auditor."""
+    from src.editorial_zen_executor import Pause, Session
+
+    def visible(text):
+        return review.canonical(review.parse_article(text))
+
+    step = "audit-correction-2"
+    for channel in CHANNELS:
+        key = f"{JOB}/{channel}/1"
+        prefix = "articles/" + digest(key) + "/"
+        for mode in ("unchanged", "changed", "settled", "mismatch", "pending", "ledger", "later", "cycle"):
+            f = Fixture()
+            before = "Подпишитесь на"
+            after = "Подпишитесь сегодня на" if mode in ("changed", "cycle") else "Подпишитесь\nна"
+            original = article(channel)
+            edited = original.replace(before, after)
+            assert original != edited
+            assert (visible(original) == visible(edited)) == (mode not in ("changed", "cycle"))
+            issues = ["Уточнить призыв."]
+            if mode == "cycle":
+                issues.append("Проверить концовку.")
+                f.replies["audit-correction-3"] = {"patches": [{"before": after, "after": before}]}
+                f.replies["audit-correction-3-qa"] = audit(channel)
+            f.replies["editorial_and_image_plan"] = {**audit(channel), "issues": issues}
+            f.replies[step] = {"patches": [{"before": before, "after": after}]}
+            f.replies[step + "-qa"] = {**audit(channel), "issues": issues[1:]}
+            with ExitStack() as stack:
+                f.install(stack)
+                if mode in ("settled", "mismatch"):
+                    # Simulate an old, completed check, interrupted after selection.
+                    with patch.object(Session, "skip_repeated_text_review", return_value=False), \
+                            patch.object(Session, "approve_visual_plan", side_effect=Pause("interrupted")):
+                        f.run(channel, target="visual_plan")
+                    if mode == "mismatch":
+                        path = prefix + "requests/" + step + "-qa.json"
+                        answer = json.loads(f.store.data[path])
+                        f.store.data[path] = pipeline.json_bytes({**answer, "fingerprint": "0" * 64})
+                    saved = {k: v for k, v in f.store.data.items() if "/requests/" in k or "/inputs/" in k}
+                if mode in ("pending", "ledger", "later"):
+                    # A marker or an outstanding hold must not become a local rejection.
+                    save = Session.evidence
+                    charge = key + "/" + step + "-qa-length-retry"
+
+                    def partial(session, name, data):
+                        save(session, name, data)
+                        if name != f"{channel}/deepseek-{step}.md":
+                            return
+                        if mode == "pending":
+                            f.store.data[prefix + "requests/" + step + "-qa.generation.json"] = b"pending"
+                        elif mode == "later":
+                            f.store.data[prefix + "requests/audit-correction-4.claudy-before.json"] = b"pending"
+                        elif not f.cloud.access(lambda c: c.checked_spend(charge)):
+                            f.cloud.access(lambda c: c.reserve_call(
+                                charge, key, "visual_plan", "required_check", "0.001"), change=True)
+
+                    stack.enter_context(patch.object(Session, "evidence", new=partial))
+                for replay in (False, True):
+                    try:
+                        with patch.object(Session, "approve_visual_plan", side_effect=Pause("verified")) as approve:
+                            f.run(channel, target="visual_plan")
+                    except (core.CoreBlocked, pipeline.UnsafeToTest) as exc:
+                        assert mode not in ("changed", "settled")
+                        if mode == "mismatch":
+                            assert str(exc) == "paid_checkpoint_input_changed", (mode, str(exc))
+                        elif mode in ("pending", "ledger", "later"):
+                            assert str(exc) == "editorial_recheck_history_incomplete", (mode, str(exc))
+                        else:
+                            assert str(exc) == "qwen_text_or_source_qa_failed", (mode, str(exc))
+                            reports = [json.loads(v) for k, v in f.store.data.items()
+                                       if "/reports/" in k and "/audit-correction-" in k and k.endswith("-qa.json")]
+                            assert reports[-1]["issues"] == ["editorial_audit_text_repeated"]
+                            assert reports[-1]["canonical_sha256"] == digest(visible(original))
+                        approve.assert_not_called()
+                        if mode != "mismatch":
+                            assert prefix + "inputs/editorial-selection.json" not in f.store.data
+                    else:
+                        assert mode in ("changed", "settled"), (channel, mode, sorted(f.sent))
+                        approve.assert_called_once()
+                        pin = json.loads(f.store.data[prefix + "inputs/editorial-selection.json"])
+                        assert pin["attempt"] == 2 and pin["text_sha256"] == digest(edited)
+                    expected = {step}
+                    if mode in ("changed", "settled", "mismatch", "cycle"):
+                        expected.add(step + "-qa")
+                    if mode == "cycle":
+                        expected.add("audit-correction-3")
+                    assert {s for _, s in f.sent if s.startswith("audit-correction-")} == expected
+                    assert prefix + "delivery/manifest.json" not in f.store.data
+                    records = {k: v for k, v in f.store.data.items() if "/requests/" in k or "/inputs/" in k}
+                    if mode in ("settled", "mismatch"):
+                        assert records == saved
+                    if replay:
+                        assert frozen == (records, f.sent)
+                    frozen = records, set(f.sent)
+
+
 def verify_correction_base():
     from src.editorial_zen_executor import Pause, Session
 
@@ -1047,6 +1146,12 @@ if __name__ == "__main__":
         verify_closed_pixel_review()
         assert not forbidden
         print("package receipts verified")
+        sys.exit(0)
+
+    if sys.argv[1:] == ["visible-recheck"]:
+        verify_visible_recheck()
+        assert not forbidden
+        print("same text stopped")
         sys.exit(0)
 
     if sys.argv[1:] == ["correction-base"]:
