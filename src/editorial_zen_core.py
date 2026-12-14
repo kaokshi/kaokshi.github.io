@@ -5,6 +5,7 @@ import hashlib
 from datetime import datetime, date, timezone, timedelta
 from decimal import Decimal, InvalidOperation
 import json
+import math
 import os
 from pathlib import Path
 import re
@@ -58,18 +59,33 @@ def _check_spend_article(request_id, article):
         raise CoreBlocked("ledger_operation_mismatch")
 
 
-def _image_phash(row):
+def _validate_image_evidence(row):
     # The producer stores str(imagehash.phash(image)): 64 bits, including
     # leading zeros. Bare int(..., 16) also accepts signs and truncated hashes.
     value = row.get("perceptual_hash") if isinstance(row, dict) else None
     if not isinstance(value, str) or not re.fullmatch(r"[a-fA-F0-9]{16}", value):
         raise ValueError("image_perceptual_hash_invalid")
-    return value
+    for field in ("sha256", "original_sha256"):
+        if not isinstance(row.get(field), str) or not re.fullmatch(r"[a-fA-F0-9]{64}", row[field]):
+            raise ValueError("image_hash_invalid")
+    model = row.get("match_model")
+    if not isinstance(model, str) or not model or model != model.strip():
+        raise ValueError("image_match_model_invalid")
+    # Empty lists are the historical pHash-only format. Other falsey values
+    # are not an empty vector and must not silently disable comparison.
+    vector = row.get("image_embedding")
+    try:
+        valid = isinstance(vector, list) and all(
+            type(x) in (int, float) and math.isfinite(x) for x in vector)
+    except OverflowError:
+        valid = False
+    if not valid:
+        raise ValueError("image_embedding_invalid")
 
 
 def image_evidence(row):
     """The full, immutable registration shared by admission and recovery."""
-    _image_phash(row)
+    _validate_image_evidence(row)
     fields = ("sha256", "original_sha256", "perceptual_hash", "match_model", "image_embedding")
     return json.dumps({key: row[key] for key in fields}, sort_keys=True)
 
@@ -400,14 +416,17 @@ class Core:
                 # or silently rebuild its evidence during a new registration.
                 for (raw,) in self.db.execute("SELECT evidence FROM images"):
                     saved = json.loads(raw)
-                    phash = _image_phash(saved)
-                    hashes.extend(((saved["sha256"], phash), (saved["original_sha256"], phash)))
+                    _validate_image_evidence(saved)
+                    # Compare hex values case-insensitively without rewriting
+                    # the original spelling of a frozen checkpoint.
+                    hashes.extend((saved[key].lower(), saved["perceptual_hash"])
+                                  for key in ("sha256", "original_sha256"))
                     if saved["match_model"] == row["match_model"]:
                         vectors.append(saved["image_embedding"])
-            except (ValueError, KeyError, TypeError, RecursionError):
+                reason = duplicate_reason(row["sha256"].lower(), row["original_sha256"].lower(),
+                                          row["perceptual_hash"], row["image_embedding"], hashes, vectors)
+            except (ValueError, KeyError, TypeError, RecursionError, OverflowError):
                 raise CoreBlocked("image_evidence_invalid") from None
-            reason = duplicate_reason(row["sha256"], row["original_sha256"], row["perceptual_hash"],
-                                      row["image_embedding"], hashes, vectors)
             if reason:
                 raise CoreBlocked(reason)
             self.db.execute("INSERT INTO images VALUES (?, ?, ?)", (article, slot, encoded))

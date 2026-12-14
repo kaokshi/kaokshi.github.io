@@ -1606,6 +1606,18 @@ class ExecutorTest(unittest.TestCase):
         self.assertEqual(self.store.data, before)
         self.assertEqual(self.calls, [])
 
+    def test_identical_but_invalid_image_metadata_is_not_a_valid_resume(self):
+        reader, row, _ = self._concurrent_image()
+        before = dict(self.store.data)
+        for key, value in (("original_sha256", "not-a-hash"), ("match_model", ""),
+                           ("image_embedding", {}), ("image_embedding", [True, False])):
+            broken = {**row, key: value}
+            evidence = json.dumps({k: v for k, v in broken.items() if k != "file"}, sort_keys=True)
+            with self.subTest(key=key), self.assertRaisesRegex(CoreBlocked, "accepted_image_immutable"):
+                reader._verify_image_row(0, broken, evidence)
+        self.assertEqual(self.store.data, before)
+        self.assertEqual(self.calls, [])
+
     def test_accepted_marker_without_registration_is_not_an_unfilled_image_slot(self):
         session = Session(self.cloud, self.article)
         session.save("accepted/0.json", b"{}")
