@@ -32,6 +32,42 @@ def records(urls, domains, status="accessible", text="Source body " * 120):
 
 
 class ScienceCatalogueTest(unittest.TestCase):
+    def test_tides_selects_independent_visible_lunar_explanation(self):
+        from src.editorial_science_catalogue import SOURCES
+        entry = next(row for row in SOURCES if row["url"] == "https://oceanservice.noaa.gov/facts/tides.html")
+        self.assertEqual(entry["confirm"], "https://science.nasa.gov/moon/tides/")
+        primary = page("Tides", "", "Tides are caused by the gravitational pull of the moon. " * 12)
+        second = page("Lunar tides", "", "The Moon’s gravity drives ocean tides on Earth. " * 13)
+        with patch("src.editorial_review.request", side_effect=[primary, second]) as read:
+            found = build_candidates(DOMAINS, [entry], photos=lambda q: [{}, {}])
+        self.assertEqual([r["sources"] for r in found], [[entry["url"], entry["confirm"]]])
+        self.assertEqual(read.call_count, 2)
+
+    def test_tides_rejects_incidental_mentions_before_photos_or_paid_work(self):
+        from src.editorial_review import WRITER_EXCERPT
+        from src.editorial_science_catalogue import SOURCES
+        entry = next(row for row in SOURCES if row["url"] == "https://oceanservice.noaa.gov/facts/tides.html")
+        primary = page("Tides", "", "Lunar tides are driven by the gravitational pull of the Moon. " * 12)
+        cause = "The Moon's gravity drives ocean tides. "
+        edge = "Tides are caused by gravitational pull of the moon"
+        for body in ("Low tides expose reefs. Sunlight causes bleaching. " * 16,
+                     "Moon. Gravity. Causes of damage to coral. Low tides. " * 14,
+                     "Tides are not caused by the gravitational pull of the moon. " * 12,
+                     "The Moon’s gravity drives no tides. " * 16,
+                     "x" * (WRITER_EXCERPT - len(edge) - 1) + " " + edge + "light.",
+                     "Bleaching. " * WRITER_EXCERPT + cause,
+                     "Reefs. " * 85 + "<span hidden>" + cause + "</span>"):
+            unrelated = page("Tides", "", body)
+            for pages in ([primary, unrelated], [unrelated, primary]):
+                with (self.subTest(body=body[:20]), patch("src.editorial_review.request", side_effect=pages),
+                      patch("src.editorial_science_catalogue.commons_photos", side_effect=AssertionError("photos"))):
+                    ask = Mock(side_effect=AssertionError("paid angle"))
+                    store = Mock(side_effect=AssertionError("write"))
+                    result = refresh_catalogue(DOMAINS, token="fixture", source_list=[entry], ask=ask, open_store=store)
+                    self.assertEqual(result["candidates"], 0)
+                    ask.assert_not_called()
+                    store.assert_not_called()
+
     def test_hidden_source_text_cannot_supply_a_new_record_or_a_catalogue_angle(self):
         entry = {"url": "https://science.nasa.gov/synthetic/a", "confirm": "https://www.nps.gov/other",
                  "query": "synthetic", "title": "Approved fallback"}

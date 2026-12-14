@@ -23,11 +23,21 @@ from .editorial_commons_images import asset_url_ok
 from .editorial_http import Blocked, ProviderError, request
 from .editorial_images import commons_photos
 from .editorial_memory import digest
-from .editorial_review import ExtractSource, distinct_science_bodies, source_reader, sources
+from .editorial_review import ExtractSource, WRITER_EXCERPT, distinct_science_bodies, source_reader, sources
 from .editorial_routerai_two_articles import photo_queries
 
 DOMAINS = "config/editorial_production.json"
 CATALOGUE_PATH = "sources/science.json"
+
+# New catalogue entries only. Never change a saved order's prompt or records.
+TIDES_PAGE = "https://oceanservice.noaa.gov/facts/tides.html"
+# Both approved pages explain lunar gravity in the author's *visible* excerpt.
+# Fail closed on moved/rewritten content; this is a topic guard, not fact QA.
+_TIDE_CAUSE = re.compile(
+    r"\btides?\s+(?:are|is)\s+(?:caused|driven)\s+by\s+(?:the\s+)?gravitational pull of (?:the )?moon\b"
+    r"|\bmoon['’]s (?:gravity|gravitational pull) (?:drives|causes)\s+(?:earth['’]s\s+)?(?:ocean\s+)?tides?\b",
+    re.I,
+)
 
 # Primary sources already approved for the science channel. Each entry names
 # the publisher page that carries the topic and the second page that confirms
@@ -63,8 +73,8 @@ SOURCES = (
      "subject": "Tectonic plates",
      "query": "plate tectonic boundary continent"},
     {"title": "Tides",
-     "url": "https://oceanservice.noaa.gov/facts/tides.html",
-     "confirm": "https://oceanservice.noaa.gov/facts/coral_bleach.html",
+     "url": TIDES_PAGE,
+     "confirm": "https://science.nasa.gov/moon/tides/",
      "subject": "Tide",
      "query": "tide ocean shore water level"},
     {"title": "Earth Observatory",
@@ -225,6 +235,9 @@ def build_candidates(domains, source_list=SOURCES, photos=photo_candidates, fetc
         if (not isinstance(records, list) or len(records) != len(urls)
                 or any(not isinstance(row, dict) or row.get("status") != "accessible" for row in records)
                 or [row.get("url") for row in records] != urls or not distinct_science_bodies(records)):
+            continue
+        if entry["url"] == TIDES_PAGE and not all(
+                (match := _TIDE_CAUSE.search(row["text"])) and match.end() <= WRITER_EXCERPT for row in records):
             continue
         try:
             raw = reader(entry["url"]) if reader else fetch_page(entry["url"], domains)
