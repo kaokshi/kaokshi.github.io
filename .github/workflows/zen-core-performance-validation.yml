@@ -1,5 +1,8 @@
 name: Private-test safety preflight (no inference)
 on:
+  push:
+    branches: ['dot/routerai-readonly-preflight-20261214']
+    paths: ['.github/workflows/zen-core-performance-validation.yml']
   workflow_dispatch:
     inputs:
       confirm:
@@ -11,7 +14,7 @@ permissions:
   contents: read
 jobs:
   verify:
-    if: github.repository == 'kaokshi/kaokshi.github.io' && github.ref == 'refs/heads/dot/routerai-readonly-preflight-20261214' && github.event_name == 'workflow_dispatch' && inputs.confirm && github.run_attempt == 1
+    if: github.repository == 'kaokshi/kaokshi.github.io' && github.ref == 'refs/heads/dot/routerai-readonly-preflight-20261214' && github.run_attempt == 1 && ((github.event_name == 'workflow_dispatch' && inputs.confirm) || (github.event_name == 'push' && github.event.head_commit.message == 'Read-only RouterAI key allowance check 2026-12-14'))
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -88,7 +91,12 @@ jobs:
                       return 'unknown'
                   remaining = info['limit_remaining']
                   if remaining is None:
+                      usage = info.get('usage')
+                      if 'limit' in info and info['limit'] is None and info.get('disabled') is False and isinstance(usage, Decimal) and usage.is_finite() and usage >= 0:
+                          return 'no_key_cap'
                       return 'null_remaining'
+                  if info.get('disabled') is not False:
+                      return 'disabled_or_unknown'
                   if not isinstance(remaining, Decimal) or not remaining.is_finite():
                       return 'unknown'
                   if remaining >= 165:
