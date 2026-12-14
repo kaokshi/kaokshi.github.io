@@ -559,7 +559,12 @@ def review_sources(film, fetch=sources, *, registry=None, prefetched=()):
             and _publisher(row) and _mentions(row["text"], [title])]
 
 
-def evidence(plan, rights_registry, resolver=movie_sources, fetch=None, *, require_review_sources=0):
+# Editorial evidence uses the first document (credits), never the optional
+# Wikipedia plot. Detailed plots still need two independent approved sources.
+_film_metadata = partial(movie_sources, include_plot=False)
+
+
+def evidence(plan, rights_registry, resolver=_film_metadata, fetch=None, *, require_review_sources=0):
     film_title, year = plan.get("film_title"), plan.get("year")
     if (not isinstance(film_title, str) or not 2 <= len(film_title.strip()) <= 100
             or type(year) != int
