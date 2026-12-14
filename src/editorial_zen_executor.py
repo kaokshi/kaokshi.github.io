@@ -591,6 +591,43 @@ class MeteredRouter(Spend):
         return answer
 
 
+def delivery_feed(article, channel, word, rows, cached):
+    """Derive the private feed from the exact DOCX, including on interrupted assembly."""
+    from zipfile import BadZipFile
+    from .editorial_rss_body import rss_article
+
+    def unique_fields(pairs):
+        record = dict(pairs)
+        if len(record) != len(pairs):
+            raise ValueError("duplicate_field")
+        return record
+
+    namespace = digest(article)
+    if cached is not None:
+        try:
+            previous = json.loads(cached, object_pairs_hook=unique_fields)
+        except (ValueError, TypeError, RecursionError):
+            raise CoreBlocked("delivery_feed_conflict") from None
+        if (not isinstance(previous, dict) or type(previous.get("images")) is not int
+                or previous.get("publication_authorized") is not False):
+            raise CoreBlocked("delivery_feed_conflict")
+        # Early exports used channel-relative assets. Verify that exact layout
+        # rather than normalizing arbitrary paths or replacing a pinned record.
+        if "asset_namespace" not in previous:
+            namespace = None
+    try:
+        feed = rss_article(word, len(rows), channel, rows, namespace=namespace)
+    except (OSError, ValueError, BadZipFile, KeyError) as exc:
+        raise CoreBlocked("rss_body_packaging_failed") from exc
+    result = {"article": article, **feed, "source_docx_sha256": digest(word), "images": len(rows)}
+    if namespace is not None:
+        result["asset_namespace"] = namespace
+    result["publication_authorized"] = False
+    if cached is not None and previous != result:
+        raise CoreBlocked("delivery_feed_conflict")
+    return result
+
+
 class Session:
     def __init__(self, core, article, *, target=None, guard=None, account=None):
         self.core, self.article, self.target = core, article, target
@@ -1054,6 +1091,9 @@ class Session:
         if not split_cta(article["sections"][-1]["paragraphs"][-1], self.channel, url):
             raise CoreBlocked("article_subscription_link_missing")
         existing = self.read("delivery/article.docx")
+        cached = self.read("delivery/rss-article.json")
+        if cached is not None and existing is None:
+            raise CoreBlocked("delivery_feed_conflict")
         normalized_hash = digest(canonical(article))
         if existing is None:
             report = self.quality_report
@@ -1070,31 +1110,15 @@ class Session:
                 except (OSError, ValueError) as exc:
                     raise CoreBlocked("docx_packaging_failed") from exc
             self.save("delivery/article.docx", existing)
+        feed = delivery_feed(self.article, self.channel, existing, rows, cached)
         if self.read("delivery/dzen-upload.zip") is None:
             try:
                 upload = dzen_upload_zip(existing, rows, image_folder)
             except (OSError, ValueError) as exc:
                 raise CoreBlocked("dzen_upload_packaging_failed") from exc
             self.save("delivery/dzen-upload.zip", upload)
-        # The RSS feed must carry the whole article, images included, so the
-        # same verified package also yields the feed body and its asset list.
-        # Assets live under this article's own namespace: two articles of the
-        # same channel both use image-00.jpg..image-06.jpg names, and a shared
-        # per-channel folder would let one article overwrite another's images.
-        if self.read("delivery/rss-article.json") is None:
-            from .editorial_rss_body import rss_article
-            try:
-                feed = rss_article(existing, len(rows), self.channel, rows,
-                                   namespace=digest(self.article))
-            except (OSError, ValueError) as exc:
-                raise CoreBlocked("rss_body_packaging_failed") from exc
-            self.save("delivery/rss-article.json", json_bytes({
-                "article": self.article, "body_html": feed["body_html"],
-                "image_paths": feed["image_paths"], "image_files": feed["image_files"],
-                "source_docx_sha256": digest(existing), "images": len(rows),
-                "asset_namespace": digest(self.article),
-                "publication_authorized": False,
-            }))
+        if cached is None:
+            self.save("delivery/rss-article.json", json_bytes(feed))
         manifest = {
             "article": self.article, "sha256": digest(existing), "images": len(rows),
             "chars_without_spaces": checks["chars_without_spaces"],
