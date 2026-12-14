@@ -8,6 +8,12 @@ import json
 from .editorial_zen_core import STAGES, amount
 
 
+def _uninterrupted(job):
+    # A transition back to automatic mode cannot recover how long a
+    # reviewer held the article. Use the same rule on both sides of the ETA.
+    return job.get("mode") == "autonomous" and not job.get("modeRevision")
+
+
 def estimates(core, snapshot, job_id, now):
     pending = defaultdict(Decimal)
     profiles = {}
@@ -43,7 +49,7 @@ def estimates(core, snapshot, job_id, now):
         # affect the hash. Manual pauses are not autonomous processing time.
         if job["id"] == job_id or profiles.get(job["id"]) != profiles[job_id]:
             continue
-        timed = job.get("mode") == "autonomous" and not job.get("modeRevision")
+        timed = _uninterrupted(job)
         for article in job["articles"]:
             key = article["id"]
             stages = article["stages"]
@@ -75,7 +81,7 @@ def estimates(core, snapshot, job_id, now):
             row["typicalRub"] = format(typical, "f")
             row["highCost"] = amount(article["meteredRub"]) > 2 * typical
             if (0 < passed < len(STAGES) and article["stages"][passed]["status"] == "not_started"
-                    and key not in pending and job["mode"] == "autonomous"):
+                    and key not in pending and _uninterrupted(job)):
                 times = [ts[-1] - ts[passed-1] for _, ts in history
                          if len(ts) == len(STAGES) and all(type(t) is int for t in ts)
                          and ts == sorted(ts) and ts[-1] > ts[passed-1]]
