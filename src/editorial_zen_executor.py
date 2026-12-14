@@ -287,6 +287,37 @@ class MeteredRouter(Spend):
         if use_seedream and self.image_quote <= 0:
             raise CoreBlocked("seedream_price_unverified")
 
+    def _settled_legends_gallery_replay(self):
+        # Decide only whether the archive can wait. The normal replay still
+        # reconstructs and authenticates the ordered contact sheet and its QA.
+        session = self.session
+        settled = session.settled_legends_contact
+        role = "visual_plan" if "visual_plan" in self.models else "brain"
+        if settled is None or self.providers.get(role) == "claudy":
+            return False
+        key = "requests/article_visual_review"
+        raw = session.read(key + ".json")
+        if not isinstance(raw, bytes) or len(raw) > 128_000:
+            return False
+        receipt = session.read(key + ".generation.json")
+        try:
+            reply = checkpoint_record(raw, "package_receipt_invalid")
+            # Legacy replies without a digest still replay via the usual path.
+            if "schema" not in reply or not verified_reply(
+                    reply, receipt, session.article + "/article_visual_review",
+                    self.models[role], reply.get("fingerprint")):
+                return False
+            answer = reply["answer"]
+            choices = answer["choices"]
+            if not isinstance(choices, list) or len(choices) != 1 or choices[0]["finish_reason"] != "stop":
+                return False  # A truncated first response can require another paid check.
+            body = choices[0]["message"]["content"]
+            actual, main, reserve = map(money, settled)
+            return (isinstance(body, str) and bool(body.strip())
+                    and main + reserve == actual == money(recorded_cost(raw, answer["usage"])))
+        except (ValueError, UnsafeToTest, KeyError, TypeError, ArithmeticError, RecursionError):
+            return False
+
     def _unused_lost_reply(self, step):
         # Only the pre-existing owner-closed paths can be skipped, never
         # evidence used for this package. No such operation enters the replay map.
@@ -942,9 +973,21 @@ class Session:
         self.account_lane = None
         self.guard = guard
         self.account = account
+        self.settled_legends_contact = None
+
         def initial_state(ledger):
             plan, stage = ledger.article_work(article)
             media = dict(ledger.db.execute("SELECT slot,evidence FROM images WHERE article=?", (article,)))
+            if (stage == "qa" and article.split("/")[1] == "legends" and len(media) in (7, 8)
+                    and set(media) == set(range(len(media)))):
+                operation = article + "/article_visual_review"
+                settled = ledger.db.execute(
+                    "SELECT actual, main, reserve FROM spend WHERE id=? AND article=? AND stage='qa' "
+                    "AND reason='required_check' AND slot IS NULL AND actual IS NOT NULL "
+                    "AND NOT EXISTS (SELECT 1 FROM spend WHERE id=?)",
+                    (operation, article, operation + ROUTERAI_LENGTH_RETRY_SUFFIX)).fetchone()
+                if settled is not None:
+                    self.settled_legends_contact = tuple(settled)
             return plan, stage, media
         self.plan, self.next_stage, self.registered_images = core.access(initial_state)
         self.channel = article.split("/")[1]
@@ -1058,6 +1101,11 @@ class Session:
         if selection is not None and not has_history:
             raise CoreBlocked("paid_history_snapshot_missing")
         present = self._request_inventory()
+        if self.settled_legends_contact is not None:
+            contact = "requests/article_visual_review"
+            related = present.intersection(request_artifact_names("article_visual_review"))
+            if contact + ".json" not in related or not related <= {contact + ".json", contact + ".generation.json"}:
+                self.settled_legends_contact = None
         if self.next_stage == "package":
             self.package_requests = frozenset(present)
         if selection is not None and self.next_stage in {"images", "qa", "package"}:
@@ -2060,9 +2108,10 @@ def execute(core, article, token, *, target=None, transport=call, balance=credit
             with measure("article_archive"):
                 return archive(path)
 
-        # Only the no-new-payment package path: the router has checked a
-        # complete registered gallery and has pinned its paid replies.
-        deferred = session.channel == "legends" and raw is not None and router.package_only
+        # Keep fresh QA eager. Only a complete Legends gallery with a saved
+        # and settled check (or a proof-only package) can wait on the archive.
+        deferred = (session.channel == "legends" and raw is not None
+                    and (router.package_only or router._settled_legends_gallery_replay()))
         if not deferred:
             titles, prose, photos = read_archive()
         if session.channel == "cinema":
