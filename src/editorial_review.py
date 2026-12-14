@@ -80,8 +80,8 @@ EXCEPTION_RULE = (
     "В этом случае после статьи добавь одну служебную строку "
     "<!-- length_exception_reason: конкретная причина -->. Строка в текст статьи не входит. "
 )
-STRUCTURE_RULES = (
-    "Строго 6–7 смысловых разделов с отдельными жирными заголовками **такого вида** "
+SECTION_REQUIREMENTS = (
+    "смысловых разделов с отдельными жирными заголовками **такого вида** "
     "и коротким вступлением перед первым разделом (без заголовка). "
     "Каждый заголовок раздела обязан сопровождаться сразу следующей за ним иллюстрацией; "
     "отдельная лучшая обложка идёт сразу после оглавления и перед вступлением. "
@@ -91,7 +91,9 @@ STRUCTURE_RULES = (
     "В исходном тексте абзацы отделяй пустой строкой только для разбора структуры. "
     "Закончи естественным призывом подписаться. "
 )
-RULES = LENGTH_RULE + EXCEPTION_RULE + STRUCTURE_RULES + "Кроме строки обоснования объёма возвращай только текст статьи."
+STRUCTURE_RULES = "Строго 6–7 " + SECTION_REQUIREMENTS
+ARTICLE_REPLY = "Кроме строки обоснования объёма возвращай только текст статьи."
+RULES = LENGTH_RULE + EXCEPTION_RULE + STRUCTURE_RULES + ARTICLE_REPLY
 STRICT_RULES = LENGTH_RULE + STRUCTURE_RULES + "Возвращай только текст статьи."
 
 # Owner rule of 2026-11-29 (length policy v2). The v1 strings above must stay
@@ -108,15 +110,19 @@ EXCEPTION_RULE_V2 = (
 )
 
 
+def v3_requirements(*, six_sections=False):
+    """Article constraints, independent of the response format requested from a role."""
+    structure = "Ровно шесть " + SECTION_REQUIREMENTS if six_sections else STRUCTURE_RULES
+    return (LENGTH_RULE_V2.replace("4000–6000", "3000–6000")
+            + EXCEPTION_RULE_V2.replace("6001–6500", "6001–7000") + structure)
+
+
 def rules():
     if active_policy() == "v1":
         return RULES
     if active_policy() == "v3":
-        return (LENGTH_RULE_V2.replace("4000–6000", "3000–6000")
-                + EXCEPTION_RULE_V2.replace("6001–6500", "6001–7000") + STRUCTURE_RULES
-                + "Кроме строки обоснования объёма возвращай только текст статьи.")
-    return (LENGTH_RULE_V2 + EXCEPTION_RULE_V2 + STRUCTURE_RULES
-            + "Кроме строки обоснования объёма возвращай только текст статьи.")
+        return v3_requirements() + ARTICLE_REPLY
+    return LENGTH_RULE_V2 + EXCEPTION_RULE_V2 + STRUCTURE_RULES + ARTICLE_REPLY
 
 
 def strict_rules():

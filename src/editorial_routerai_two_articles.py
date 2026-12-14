@@ -2407,16 +2407,28 @@ def resolve_cinema_plan(plan, options):
 
 def pinned_editorial_patch_contract(checkpoints):
     key = "inputs/editorial-patch-contract.json"
-    contract = json_bytes({"schema": "zen-core/editorial-patch-v1"})
+    contracts = {n: json_bytes({"schema": f"zen-core/editorial-patch-v{n}"}) for n in (1, 2)}
+    version = 2 if active_policy() == "v3" else 1
     saved = checkpoints.read(key)
     if saved is not None:
-        if saved != contract:
-            raise UnsafeToTest("editorial_patch_contract_invalid")
-        return True
-    if has_request_marker(checkpoints, "plan"):
-        return False
-    checkpoints.save(key, contract)
-    return True
+        for pinned, contract in contracts.items():
+            if saved == contract and pinned <= version:
+                return pinned
+        raise UnsafeToTest("editorial_patch_contract_invalid")
+    if has_request_marker(checkpoints):
+        return 0
+    checkpoints.save(key, contracts[version])
+    return version
+
+
+def editorial_prompt_rules(strict, patch_contract):
+    """Keep the exact original instructions for pre-contract and v1 replays."""
+    if patch_contract == 2:
+        requirements = editorial_review.v3_requirements(six_sections=True)
+        return (requirements + editorial_review.ARTICLE_REPLY,
+                "Требования к статье после применения правок: " + requirements.rstrip())
+    original = (policy_strict_rules() if strict else policy_rules()) + " Ровно шесть разделов."
+    return original, original
 
 
 EDITORIAL_PATCH_INSTRUCTION = (
@@ -2858,7 +2870,7 @@ def evaluate_channel(channel, spend, save, report, index, path, catalogue, prior
     science_templates = (pinned_science_templates(checkpoints)
                          if channel in SCIENCE_CHANNELS and not resume else None)
     strict_title_contract = pinned_title_contract(checkpoints)
-    patch_contract = bool(checkpoints and not resume and pinned_editorial_patch_contract(checkpoints))
+    patch_contract = pinned_editorial_patch_contract(checkpoints) if checkpoints and not resume else 0
     cinema_review_contract = channel in CINEMA_CHANNELS and strict_title_contract
     if (channel in CINEMA_CHANNELS and checkpoints and not strict_title_contract and
             (cinema_source_version(checkpoints) or checkpoints.read(CINEMA_REVIEW_OPTIONS) is not None)):
@@ -3051,7 +3063,8 @@ def evaluate_channel(channel, spend, save, report, index, path, catalogue, prior
     evidence = ("\n\n".join(f"S{i} {row['url']}\n{row['text'][:editorial_review.CINEMA_WRITER_EXCERPT]}"
                             for i, row in enumerate(records[:editorial_review.WRITER_SOURCES], 1))
                 if cinema_source_contract else source_context(records))
-    rules = f"{policy_strict_rules() if checkpoints else policy_rules()} Ровно шесть разделов. Упомяни «{name}» в финальном призыве. {mode}"
+    full_rules, correction_rules = editorial_prompt_rules(bool(checkpoints), patch_contract)
+    common_rules = f" Упомяни «{name}» в финальном призыве. {mode}"
     facts = ("Подтверждай утверждения только предоставленными первичными материалами. "
              "Не вставляй URL в текст и не добавляй непроверяемых чисел.\n" + evidence
              if records else "Поддерживай рамку художественного вымысла.")
@@ -3060,11 +3073,13 @@ def evaluate_channel(channel, spend, save, report, index, path, catalogue, prior
                  "описания сцен в редакционных источниках. Не заимствуй их оценки и формулировки. "
                  "Не вставляй URL и не раскрывай развязку для обзора без спойлеров.\n" + evidence)
     if reader_headings:
-        rules += editorial_review.READER_HEADING_RULE
+        common_rules += editorial_review.READER_HEADING_RULE
     if reader_headings == 3:
-        rules += editorial_review.READER_PARAGRAPH_RULE
+        common_rules += editorial_review.READER_PARAGRAPH_RULE
     if cinema_source_contract >= 2 or marker_cleanup:
-        rules += " В тексте оставь только заголовки и абзацы. Не вставляй обозначения будущих иллюстраций."
+        common_rules += " В тексте оставь только заголовки и абзацы. Не вставляй обозначения будущих иллюстраций."
+    rules = full_rules + common_rules
+    correction_rules += common_rules
     report["stage"] = channel + "/draft"
     draft = resume["draft"] if resume else spend.chat(channel, "draft", "draft", (
         f"Напиши полную самостоятельную статью. {rules}\nТема: {title}\n"
@@ -3111,7 +3126,7 @@ def evaluate_channel(channel, spend, save, report, index, path, catalogue, prior
             candidate = spend.chat(channel, f"edit-correction-{attempt}", "edit", (
                 "Исправь перечисленные проблемы. "
                 + (EDITORIAL_PATCH_INSTRUCTION if patch_contract else "Верни статью целиком. ")
-                + f"{rules}\n{facts}\n"
+                + f"{correction_rules}\n{facts}\n"
                 f"Проблемы: {issues_to_fix}\nСтатья:\n{revised}" + title_requirement
             ), 8000, reserve=reserve)
             if patch_contract:
@@ -3244,7 +3259,7 @@ def evaluate_channel(channel, spend, save, report, index, path, catalogue, prior
                     version, canonical(article), audit, records) if records else ([], []))
                 prompt = ("Исправь только обнаруженные проблемы. Сохрани подтверждённые факты. "
                           + (EDITORIAL_PATCH_INSTRUCTION if patch_contract else "Верни всю статью. ")
-                          + f"{rules}\n{facts}\n"
+                          + f"{correction_rules}\n{facts}\n"
                           f"Проблемы: {issues + replay_facts}\nВерсия:\n{revised}" + title_requirement)
                 if len(versions) == 1 or matches is None or matches(operation, "edit", prompt, 8000):
                     break

@@ -217,6 +217,57 @@ class TwoArticleTest(unittest.TestCase):
         stored["requests/plan.json"] = b"synthetic paid plan"
         self.assertTrue(two.pinned_editorial_patch_contract(checkpoint))
 
+    def test_patch_response_rules_are_pinned_before_requests_only_for_new_orders(self):
+        key = "inputs/editorial-patch-contract.json"
+        stored = {}
+        checkpoint = Mock()
+        checkpoint.read.side_effect = stored.get
+        checkpoint.save.side_effect = stored.__setitem__
+        with length_policy("v3"):
+            for step in ("draft-length-retry.claudy-settlement", "edit.generation", "editorial_and_image_plan"):
+                stored.clear()
+                stored["requests/" + step + ".json"] = b"partial"
+                self.assertEqual(two.pinned_editorial_patch_contract(checkpoint), 0)
+                checkpoint.save.assert_not_called()
+            stored.clear()
+            self.assertEqual(two.pinned_editorial_patch_contract(checkpoint), 2)
+            v2 = two.json_bytes({"schema": "zen-core/editorial-patch-v2"})
+            checkpoint.save.assert_called_once_with(key, v2)
+            stored["requests/plan.json"] = b"planned"
+            self.assertEqual(two.pinned_editorial_patch_contract(checkpoint), 2)
+            stored[key] = two.json_bytes({"schema": "zen-core/editorial-patch-v1"})
+            self.assertEqual(two.pinned_editorial_patch_contract(checkpoint), 1)
+            stored[key] = b"{}"
+            with self.assertRaisesRegex(two.UnsafeToTest, "editorial_patch_contract_invalid"):
+                two.pinned_editorial_patch_contract(checkpoint)
+            checkpoint.save.assert_called_once()
+        for policy in ("v1", "v2"):
+            with length_policy(policy):
+                stored.clear()
+                self.assertEqual(two.pinned_editorial_patch_contract(checkpoint), 1)
+                stored[key] = v2
+                with self.assertRaisesRegex(two.UnsafeToTest, "editorial_patch_contract_invalid"):
+                    two.pinned_editorial_patch_contract(checkpoint)
+
+    def test_fresh_patches_do_not_ask_for_a_whole_article_or_a_seventh_section(self):
+        with length_policy("v3"):
+            full, corrections = two.editorial_prompt_rules(True, 2)
+            for request in (full, corrections):
+                self.assertIn("Ровно шесть смысловых разделов", request)
+                self.assertNotIn("6–7", request)
+                for requirement in ("3000–6000", "6001–7000", "length_exception_reason"):
+                    self.assertIn(requirement, request)
+            self.assertIn("возвращай только текст статьи", full)
+            prompt = two.EDITORIAL_PATCH_INSTRUCTION + corrections
+            self.assertIn("Верни только JSON с массивом patches", prompt)
+            self.assertNotIn("возвращай только текст статьи", prompt)
+        for policy in ("v1", "v2", "v3"):
+            with length_policy(policy):
+                for strict in (False, True):
+                    old = (two.policy_strict_rules() if strict else two.policy_rules()) + " Ровно шесть разделов."
+                    for contract in (0, 1):
+                        self.assertEqual(two.editorial_prompt_rules(strict, contract), (old, old))
+
     def test_new_cinema_order_uses_standard_limit_even_with_length_exception(self):
         structural = {"chars_without_spaces": 6100, "issues": []}
         with length_policy("v3"), patch.object(two, "structural_checks", side_effect=lambda *a: {
