@@ -840,7 +840,30 @@ class CommonsThumbnailTests(unittest.TestCase):
             with self.subTest(change=change):
                 hits, attempts = self.collect([row], {info["url"]: jpg(1)})
                 self.assertEqual(hits, [])
-                self.assertEqual(attempts, [info["thumburl"]])
+                # Invalid fallback metadata leaves a valid preview usable.
+                # A conflict in the page or display URL stops before download.
+                self.assertEqual(attempts, [info["thumburl"]] if "url" in change else [])
+
+    def test_good_jpeg_for_another_file_is_never_tried_or_staged(self):
+        healthy = thumbnail(ONE, 3)
+        good = healthy["imageinfo"][0]["thumburl"]
+        url = thumbnail(ONE, 2)["imageinfo"][0]["thumburl"]
+        for key, value in (
+                ("title", "File:Other.jpg"), ("descriptionurl", "https://commons.wikimedia.org/wiki/File:Other.jpg"),
+                ("thumburl", url.replace("example2.jpg/", "other.jpg/")),
+                ("thumburl", url.replace("px-example2", "px-other")),
+                ("thumburl", url.replace("example2", "%6ft%68er")),
+                ("thumburl", url.replace("example2", "path%2Fexample2")),
+                ("thumburl", url.replace("1440px", "0px")), ("thumburl", url + "#fragment"),
+                ("thumburl", url + "?temporary=yes")):
+            row = thumbnail(ONE, 2)
+            info = row["imageinfo"][0]
+            (row if key == "title" else info)[key] = value
+            with self.subTest(key=key, value=value):
+                hits, attempts = self.collect([row, healthy], {info["thumburl"]: jpg(2), good: jpg(3)})
+                self.assertEqual(attempts, [good])
+                self.assertEqual([(item["source_page"], raw) for item, raw in hits],
+                                 [(healthy["imageinfo"][0]["descriptionurl"], jpg(3))])
 
     def test_only_same_file_well_formed_unicode_and_current_evidence_can_fall_back(self):
         from urllib.parse import quote

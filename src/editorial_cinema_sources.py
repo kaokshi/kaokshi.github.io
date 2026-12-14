@@ -70,6 +70,33 @@ def wikidata_candidates(qids, fetch):
     return result
 
 
+def _matching_primary(hit):
+    """A valid JPEG can belong to a different file than the search metadata."""
+    try:
+        source, asset = map(urlsplit, (hit["source_page"], hit["asset_url"]))
+        if (source.hostname != "commons.wikimedia.org" or asset.hostname != "upload.wikimedia.org"
+                or any(url.query or url.fragment for url in (source, asset))):
+            return False
+        title = hit["title"].replace(" ", "_")
+        if unquote(source.path, errors="strict").replace(" ", "_") != "/wiki/" + title:
+            return False
+        filename = title.removeprefix("File:")
+        if not filename or "/" in filename:
+            return False
+        path = unquote(asset.path, errors="strict").replace(" ", "_")
+        root = "/wikipedia/commons/"
+        if not path.startswith(root):
+            # Preserve direct upload routes: no preview may claim this exception.
+            return hit["asset_url"] == hit.get("original_asset_url")
+        name = re.escape(filename)
+        upload = r"[0-9a-f]/[0-9a-f]{2}/" + name
+        if path.startswith(root + "thumb/"):
+            return bool(re.fullmatch(root + "thumb/" + upload + r"/[1-9][0-9]*px-" + name, path))
+        return bool(re.fullmatch(root + upload, path))
+    except ValueError:
+        return False
+
+
 def _matching_original(hit):
     """Only allow the exact Commons upload from which this JPEG preview was derived."""
     original = hit["original_asset_url"]
@@ -134,6 +161,8 @@ def commons_stills(film, fetch):
                 or LICENSES.get(hit["license_claimed"]) != terms):
             continue
         if url in attempted or hit["source_page"] in decoded_pages:
+            continue
+        if url == hit["asset_url"] and not _matching_primary(hit):
             continue
         try:
             check_url(url, COMMONS_DOMAINS)
