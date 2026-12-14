@@ -3,6 +3,7 @@ import base64
 from collections import OrderedDict
 import os
 from contextlib import closing
+from dataclasses import dataclass
 import hashlib
 import json
 import re
@@ -11,6 +12,7 @@ from threading import RLock
 from urllib.error import HTTPError, URLError
 from urllib.parse import quote
 from urllib.request import Request, build_opener
+from weakref import ref
 
 try:
     from .editorial_performance import LocalCheckCache, timed
@@ -96,6 +98,10 @@ class GitHubStore:
             raise CoreBlocked("cloud_repository_not_private")
         return ROOT + "/" + name
 
+    def delegate_request_inventory(self, view, prefixes):
+        """Opt in only if the view maps these request folders to this store unchanged."""
+        return RequestInventory(ref(view), self, self.branch, frozenset(prefixes))
+
     def _metadata(self, name):
         path = self.verified_path(name)
         obj = self.api("/contents/" + path + "?ref=" + quote(self.branch), missing=True)
@@ -138,6 +144,8 @@ class GitHubStore:
                 raise CoreBlocked("cloud_request_inventory_incomplete")
             if item["type"] == "file":
                 names.append(name + item["name"])
+        if require_complete and len(set(names)) != len(names):
+            raise CoreBlocked("cloud_request_inventory_incomplete")
         return names
 
     def folders(self, name):
@@ -237,6 +245,27 @@ class GitHubStore:
                     raise CoreBlocked("cloud_immutable_artifact_conflict") from None
                 sleep(0.5 * (attempt + 1))
         raise CoreBlocked("cloud_storage_busy")
+
+
+@dataclass(frozen=True, slots=True, repr=False)
+class RequestInventory:
+    """Read-only presence evidence, scoped to one view, branch and article set."""
+    _view: ref
+    _source: GitHubStore
+    _branch: str
+    _prefixes: frozenset
+
+    def has_any(self, view, prefix, names):
+        if (not issubclass(type(self._source), GitHubStore) or view is None or self._view() is not view
+                or self._branch != self._source.branch or prefix not in self._prefixes
+                or not re.fullmatch(r"articles/[a-f0-9]{64}/", prefix)
+                or not names or not all(re.fullmatch(r"requests/[a-zA-Z0-9_][a-zA-Z0-9_.-]*\.json", name)
+                                        and ".." not in name for name in names)):
+            raise CoreBlocked("cloud_request_inventory_scope_invalid")
+        # Use the same privacy, exact path and truncation checks as a direct
+        # store. No absence, visibility or bytes survive a lookup here.
+        paths = GitHubStore.list(self._source, prefix + "requests/", require_complete=True)
+        return not set(paths).isdisjoint(prefix + name for name in names)
 
 
 class CloudCore:

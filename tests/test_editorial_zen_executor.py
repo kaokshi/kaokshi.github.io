@@ -2344,6 +2344,75 @@ class ExecutorTest(unittest.TestCase):
                     self.assertRaisesRegex(CoreBlocked, "cloud_repository_not_private"):
                 has_request_marker(session, "plan")
 
+    def test_private_view_probes_only_complete_fresh_scoped_request_metadata(self):
+        from src.editorial_plan_contract import has_request_marker
+        from src.editorial_zen_cloud import REPO, ROOT
+
+        session = self.router().session
+        source = GitHubStore("fixture")
+        private = {"full_name": REPO, "visibility": "private", "private": True}
+        directory = ROOT + "/" + session.prefix + "requests/"
+        view = self.store
+        prefixes = {session.prefix}
+        view.request_inventory = source.delegate_request_inventory(view, prefixes)
+        prefixes.clear()  # the scope is immutable
+        def item(name):
+            return {"type": "file", "name": name, "path": directory + name}
+        other = item("plan-extra.generation.json")
+        followup = item("plan-length-retry.claudy-settlement.json")
+        with patch.object(view, "read", side_effect=AssertionError("unexpected body")), \
+                patch.object(view, "list", side_effect=AssertionError("unverified listing")), \
+                patch.object(view, "write", side_effect=AssertionError("unexpected mutation")), \
+                patch.object(source, "api", side_effect=[private, [other], private, [other, followup],
+                                                        {**private, "private": False}]) as api:
+            self.assertFalse(has_request_marker(session))
+            self.assertTrue(session.has_request_artifacts(iter(["requests/plan-length-retry.claudy-settlement.json"])))
+            with self.assertRaisesRegex(CoreBlocked, "cloud_repository_not_private"):
+                has_request_marker(session)
+            route = "/contents/" + directory.rstrip("/") + "?ref=main"
+            self.assertEqual([c.args[0] for c in api.call_args_list], ["", route, "", route, ""])
+        for listing in ([other] * 1000, [other, other], [{**other, "path": "foreign"}],
+                        [{**other, "type": "dir"}], [{**other, "name": "../plan.json"}]):
+            with patch.object(source, "api", side_effect=[private, listing]), \
+                    self.assertRaisesRegex(CoreBlocked, "cloud_request_inventory_incomplete"):
+                has_request_marker(session)
+        with patch.object(source, "api", return_value={**private, "private": False}) as api, \
+                self.assertRaisesRegex(CoreBlocked, "cloud_repository_not_private"):
+            source.write(session.prefix + "requests/plan.json", b"synthetic", None)
+        api.assert_called_once_with("")
+        # Merely finding a filename cannot make a missing response reusable.
+        self.assertIsNone(session.read("requests/plan.json"))
+
+    def test_request_inventory_refuses_confused_delegations_and_unknown_lists(self):
+        from src.editorial_plan_contract import has_request_marker
+
+        session = self.router().session
+        source = GitHubStore("fixture")
+        view = self.store
+        foreign = Store()
+        other = "articles/" + "a" * 64 + "/"
+        with patch.object(source, "api", side_effect=AssertionError("out of scope")):
+            for bad in (object(), source.delegate_request_inventory(foreign, {session.prefix}),
+                        source.delegate_request_inventory(view, {other})):
+                view.request_inventory = bad
+                with self.assertRaisesRegex(CoreBlocked, "cloud_request_inventory_scope_invalid"):
+                    has_request_marker(session)
+            view.request_inventory = source.delegate_request_inventory(view, {session.prefix})
+            for name in ("delivery/manifest.json", "requests/../plan.json"):
+                with self.assertRaisesRegex(CoreBlocked, "cloud_request_inventory_scope_invalid"):
+                    session.has_request_artifacts((name,))
+            source.branch = "foreign"
+            with self.assertRaisesRegex(CoreBlocked, "cloud_request_inventory_scope_invalid"):
+                has_request_marker(session)
+        del view.request_inventory
+        with patch.object(view, "list", side_effect=AssertionError("unverified listing")):
+            self.assertFalse(has_request_marker(session, "plan"))
+            view.data[session.prefix + "requests/plan.generation.json"] = b"{}"
+            self.assertTrue(has_request_marker(session, "plan"))
+            with patch.object(view, "read", side_effect=CoreBlocked("read_failed")), \
+                    self.assertRaisesRegex(CoreBlocked, "read_failed"):
+                has_request_marker(session, "draft")
+
     def test_routerai_recovery_binds_reply_and_receipt_before_accounting(self):
         from decimal import Decimal
         from unittest.mock import Mock
