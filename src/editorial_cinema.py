@@ -1,6 +1,6 @@
 """Film identity, source sufficiency and source provenance for stills for the cinema channel."""
 from collections import OrderedDict
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 from functools import lru_cache
 import json
 from pathlib import Path
@@ -116,12 +116,37 @@ def recent_releases(today=None, *, fetch=None):
         raw = (fetch or request)("https://query.wikidata.org/sparql?" + urlencode({"query": query, "format": "json"}),
                       ("wikidata.org",), timeout=12, limit=800_000)
         rows = json.loads(raw)["results"]["bindings"]
-    except (ProviderError, KeyError, ValueError):
+    except (ProviderError, KeyError, TypeError, ValueError):
         return {"status": "unavailable", "films": []}
-    return {"status": "public_catalog_only", "films": [
-        {"title": row["label"]["value"], "date": row["release"]["value"][:10],
-         "qid": row["film"]["value"].rsplit("/", 1)[-1]} for row in rows
-    ]}
+    if not isinstance(rows, list):
+        return {"status": "unavailable", "films": []}
+    # These are discovery hints only. Isolate a broken binding without
+    # discarding healthy neighbours or admitting arbitrary Q-number suffixes.
+    # The independent entity, original release and still checks remain mandatory.
+    datetime_type = "http://www.w3.org/2001/XMLSchema#dateTime"
+    films = []
+    for row in rows[:20]:
+        if not isinstance(row, dict):
+            continue
+        qid = wikidata_entity_id(row.get("film"))
+        label, release = row.get("label"), row.get("release")
+        if not qid or not isinstance(label, dict) or not isinstance(release, dict):
+            continue
+        title, stamp = label.get("value"), release.get("value")
+        if (not isinstance(title, str) or not title.strip() or label.get("xml:lang", "ru") != "ru"
+                or label.get("type", "literal") != "literal"
+                or release.get("type", "literal") not in ("literal", "typed-literal")
+                or release.get("datatype", datetime_type) != datetime_type
+                or not isinstance(stamp, str) or not re.fullmatch(
+                    r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]+)?(?:Z|\+00:00)", stamp)):
+            continue
+        try:
+            day = datetime.fromisoformat(stamp).date()
+        except ValueError:
+            continue
+        if start <= day <= end:
+            films.append({"title": title, "date": day.isoformat(), "qid": qid})
+    return {"status": "public_catalog_only", "films": films}
 
 
 def _archive_reference(url):

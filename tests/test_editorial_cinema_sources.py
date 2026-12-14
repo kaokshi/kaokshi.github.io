@@ -1,4 +1,5 @@
 """Offline public API fixtures and the real pre-plan hand-off. No external calls."""
+from datetime import date
 from functools import lru_cache
 from itertools import combinations
 import io
@@ -11,7 +12,8 @@ from urllib.parse import parse_qs, urlsplit
 
 from PIL import Image
 
-from src.editorial_cinema import CinemaAssets, SEARCHLIGHT_MEDIA_ROOT, fetch_still, has_usable_stills, registered_stills
+from src.editorial_cinema import (CinemaAssets, SEARCHLIGHT_MEDIA_ROOT, fetch_still, has_usable_stills,
+                                  recent_releases, registered_stills)
 from src.editorial_cinema_catalogue import refresh_catalogue
 from src.editorial_cinema_press import parse_gallery, searchlight_stills
 from src.editorial_cinema_sources import MAX_CANDIDATES, commons_stills, merge_library, wikidata_candidates
@@ -219,6 +221,61 @@ class CurrentReleasePlanTests(unittest.TestCase):
         with patch("src.editorial_cinema_sources.request", side_effect=AssertionError("paid replay")):
             self.assertEqual(session.cinema_registry(), json.loads(frozen))
         self.assertEqual(session.read("inputs/cinema-sources.json"), frozen)
+
+
+class RecentReleaseDiscoveryTests(unittest.TestCase):
+    class Today(date):
+        @classmethod
+        def today(cls):
+            return cls(2025, 2, 1)
+
+    @staticmethod
+    def binding(item):
+        return {"film": {"type": "uri", "value": "http://www.wikidata.org/entity/" + item["qid"]},
+                "label": {"type": "literal", "xml:lang": "ru", "value": item["title"]},
+                "release": {"type": "literal", "datatype": "http://www.w3.org/2001/XMLSchema#dateTime",
+                            "value": "2025-01-15T00:00:00Z"}}
+
+    def test_only_valid_recent_bindings_are_forwarded_within_the_original_limit(self):
+        valid = self.binding(TWO)
+        bad = [None, {}, {**valid, "label": {"value": " "}}, {**valid, "release": None},
+               {**valid, "film": {"value": "https://example.invalid/" + ONE["qid"]}},
+               {**valid, "release": {"value": "2025-01-15T00:00:00Z", "datatype": "text"}}]
+        for stamp in ("2024-01-01T00:00:00Z", "2025-02-02T00:00:00Z", "2025-01-32T00:00:00Z", "2025"):
+            bad.append({**valid, "release": {"value": stamp}})
+        rows = bad + [valid] + [None] * (19 - len(bad)) + [self.binding(ONE)]
+        fetch = Mock(return_value=json.dumps({"results": {"bindings": rows}}).encode())
+        result = recent_releases(self.Today.today(), fetch=fetch)
+        self.assertEqual(result["films"], [{"qid": TWO["qid"], "title": TWO["title"], "date": "2025-01-15"}])
+        fetch.assert_called_once()
+        self.assertEqual(fetch.call_args.kwargs, {"timeout": 12, "limit": 800_000})
+        for payload in (None, {}, {"results": None}, {"results": {"bindings": {}}}):
+            fetch = Mock(return_value=json.dumps(payload).encode())
+            self.assertEqual(recent_releases(self.Today.today(), fetch=fetch), {"status": "unavailable", "films": []})
+            fetch.assert_called_once()
+
+    def test_one_bad_neighbour_does_not_hide_a_complete_verified_set(self):
+        hosts = []
+        def transport(url, *args, **kwargs):
+            host = urlsplit(url).hostname
+            hosts.append(host)
+            if host == "query.wikidata.org":
+                unrelated = {**self.binding(ONE), "film": {"value": "https://example.invalid/" + ONE["qid"]}}
+                return json.dumps({"results": {"bindings": [None, self.binding(TWO), unrelated]}}).encode()
+            if host == "www.wikidata.org":
+                self.assertEqual(parse_qs(urlsplit(url).query)["ids"], [TWO["qid"]])
+                return CurrentReleasePlanTests.response(TWO, day="2025-01-15")
+            return api(url, *args, **kwargs)
+
+        session = executor(Store())
+        with (patch("src.editorial_cinema.date", self.Today), patch("src.editorial_cinema_sources.date", self.Today),
+              patch("src.editorial_cinema_sources.registered_press_ids", return_value=[]),
+              patch("src.editorial_cinema_sources.request", side_effect=transport)):
+            result = session.cinema_registry()
+        self.assertEqual(list(result), [TWO["qid"]])
+        self.assertEqual(len(result[TWO["qid"]]["stills"]), 7)
+        self.assertEqual(hosts, ["query.wikidata.org", "www.wikidata.org", "commons.wikimedia.org"]
+                         + ["upload.wikimedia.org"] * 7)
 
 
 class FreshFrameSelectionTests(unittest.TestCase):
