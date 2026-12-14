@@ -143,6 +143,52 @@ class Drills(unittest.TestCase):
             self.assertEqual(report["pending"][0]["match"], "matched_for_review")
             self.assertTrue(report["budget"]["unsettledRequest"])
 
+    def test_forecast_matches_pinned_cost_profiles_and_excludes_manual_waits_from_eta(self):
+        from datetime import datetime, timedelta, timezone
+        from tests.test_editorial_routerai_primary import settings
+
+        def seed(c):
+            start = datetime(2026, 1, 1, 12, tzinfo=timezone.utc)
+
+            def add(key, revision, price, *, mixed=False, mode="autonomous", policy="v3", minutes=1):
+                order = {"id": key, "mode": mode, "editorialSettings": settings(revision, mixed=mixed),
+                         "plan": {"day": None, "items": [{"channel": "legends", "count": 1}], "instructions": ""}}
+                article = key + "/legends/1"
+                with patch("src.editorial_zen_core.CURRENT_POLICY", policy):
+                    c.submit(order)
+                c.reserve_call(article + "/plan", article, "plan", "new_article", price)
+                c.settle(article + "/plan", price)
+                for i, stage in enumerate(STAGES[:1] if key == "current" else STAGES):
+                    with patch.object(c, "clock", return_value=start + timedelta(minutes=i * minutes)):
+                        c.stage_result(article, stage, {"status": "passed"})
+
+            def forecast():
+                item = build_receipt(c, "current")["articles"][0]
+                self.assertEqual(item["meteredRub"], "9")
+                return item["forecast"]
+
+            for i in range(3):
+                add(f"other-route{i}", i, 1, mixed=True, minutes=9)
+                add(f"other-length{i}", i, 1, policy="v1", minutes=9)
+            add("current", 20, 9)
+            unrelated = forecast()
+            self.assertEqual(unrelated["sampleSize"], 0)
+            self.assertNotIn("highCost", unrelated)
+            for i, mode in enumerate(("manual", "semi_autonomous", "manual")):
+                add(f"manual{i}", 4 + i, 7, mode=mode, minutes=12)
+            paused = forecast()
+            self.assertEqual(paused["sampleSize"], 3)
+            self.assertEqual(paused["typicalRub"], "7")
+            self.assertNotIn("typicalMinutesLeft", paused)
+            for i in range(3):
+                add(f"auto{i}", 7 + i, 7)
+            matched = forecast()
+            self.assertEqual(matched["sampleSize"], 6)
+            self.assertFalse(matched["highCost"])
+            self.assertEqual(matched["typicalMinutesLeft"], len(STAGES) - 1)
+
+        self.cloud.access(seed)
+
     def test_forecast_does_not_count_uncertain_charges_as_actual(self):
         def seed(c):
             for i in range(3):

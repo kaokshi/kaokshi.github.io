@@ -38,8 +38,12 @@ def estimates(core, snapshot, job_id, now):
         peers.append(price)
     samples = defaultdict(list)
     for job in snapshot["jobs"]:
-        if job["id"] == job_id:
+        # As with request-level outliers, compare only the same pinned models,
+        # reasoning, provider routes and length policy. Revisions alone do not
+        # affect the hash. Manual pauses are not autonomous processing time.
+        if job["id"] == job_id or profiles.get(job["id"]) != profiles[job_id]:
             continue
+        timed = job.get("mode") == "autonomous" and not job.get("modeRevision")
         for article in job["articles"]:
             key = article["id"]
             stages = article["stages"]
@@ -47,7 +51,8 @@ def estimates(core, snapshot, job_id, now):
                 continue
             cost = amount(article["meteredRub"])
             if cost > 0:
-                samples[key.split("/")[1]].append((cost, [s.get("recordedAt") for s in stages]))
+                times = [s.get("recordedAt") for s in stages] if timed else []
+                samples[key.split("/")[1]].append((cost, times))
     result = {}
     job = next(j for j in snapshot["jobs"] if j["id"] == job_id)
     for article in job["articles"]:
@@ -72,7 +77,8 @@ def estimates(core, snapshot, job_id, now):
             if (0 < passed < len(STAGES) and article["stages"][passed]["status"] == "not_started"
                     and key not in pending and job["mode"] == "autonomous"):
                 times = [ts[-1] - ts[passed-1] for _, ts in history
-                         if all(type(t) is int for t in ts) and ts == sorted(ts) and ts[-1] > ts[passed-1]]
+                         if len(ts) == len(STAGES) and all(type(t) is int for t in ts)
+                         and ts == sorted(ts) and ts[-1] > ts[passed-1]]
                 if len(times) >= 3:
                     row["typicalMinutesLeft"] = max(1, round(median(times) / 60000))
         if passed < len(STAGES):
