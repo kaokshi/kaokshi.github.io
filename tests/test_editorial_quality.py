@@ -1,10 +1,13 @@
 """No-network, no-model tests for all three channel-specific quality inspections."""
+from concurrent.futures import ThreadPoolExecutor
 import json
 from pathlib import Path
 import sys
 import tempfile
 import unittest
-from unittest.mock import patch
+from threading import local
+from types import SimpleNamespace
+from unittest.mock import Mock, patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
@@ -15,6 +18,38 @@ class QualityTests(unittest.TestCase):
     def test_repeated_words_and_syntax(self):
         report = q.text_style("Дом стоял за лесом. " + "Дорога " * 10)
         self.assertIn("дорога", [x["word"] for x in report["repeated_words"]])
+
+    def test_one_dictionary_per_worker_but_no_words_or_counts_shared_between_texts(self):
+        forms = {"поезда": "поезд", "поездами": "поезд", "дороги": "дорога"}
+        analyzer = Mock()
+        analyzer.parse.side_effect = lambda text: [SimpleNamespace(normal_form=forms[text])]
+        factory = Mock(return_value=analyzer)
+        with (patch.dict(sys.modules, pymorphy3=SimpleNamespace(MorphAnalyzer=factory)),
+              patch.object(q, "_MORPH", local()), patch.object(q, "getpid", return_value=123) as pid):
+            first = q.morphology_repetitions(["поезда", "дороги", "после", "foreign", "дом"] * 8 + ["поездами"])
+            self.assertEqual(first["repeated_lemmas"], [{"lemma": "поезд", "count": 9}, {"lemma": "дорога", "count": 8}])
+            self.assertEqual(analyzer.parse.call_count, 3)
+            self.assertEqual(q.morphology_repetitions(["поезда"] * 7)["repeated_lemmas"], [])
+            self.assertEqual(analyzer.parse.call_count, 4)
+            factory.assert_called_once()
+            with ThreadPoolExecutor(max_workers=1) as pool:
+                report = pool.submit(q.morphology_repetitions, ["дороги"]).result()
+                self.assertEqual(report["repeated_lemmas"], [])
+            self.assertEqual(factory.call_count, 2)
+            pid.return_value = 456
+            q.morphology_repetitions(["дороги"])
+            self.assertEqual(factory.call_count, 3)
+
+    def test_failed_or_missing_dictionary_is_neither_successful_nor_permanently_cached(self):
+        factory = Mock(side_effect=[OSError("temporary"), Mock()])
+        with (patch.dict(sys.modules, pymorphy3=SimpleNamespace(MorphAnalyzer=factory)),
+              patch.object(q, "_MORPH", local())):
+            self.assertEqual(q.morphology_repetitions([]),
+                             {"status": "unavailable", "reason": "temporary", "repeated_lemmas": []})
+            self.assertEqual(q.morphology_repetitions([])["status"], "completed")
+            self.assertEqual(factory.call_count, 2)
+            with patch.dict(sys.modules, pymorphy3=None):
+                self.assertEqual(q.morphology_repetitions([])["status"], "unavailable")
 
     def test_subscription_and_images_are_not_scientific_evidence(self):
         with tempfile.TemporaryDirectory() as tmp:
