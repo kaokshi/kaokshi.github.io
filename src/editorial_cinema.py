@@ -628,6 +628,15 @@ def evidence(plan, rights_registry, resolver=_film_metadata, fetch=None, *, requ
         raise Blocked("film_metadata_incomplete")
     if plan.get("qid") and plan["qid"] != identity["qid"]:
         raise Blocked("movie_catalog_id_conflict")
+    # https://movies.disney.com/snow-white-2025 uses both the release label
+    # and the full title. Keep the catalogue key for stills and reviews only
+    # if this exact record confirms both. Never strip studio prefixes globally.
+    if (plan.get("qid") == identity["qid"] == "Q27660145" and year == 2025
+            and plan.get("original_title") == "Snow White" and film_title in ("Snow White", identity["title"])
+            and identity["original_title"] in ("Disney's Snow White", "Disney’s Snow White")
+            and initial.get("verified_english_titles") == ("Snow White", identity["original_title"])):
+        identity = {**identity, "wikidata_work_title": identity["original_title"],
+                    "original_title": plan["original_title"]}
     if plan.get("original_title") and (not title_key(plan["original_title"])
                                        or cinema_search_key(plan["original_title"]) !=
                                        cinema_search_key(identity["original_title"])):

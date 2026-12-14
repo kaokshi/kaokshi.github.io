@@ -261,6 +261,71 @@ class FilmEntityBindingTests(unittest.TestCase):
             return {"entities": {"Q1": self.movie} if params["ids"] == "Q1" else self.people}
         self.fail("unexpected request")
 
+    def studio_lookup(self, *, qid="Q27660145", year=2025, label="Snow White", work="Disney's Snow White",
+                      language="en", ambiguous=False, extra=False, missing_id=False):
+        # Public studio identity; synthetic transport, credits and release statements.
+        from functools import partial
+        from src.editorial_cinema import _film_metadata
+
+        statement = ActiveFilmIdentifierTests.claim
+        titles = [statement({"language": language, "text": work})]
+        if extra:
+            titles.append(statement({"language": "en", "text": "Other"}))
+        record = {**self.movie, "id": qid, "labels": {"ru": {"value": "Белоснежка"},
+                  "en": {"language": "en", "value": label}}, "aliases": {"en": [{"value": "Snow White"}]},
+                  "claims": {**self.movie["claims"], "P1476": titles,
+                             "P577": [statement({"precision": 11, "time": f"+{year}-03-21T00:00:00Z"})]}}
+        if missing_id:
+            del record["id"]
+        rows = {qid: record}
+        if ambiguous:
+            rows["Q51"] = {**record, "id": "Q51"}
+
+        def lookup(endpoint, params):
+            if params["action"] == "wbsearchentities":
+                return {"search": [{"id": key} for key in rows]}
+            self.assertEqual(params["action"], "wbgetentities")
+            return {"entities": self.people if params["props"] == "labels" else rows}
+
+        return partial(_film_metadata, get_json=lookup)
+
+    def test_studio_release_label_keeps_the_catalogue_binding_and_both_publishers(self):
+        from unittest.mock import Mock
+        from src.editorial_cinema import review_source_urls, validate_evidence_binding
+
+        plan = {"qid": "Q27660145", "film_title": "Белоснежка", "year": 2025, "original_title": "Snow White",
+                "format": "review", "spoilers": False}
+        urls = review_source_urls(plan)
+        self.assertEqual(len(urls), 2)
+        reviews = [CinemaEvidenceContextTests.article(u, str(i), "Snow White (2025)") for i, u in enumerate(urls)]
+        for work in ("Disney's Snow White", "Disney’s Snow White"):
+            fetch = Mock(return_value=reviews)
+            result = evidence({**plan, "sources": urls}, {}, resolver=self.studio_lookup(work=work),
+                              fetch=fetch, require_review_sources=2)
+            fetch.assert_called_once()
+            validate_evidence_binding(plan, result)
+            self.assertEqual(result["records"][1:], reviews)
+            self.assertEqual(result["film"]["original_title"], "Snow White")
+            self.assertEqual(result["film"]["wikidata_work_title"], work)
+            self.assertFalse(result["spoilers"])
+        with self.assertRaisesRegex(Blocked, "cinema_review_source_depth_missing"):
+            evidence(plan, {}, resolver=self.studio_lookup(), fetch=lambda *_: reviews[:1], require_review_sources=2)
+
+    def test_studio_pair_does_not_authorize_an_alias_remake_or_ambiguous_record(self):
+        conflict = "movie_original_title_conflict"
+        for source, change, reason in (
+                ({"qid": "Q50"}, {}, "movie_catalog_id_conflict"), ({"year": 2024}, {}, "ambiguous"),
+                ({"ambiguous": True}, {}, "ambiguous"), ({"qid": "Q50"}, {"qid": "Q50"}, conflict),
+                ({"year": 2024}, {"year": 2024}, conflict), ({"label": "Other"}, {}, conflict),
+                ({"language": "ru"}, {}, conflict), ({"extra": True}, {}, conflict),
+                ({"missing_id": True}, {}, conflict), ({"work": "Disney's Snow White II"}, {}, conflict),
+                ({"label": "Other", "work": "Disney's Other"}, {"original_title": "Other"}, conflict),
+                ({}, {"original_title": "White"}, conflict), ({}, {"qid": None}, conflict)):
+            plan = {"qid": "Q27660145", "film_title": "Белоснежка", "year": 2025,
+                    "original_title": "Snow White", "format": "review", "spoilers": False, **change}
+            with self.subTest(source=source, change=change), self.assertRaisesRegex(Blocked, reason):
+                evidence(plan, {}, resolver=self.studio_lookup(**source), fetch=self.fail, require_review_sources=2)
+
     def test_editorial_identity_does_not_depend_on_an_unused_plot_request(self):
         from io import BytesIO
         import json
