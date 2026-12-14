@@ -112,6 +112,47 @@ class CoreTest(unittest.TestCase):
             else:
                 self.core.register_image(article, 1, other)
 
+    def test_invalid_fingerprints_and_falsey_nonvectors_are_not_new_image_evidence(self):
+        article = self.started()
+        row = {"sha256": "a" * 64, "original_sha256": "b" * 64,
+               "perceptual_hash": "1" * 16, "match_model": "fixture", "image_embedding": []}
+        for field, invalid in (("sha256", [None, "a" * 63, "g" * 64]),
+                               ("original_sha256", ["b" * 64 + "\n", [], 7]),
+                               ("match_model", ["", " ", None, "fixture ", {}]),
+                               ("image_embedding", ["", None, {}, 0, [True], ["1"], [float("nan")],
+                                                    [float("inf")], [10 ** 500]])):
+            for bad in invalid:
+                with self.subTest(field=field, bad=bad), self.assertRaisesRegex(CoreBlocked, "image_evidence_invalid"):
+                    self.core.register_image(article, 0, {**row, field: bad})
+        self.assertEqual(self.core.db.execute("SELECT COUNT(*) FROM images").fetchone()[0], 0)
+
+    def test_sha_comparison_preserves_case_in_history_but_catches_same_bytes_across_fields(self):
+        article = self.started()
+        row = {"sha256": "aB" * 32, "original_sha256": "Cd" * 32,
+               "perceptual_hash": "1" * 16, "match_model": "fixture", "image_embedding": []}
+        self.core.register_image(article, 0, row)
+        self.core.register_image(article, 0, row)
+        other = {**row, "sha256": "e" * 64, "original_sha256": "f" * 64, "perceptual_hash": "c" * 16}
+        for source in ("sha256", "original_sha256"):
+            for target in ("sha256", "original_sha256"):
+                with self.subTest(source=source, target=target), self.assertRaisesRegex(CoreBlocked, "image_duplicate"):
+                    self.core.register_image(article, 1, {**other, target: row[source].swapcase()})
+        self.assertEqual([r[0] for r in self.core.db.execute("SELECT evidence FROM images")],
+                         [json.dumps(row, sort_keys=True)])
+        self.core.register_image(article, 1, {**other, "image_embedding": [1.0, 0.0]})
+
+    def test_bad_historical_vector_cannot_disable_comparison_with_the_next_image(self):
+        article = self.started()
+        row = {"sha256": "a" * 64, "original_sha256": "b" * 64,
+               "perceptual_hash": "1" * 16, "match_model": "fixture", "image_embedding": []}
+        damaged = json.dumps({**row, "image_embedding": {}}, sort_keys=True)
+        with patch("src.editorial_zen_core.image_evidence", return_value=damaged):
+            self.core.register_image(article, 0, row)
+        other = {**row, "sha256": "c" * 64, "original_sha256": "d" * 64, "perceptual_hash": "c" * 16}
+        with self.assertRaisesRegex(CoreBlocked, "image_evidence_invalid"):
+            self.core.register_image(article, 1, other)
+        self.assertEqual([r[0] for r in self.core.db.execute("SELECT evidence FROM images")], [damaged])
+
     def test_bad_historical_phash_blocks_instead_of_skipping_or_rewriting_history(self):
         article = self.started()
         row = {"sha256": "a" * 64, "original_sha256": "b" * 64,
