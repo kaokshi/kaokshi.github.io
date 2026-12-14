@@ -1,8 +1,7 @@
 """Select one durable next stage. Never infer permission from a receipt or a free-text instruction."""
-import json
 import time
 from .editorial_zen_recovery import recovery_status, retry_window, claim_retry
-from .editorial_zen_core import CoreBlocked, STAGES
+from .editorial_zen_core import CoreBlocked
 
 def select_stage(core, article, *, now=None):
     now = int(time.time() * 1000) if now is None else now
@@ -25,11 +24,9 @@ def select_stage(core, article, *, now=None):
     needs_command = mode == "manual" or mode == "semi_autonomous" and stage in ("images", "package")
     command_id = f"stage:{revision}:{article}:{stage}"
     if needs_command:
-        row = core.db.execute("SELECT payload FROM stage_intents WHERE id=? AND job=?",
-                              (command_id, article.split("/", 1)[0])).fetchone()
-        if not row:
+        command = core.recorded_stage_intent(article.split("/", 1)[0], command_id)
+        if command is None:
             return {"status": "blocked", "reason": "owner_stage_intent_required"}
-        command = json.loads(row[0])
         if command["mode"] != mode or command["modeRevision"] != revision:
             raise CoreBlocked("stale_stage_intent")
     return {"status": "ready", "article": article, "stage": stage, "mode": mode,

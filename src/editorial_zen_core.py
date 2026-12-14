@@ -284,7 +284,14 @@ class Core:
 
     def mode_state(self, job_id, plan):
         row = self.db.execute("SELECT mode,revision FROM job_modes WHERE job=?", (job_id,)).fetchone()
-        return (row["mode"], row["revision"]) if row else (plan.get("mode", "manual"), 0)
+        mode, revision = (row["mode"], row["revision"]) if row else (plan.get("mode", "manual"), 0)
+        # Only a missing transition has revision zero. Unknown modes must not
+        # fall through the manual/semi-autonomous checks as autonomous.
+        if mode not in ("manual", "semi_autonomous", "autonomous"):
+            raise CoreBlocked("invalid_execution_mode")
+        if row and (type(revision) is not int or not 0 < revision <= 2**53-1):
+            raise CoreBlocked("invalid_mode_transition")
+        return mode, revision
 
     def apply_mode(self, job_id, mode, revision):
         if mode not in ("manual", "semi_autonomous", "autonomous") or type(revision) is not int or not 0 < revision <= 2**53-1:
@@ -334,14 +341,22 @@ class Core:
         return plan, next((stage for stage in STAGES
                            if json.loads(rows.get(stage, "{}")).get("status") != "passed"), None)
 
-    def accept_stage_intent(self, job_id, command):
-        # Acknowledgment is durable, but does not mark a stage passed or approve a paid call.
+    @staticmethod
+    def _validate_stage_intent(job_id, command):
         if (not isinstance(command, dict) or set(command) != {"id", "article", "stage", "mode", "modeRevision", "createdAt"}
-                or type(command["modeRevision"]) is not int or type(command["createdAt"]) is not int
+                or type(command["modeRevision"]) is not int or not 0 <= command["modeRevision"] <= 2**53-1
+                or type(command["createdAt"]) is not int
                 or command["stage"] not in STAGES or not isinstance(command["article"], str)
                 or not command["article"].startswith(job_id + "/")
                 or command["id"] != f"stage:{command['modeRevision']}:{command['article']}:{command['stage']}"):
             raise CoreBlocked("invalid_stage_intent")
+        if not (command["mode"] == "manual" or command["mode"] == "semi_autonomous"
+                and command["stage"] in ("images", "package")):
+            raise CoreBlocked("stale_stage_intent")
+
+    def accept_stage_intent(self, job_id, command):
+        # Acknowledgment is durable, but does not mark a stage passed or approve a paid call.
+        self._validate_stage_intent(job_id, command)
         encoded = json.dumps(command, sort_keys=True)
         with self.db:
             self.db.execute("BEGIN IMMEDIATE")
@@ -350,12 +365,11 @@ class Core:
                 raise CoreBlocked("unknown_job")
             plan = json.loads(job[0])
             mode, revision = self.mode_state(job_id, plan)
-            if (mode != command["mode"] or revision != command["modeRevision"]
-                    or not (mode == "manual" or mode == "semi_autonomous" and command["stage"] in ("images", "package"))):
+            if mode != command["mode"] or revision != command["modeRevision"]:
                 raise CoreBlocked("stale_stage_intent")
-            old = self.db.execute("SELECT payload FROM stage_intents WHERE id=?", (command["id"],)).fetchone()
+            old = self.db.execute("SELECT job,payload FROM stage_intents WHERE id=?", (command["id"],)).fetchone()
             if old:
-                if old[0] != encoded:
+                if old[0] != job_id or old[1] != encoded:
                     raise CoreBlocked("stage_intent_conflict")
                 return
             rows = self.check_stage(command["article"], command["stage"])
@@ -364,12 +378,32 @@ class Core:
                 raise CoreBlocked("stage_not_available")
             self.db.execute("INSERT INTO stage_intents VALUES (?,?,?)", (command["id"], job_id, encoded))
 
-    def stage_acknowledgment(self, job_id, command_id):
+    def recorded_stage_intent(self, job_id, command_id):
+        """The lookup key alone does not identify the command inside a restored row."""
         row = self.db.execute("SELECT payload FROM stage_intents WHERE job=? AND id=?", (job_id, command_id)).fetchone()
         if not row:
+            return None
+
+        def unique_fields(pairs):
+            obj = dict(pairs)
+            if len(obj) != len(pairs):
+                raise ValueError("duplicate_field")
+            return obj
+
+        try:
+            command = json.loads(row[0], object_pairs_hook=unique_fields)
+        except (ValueError, TypeError, RecursionError):
+            raise CoreBlocked("invalid_stage_intent") from None
+        self._validate_stage_intent(job_id, command)
+        if command["id"] != command_id:
+            raise CoreBlocked("invalid_stage_intent")
+        return command
+
+    def stage_acknowledgment(self, job_id, command_id):
+        command = self.recorded_stage_intent(job_id, command_id)
+        if command is None:
             raise CoreBlocked("stage_intent_not_recorded")
-        c = json.loads(row[0])
-        return {"id": c["id"], "modeRevision": c["modeRevision"], "status": "recorded_only"}
+        return {"id": command_id, "modeRevision": command["modeRevision"], "status": "recorded_only"}
 
     def approve_stage(self, article, stage):
         if stage not in ("images", "package"):
