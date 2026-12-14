@@ -70,21 +70,46 @@ class TwoArticleTest(unittest.TestCase):
             _, checks = two.check_text(raw, "legends", [], reader_headings=2)
             self.assertFalse(any(i.startswith("working_heading: ") for i in checks["issues"]))
 
-    def test_reader_heading_v2_only_for_new_orders_and_v1_pins_stay_byte_identical(self):
+    def test_new_reader_contract_catches_directives_but_leaves_prose_intact(self):
+        for label in ("[CTA]", "[Финал−крючок]", "Финал\u00adкрючок", "Призыв к подписке:",
+                      "[ＣＴＡ] Подпишитесь на наш канал.", "CTA: Подписывайтесь на канал.",
+                      "Призыв к подписке: Следите за каналом."):
+            for intro, body in ((label, "Текст."), ("Вступление.", label)):
+                raw = f"{intro}\n\n**Название**\n\n{body}"
+                _, checks = two.check_text(raw, "legends", [], reader_headings=3)
+                self.assertIn("working_paragraph_marker", checks["issues"])
+            raw = f"{label}\n\n**Название**\n\n{label}"
+            for channel in ("science", "legends", "cinema"):
+                with self.subTest(label=label, channel=channel):
+                    article, current = two.check_text(raw, channel, [], reader_headings=3)
+                    self.assertEqual(current["issues"].count("working_paragraph_marker"), 1)
+                    for version in (0, 1, 2):
+                        original, old = two.check_text(raw, channel, [], reader_headings=version)
+                        self.assertEqual(article, original)
+                        self.assertNotIn("working_paragraph_marker", old["issues"])
+        for line in ("Финал-крючок у режиссёра не удался.", "[CTA] и «Финал-крючок» в цитате.",
+                     "CTA: как это работает?", "«CTA» в рекламе", "CTA: подписаться или прочесть?",
+                     "Блок №2 реактора", "Раздел 3 закона", "Подпишитесь на наш канал."):
+            for raw in (f"{line}\n\n**[CTA]**\n\nТекст.", f"Вступление.\n\n**[CTA]**\n\n{line}"):
+                _, current = two.check_text(raw, "legends", [], reader_headings=3)
+                self.assertIn("working_heading: [CTA]", current["issues"])
+                self.assertNotIn("working_paragraph_marker", current["issues"])
+
+    def test_reader_heading_v3_only_for_new_orders_and_old_pins_stay_byte_identical(self):
         saved = {}
         checkpoint = Mock()
         checkpoint.read.side_effect = saved.get
         checkpoint.save.side_effect = saved.__setitem__
         key = "inputs/reader-heading-contract.json"
         with length_policy("v3"):
-            self.assertEqual(two.pinned_reader_heading_contract(checkpoint), 2)
-            self.assertEqual(saved[key], two.json_bytes({"schema": "zen-core/reader-heading-v2"}))
+            self.assertEqual(two.pinned_reader_heading_contract(checkpoint), 3)
+            self.assertEqual(saved[key], two.json_bytes({"schema": "zen-core/reader-heading-v3"}))
             saved["requests/plan.json"] = b"paid"
-            self.assertEqual(two.pinned_reader_heading_contract(checkpoint), 2)
-            saved[key] = two.json_bytes({"schema": "zen-core/reader-heading-v1"})
-            original = dict(saved)
-            self.assertEqual(two.pinned_reader_heading_contract(checkpoint), 1)
-            self.assertEqual(saved, original)
+            for version in (3, 2, 1):
+                saved[key] = two.json_bytes({"schema": f"zen-core/reader-heading-v{version}"})
+                original = dict(saved)
+                self.assertEqual(two.pinned_reader_heading_contract(checkpoint), version)
+                self.assertEqual(saved, original)
             checkpoint.save.assert_called_once()
 
     def test_reader_heading_contract_preserves_historical_paid_inputs(self):
