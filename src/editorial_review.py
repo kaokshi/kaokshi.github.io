@@ -344,8 +344,28 @@ def claim_anchored(claim, sources_text, *, signed=True):
     return values <= numeric(sources_text) and all(" " + n + " " in corpus for n in names)
 
 
-LEGACY_FACT_CHECKERS = ("v1", "verbatim-excerpts", "verbatim-single", "v2", "v3", "v4", "v5")
-CURRENT_FACT_CHECKER = "v6"
+LEGACY_FACT_CHECKERS = ("v1", "verbatim-excerpts", "verbatim-single", "v2", "v3", "v4", "v5", "v6")
+CURRENT_FACT_CHECKER = "v7"
+
+_MEASURE_UNIT = re.compile(
+    r"[^\S\r\n]*(?:(?P<percent>%|процент(?:а|ов)?\b|percent\b)|"
+    r"(?:°[^\S\r\n]*|(?:градус(?:а|ов)?|degrees?)[^\S\r\n]+)"
+    r"(?P<scale>[cсf]|цельсия|фаренгейта|celsius|fahrenheit)\b)", re.I)
+
+
+def _measurement_units(text, values=None):
+    """Only explicit comparable units. Do not guess scales or convert measurements."""
+    units = set()
+    for _, end, value in _measurements(text):
+        if values is not None and value not in values:
+            continue
+        unit = _MEASURE_UNIT.match(text, end)
+        if unit:
+            if unit["percent"]:
+                units.add("%")
+            else:
+                units.add("F" if unit["scale"].casefold().startswith(("f", "ф")) else "C")
+    return units
 
 # Classification fields on the distributor's own title page. Editorial reviews,
 # search snippets and the presence of the same number elsewhere cannot confirm them.
@@ -532,6 +552,12 @@ def fact_evidence_for_version(version, text, audit, records):
             # that gives the opposite sign for this measurement.
             if signed:
                 claimed, cited = numeric(claim), numeric(quote)
+                # A different measurement elsewhere on the same page cannot
+                # replace the value in the cited excerpt. A range may share
+                # one unit across both endpoints, so compare missing values only.
+                if (level >= 7 and claimed - cited
+                        and _measurement_units(claim, claimed - cited) & _measurement_units(quote)):
+                    raise ValueError
                 if (any(_opposite(value) in cited for value in claimed - cited)
                         or any(not _signs_supported(item, evidence["text"]) for item in quotes)):
                     raise ValueError
