@@ -54,7 +54,7 @@ PREFIX = "articles/" + publish.digest(ARTICLE) + "/"
 @lru_cache(maxsize=12)
 def packaged(images=7, width=1440, chars=4200, reason=None, *, original_graphics=False,
              first_heading="Место и порядок", final_paragraph=None, first_paragraph=None,
-             expect_replay_block=False):
+             expect_replay_block=False, pin_images=False):
     """Use the actual private DOCX/RSS assembly and content-addressed paths."""
     headings = [first_heading, "Первая подмена", "Правила, выведенные опытным путём",
                 "Цена любопытства", "Объяснение изнутри мира", "Утренний рейс", "Последняя смена"]
@@ -89,12 +89,18 @@ def packaged(images=7, width=1440, chars=4200, reason=None, *, original_graphics
                    "cover_score": int(i == 0), "ai_generated": True, "rights_status": "rights_review_pending"}
             if original_graphics:
                 row.update(ai_generated=False, rights_status="original_programmatic_graphic")
+            if pin_images:
+                # These are CLIP scores; the ordered review still chose slot zero.
+                row.update(cover_score=i + .25, model="fixture", scene="Кадр " + str(i))
             rows.append(row)
             (Path(folder) / name).write_bytes(raw)
             session.save("legends/images/" + name, raw)
             session.save("legends/images/" + name[:-4] + ".json", json_bytes(row))
             session.save(f"accepted/{i}.json", json_bytes(row))
         report["image_sha256"] = [r["sha256"] for r in rows]
+        if pin_images:
+            report["image_metadata_sha256"] = publish.digest(
+                json.dumps(rows, sort_keys=True, ensure_ascii=False, separators=(",", ":")))
         Session.evidence(session, "legends/text-qa.json", json_bytes(checks))
         session.save("quality/" + publish.digest(json_bytes(report)) + ".json", json_bytes(report))
         Session.document(session, "Тест & проверка", article, checks, rows, Path(folder))
@@ -160,6 +166,52 @@ class PublishTest(unittest.TestCase):
                                   read=lambda name: data.get(PREFIX + name),
                                   save=lambda name, raw: self.fail("unexpected write: " + name))
         return session, report, checks, rows
+
+    def test_sealed_image_metadata_survives_reformatting_but_not_matching_edits_to_both_copies(self):
+        from src.editorial_rss_preflight import inspect_private, PreflightBlocked
+
+        expected = Store(artifacts())
+        legacy = publish.public_article(expected, ARTICLE, owner_approved=True)
+        data = dict(packaged(pin_images=True))
+        accepted = PREFIX + "accepted/3.json"
+        sidecar = PREFIX + "legends/images/image-03.json"
+        original = json.loads(data[accepted])
+        data[sidecar] = json.dumps(dict(reversed(list(original.items())))).encode()
+        store = Store(data)
+        current = publish.public_article(store, ARTICLE, owner_approved=True)
+        self.assertEqual(current["body_html"], legacy["body_html"])
+        self.assertEqual(len(store.reads), len(expected.reads))
+        self.assertNotIn("image_metadata_sha256", current["publish_source"])
+        self.assertEqual(current["image_rights_audit"]["legal_clearance"], "not_established_by_metadata")
+        pin = current["publish_source"]["quality_sha256"]
+        inspect_private(store, ARTICLE, pin)
+        for paths in ((accepted,), (sidecar,), (accepted, sidecar)):
+            for changed in (json_bytes({**original, "model": "other"}),
+                            json_bytes({**original, "license": "unreviewed"}),
+                            b'{"scene":"other",' + data[accepted][1:]):
+                with self.subTest(paths=paths, sample=changed[:23]):
+                    broken = {**data, **dict.fromkeys(paths, changed)}
+                    before = dict(broken)
+                    with self.assertRaises(publish.PublishBlocked):
+                        publish.public_article(Store(broken), ARTICLE, owner_approved=True)
+                    if accepted in paths:
+                        with self.assertRaises(PreflightBlocked):
+                            inspect_private(Store(broken), ARTICLE, pin)
+                    self.assertEqual(broken, before)
+
+    def test_replay_cannot_reseal_changed_image_metadata_even_with_a_fresh_local_report(self):
+        data = dict(packaged(pin_images=True))
+        session, report, checks, rows = self._resume_inputs(data)
+        del data[PREFIX + "delivery/rss-article.json"]
+        before = dict(data)
+        rows[0]["scene"] = "Другое описание"
+        with self.assertRaisesRegex(CoreBlocked, "docx_quality_version_mismatch"):
+            Session.document(session, "Тест & проверка", report["article"], checks, rows, None)
+        report["image_metadata_sha256"] = publish.digest(
+            json.dumps(rows, sort_keys=True, ensure_ascii=False, separators=(",", ":")))
+        with self.assertRaisesRegex(CoreBlocked, "delivery_review_conflict"):
+            Session.document(session, "Тест & проверка", report["article"], checks, rows, None)
+        self.assertEqual(data, before)
 
     def test_conflicting_seal_stops_before_rebuilding_a_missing_companion(self):
         data = artifacts()

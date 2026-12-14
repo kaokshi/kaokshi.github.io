@@ -9,6 +9,7 @@ from urllib.parse import urlsplit
 from .editorial_ai_check import threshold_review
 from .editorial_dzen_transfer import transfer_zip
 from .editorial_memory import digest
+from .editorial_image_provenance import image_record, metadata_matches
 from .editorial_manifest import delivery_hashes
 from .editorial_review import canonical, working_heading_issues, CTA
 from .editorial_subscription import approved_url, split_cta
@@ -121,6 +122,7 @@ def preflight(article_id, word, report_bytes, rows, image_bytes, *, release=Fals
             raise PreflightBlocked("quality_incomplete")
         hashes = [row["sha256"] for row in rows]
         if ("image_sha256" in report and report["image_sha256"] != hashes
+                or not metadata_matches(report, rows)
                 or release and report.get("contact_sheet", {}).get("reviewed_set_matches") is not True):
             raise PreflightBlocked("image_review_mismatch")
         for row, raw in zip(rows, image_bytes):
@@ -174,7 +176,7 @@ def inspect_private(store, article_id, quality_sha256):
         count = manifest.get("images")
         if type(count) is not int or count not in (7, 8):
             raise PreflightBlocked("private_manifest_mismatch")
-        rows = [json.loads(read(f"accepted/{i}.json")) for i in range(count)]
+        rows = [image_record(read(f"accepted/{i}.json")) for i in range(count)]
         names = [row["file"] for row in rows]
         if any(not isinstance(name, str) or not re.fullmatch(r"[A-Za-z0-9_-]+\.jpg", name)
                for name in names) or len(set(names)) != count:

@@ -272,6 +272,8 @@ class Fixture:
         rebuilt, pictures, rows, _, _, proof = verified_package(self.store, prefix, channel, manifest)
         assert len(rows) == len(pictures) == len(set(rebuilt["image_paths"])) == 7
         assert proof["canonical_sha256"] == manifest["text_sha256"]
+        assert proof["image_metadata_sha256"] == digest(
+            json.dumps(rows, sort_keys=True, ensure_ascii=False, separators=(",", ":")))
         target = subscription.approved_url(channel)
         assert target in feed["body_html"]
         with ZipFile(BytesIO(files["delivery/dzen-upload.zip"])) as bundle:

@@ -37,7 +37,7 @@ from src.editorial_ai_check import ROOT
 from src.editorial_channels import CHANNEL_KEYS
 from src.editorial_dzen_feed import MIN_IMAGE_WIDTH, jpeg_size
 from src.editorial_length import check_length
-from src.editorial_image_provenance import image_source, audit as provenance_audit, ProvenanceError
+from src.editorial_image_provenance import image_source, image_record, audit as provenance_audit, ProvenanceError
 from src.editorial_memory import digest
 from src.editorial_manifest import delivery_hashes
 from src.editorial_review import canonical, is_working_heading, is_working_paragraph
@@ -103,7 +103,10 @@ def verified_package(store, prefix, channel, manifest):
     rows, images = [], []
     for i in range(count):
         raw, _ = store.read(prefix + f"accepted/{i}.json")
-        row = object_from(raw, "accepted_rows_invalid")
+        try:
+            row = image_record(raw)
+        except ProvenanceError as exc:
+            raise PublishBlocked("accepted_rows_invalid") from exc
         name = row.get("file")
         if name != f"image-{i:02d}.jpg":
             raise PublishBlocked("accepted_rows_invalid")
@@ -164,6 +167,8 @@ def verified_package(store, prefix, channel, manifest):
               for provider in ("modernbert", "lightgbm", "transformer", "ai_accent_detector")]
     evidence = {"quality_sha256": qa_pin, "text_qa_sha256": text_pin,
                 "canonical_sha256": verified["text_sha256"]}
+    if "image_metadata_sha256" in qa:
+        evidence["image_metadata_sha256"] = qa["image_metadata_sha256"]
     return rebuilt, images, rows, reason, checks, evidence
 
 
@@ -260,13 +265,16 @@ def public_article(store, article_id, *, owner_approved=False, publish_at=None):
     if not title.strip() or manifest.get("title_sha256", digest(title)) != digest(title):
         raise PublishBlocked("article_title_mismatch")
     length = manifest["chars_without_spaces"]
+    # The private metadata digest has already been checked against all accepted
+    # rows. Compare each sidecar as it is read, without exporting the private pin.
+    sealed_metadata = evidence.pop("image_metadata_sha256", None) is not None
     sources = []
     for name, path, raw, row in zip(images, paths, verified_images, rows):
         size = jpeg_size(raw)
         try:
             sources.append(image_source(store, prefix, channel,
                            {"file": name, "sha256": digest(raw),
-                            "size": list(size), "path": path}, raw=raw))
+                            "size": list(size), "path": path}, raw=raw, expected=row if sealed_metadata else None))
         except ProvenanceError as exc:
             raise PublishBlocked(str(exc)) from exc
         source = sources[-1]

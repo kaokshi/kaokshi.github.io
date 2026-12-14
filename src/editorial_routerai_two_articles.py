@@ -2817,6 +2817,12 @@ def science_visual_rule(records, licensed_photos, templates):
                "Включи illustration для художественных сцен. Используй все три вида. "))
 
 
+def reviewed_layout_rows(rows):
+    # The full-set review selects the first slot. Only rendering should
+    # substitute layout scores; the sealed descriptors retain the CLIP scores.
+    return [{**row, "cover_score": 1 if i == 0 else 0} for i, row in enumerate(rows)]
+
+
 def evaluate_channel(channel, spend, save, report, index, path, catalogue, prior, resume, *, checkpoints=None):
     from .editorial_marker_cleanup import (RECOVERY_ARTICLE, clean_markers, pin_contract, recovery_text)
 
@@ -3682,12 +3688,9 @@ def evaluate_channel(channel, spend, save, report, index, path, catalogue, prior
                 spend, article, title, audit, title_issues, history_titles, previews[0], reserve)
             checkpoints.save("quality/title-recovery.json", json_bytes(title_evidence))
         checkpoints.quality(revised, audit, records, history_text, rows)
-    # The complete-set visual review determines the intended cover. Feed that
-    # verdict to the shared layout while retaining the original CLIP scores.
-    layout_rows = [{**row, "cover_score": 1 if i == 0 else 0} for i, row in enumerate(rows)]
-    cover, pictures = arrange(article, layout_rows)
+    cover, pictures = arrange(article, reviewed_layout_rows(rows))
     if checkpoints:
-        checkpoints.document(title, article, checks, layout_rows, path / channel / "images")
+        checkpoints.document(title, article, checks, rows, path / channel / "images")
     markdown = f"{channel}/article.md"
     existing_markdown = checkpoints.read(markdown) if checkpoints else None
     save(markdown, existing_markdown if existing_markdown is not None else
