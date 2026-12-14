@@ -2692,8 +2692,9 @@ def cinema_evidence_with_replacement(spend, checkpoints, plan, options, registry
             if raw is None:
                 raise
     pinned = saved_cinema_evidence(checkpoints)
+    invalid = "cinema_source_replacement_checkpoint_invalid"
     try:
-        frozen = json.loads(raw)
+        frozen = checkpoint_record(raw, invalid)
         option = frozen["option"]
         if (frozen["original"] != original or frozen["reason"] not in CINEMA_SOURCE_BLOCKERS
                 or option not in options or option["qid"] == plan["qid"]):
@@ -2701,11 +2702,13 @@ def cinema_evidence_with_replacement(spend, checkpoints, plan, options, registry
         validate_evidence_binding(_source_replacement_plan(option), frozen["evidence"])
         # JSON object order is immaterial here, but text, types and record
         # order must agree before the correction can consume any budget.
-        if pinned is not None and (json.dumps(json.loads(pinned), sort_keys=True, allow_nan=False)
-                                   != json.dumps(frozen["evidence"], sort_keys=True, allow_nan=False)):
-            raise ValueError
-    except (Blocked, KeyError, TypeError, ValueError) as exc:
-        raise UnsafeToTest("cinema_source_replacement_checkpoint_invalid") from exc
+        if pinned is not None:
+            confirmed = checkpoint_record(pinned, invalid)
+            if (json.dumps(confirmed, sort_keys=True, allow_nan=False)
+                    != json.dumps(frozen["evidence"], sort_keys=True, allow_nan=False)):
+                raise ValueError
+    except (Blocked, KeyError, TypeError, ValueError, RecursionError) as exc:
+        raise UnsafeToTest(invalid) from exc
     # A final evidence pin is written only after a successful correction.
     # A lost receipt is a reconciliation case, never a new paid request.
     if pinned is not None and checkpoints.read("requests/film-source-plan-correction.json") is None:

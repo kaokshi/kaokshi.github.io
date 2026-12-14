@@ -40,6 +40,7 @@ from src.editorial_length import check_length
 from src.editorial_image_provenance import image_source, image_record, audit as provenance_audit, ProvenanceError
 from src.editorial_memory import digest
 from src.editorial_manifest import delivery_hashes
+from src.editorial_plan_contract import checkpoint_record
 from src.editorial_review import canonical, is_working_heading, is_working_paragraph
 from src.editorial_rss_preflight import preflight, PreflightBlocked
 
@@ -293,8 +294,11 @@ def public_article(store, article_id, *, owner_approved=False, publish_at=None):
                 raise PublishBlocked("film_still_grant_invalid") from exc
     if channel == "cinema":
         raw, _ = store.read(prefix + "inputs/cinema-evidence.json")
-        identity = object_from(raw, "film_evidence_missing").get("film") or {}
-        qid = identity.get("qid")
+        try:
+            identity = checkpoint_record(raw, "film_evidence_missing").get("film")
+        except ValueError as exc:
+            raise PublishBlocked("film_evidence_missing") from exc
+        qid = identity.get("qid") if isinstance(identity, dict) else None
         if (not isinstance(qid, str) or not re.fullmatch(r"Q[1-9][0-9]*", qid)
                 or any(r["film_id"] != qid or r["kind"] != "photo" or r["ai_generated"] is not False
                        for r in sources)):

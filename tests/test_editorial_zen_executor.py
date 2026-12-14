@@ -466,7 +466,9 @@ class CinemaCheckpointTest(unittest.TestCase):
                        {**self.proof, "format": "retelling"}, {**self.proof, "spoilers": 0},
                        {**self.proof, "detailed_plot_evidence": True},
                        {**self.proof, "records": self.other["records"]},
-                       {**self.proof, "records": []}, {}, [], None, b"not-json"):
+                       {**self.proof, "records": []}, {}, [], None, b"not-json",
+                       json.dumps(self.proof).replace('"qid":', '"qid":"Q2","qid":', 1).encode(),
+                       json.dumps(self.proof).replace('"text":', '"text":"other","text":', 1).encode()):
             with self.subTest(result=result):
                 session = self.session()
                 session.save(self.key, result if isinstance(result, bytes) else json.dumps(result).encode())
@@ -478,6 +480,16 @@ class CinemaCheckpointTest(unittest.TestCase):
                 self.assertEqual(session.core.store.data, before)
                 claims = session.core.access(lambda c: c.db.execute("SELECT COUNT(*) FROM titles").fetchone()[0])
                 self.assertEqual(claims, 0)
+
+    def test_duplicate_film_identity_also_blocks_independent_image_review(self):
+        session = self.session()
+        raw = json.dumps(self.proof).replace('"qid":', '"qid":"Q2","qid":', 1).encode()
+        session.save(self.key, raw)
+        before = dict(session.core.store.data)
+        row = {"film_id": "Q1", "kind": "photo", "rights_status": "not_checked"}
+        with self.assertRaisesRegex(CoreBlocked, "cinema_evidence_checkpoint_invalid"):
+            session._image_provenance([row])
+        self.assertEqual(session.core.store.data, before)
 
     def test_replay_preserves_safe_downgrade_and_verified_detailed_mode(self):
         from unittest.mock import Mock
@@ -504,6 +516,8 @@ class CinemaCheckpointTest(unittest.TestCase):
                                ({**self.frozen, "evidence": {**self.other, "spoilers": True}}, None),
                                ({**self.frozen, "option": None}, None), (b"{", None),
                                (self.frozen, self.proof), (self.frozen, b"invalid"),
+                               (json.dumps(self.frozen).replace('"qid":', '"qid":"Q1","qid":', 1).encode(), None),
+                               (self.frozen, json.dumps(self.other).replace('"text":', '"text":"other","text":', 1).encode()),
                                (self.frozen, {**self.other, "records": [self.other["records"][0],
                                                 {**self.other["records"][1], "text": "Different"}]})):
             with self.subTest(frozen=frozen, pinned=pinned):
@@ -1034,6 +1048,8 @@ class ScienceSourceCheckpointTests(unittest.TestCase):
         before = self.store.data.copy()
         with patch("src.editorial_zen_executor.sources", side_effect=AssertionError("refetch")):
             for primary, mirror in ((good, json.dumps(changed).encode()), (b"{", good),
+                                    (good.replace(b'"url":', b'"url":"other","url":', 1), good),
+                                    (good, good.replace(b'"text":', b'"text":"other","text":', 1)),
                                     (good, json.dumps(self.failed[::-1]).encode()),
                                     (json.dumps(self.failed).encode(), good),
                                     (json.dumps([self.good[0], dict(self.good[1], text="")]).encode(), good)):
