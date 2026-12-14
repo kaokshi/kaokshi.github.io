@@ -1,0 +1,341 @@
+"""Offline: real executor, three synthetic articles, sealed packages and a retry."""
+import base64
+from contextlib import ExitStack, nullcontext
+from contextvars import ContextVar
+from decimal import Decimal
+from io import BytesIO
+import json
+import math
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+import tempfile
+from threading import Lock
+from types import SimpleNamespace
+import unittest
+from unittest.mock import Mock, patch
+from zipfile import ZipFile
+
+
+class ThreeChannelRegression(unittest.TestCase):
+    def test_from_plan_to_sealed_package_without_a_live_connection(self):
+        # An audit hook cannot be removed. Keep it, the fake torch module and
+        # any unexpected import-time side effects out of the parent test suite.
+        with tempfile.TemporaryDirectory() as work:
+            env = dict(HOME=work, USERPROFILE=work, TMPDIR=work, TEMP=work, TMP=work)
+            if os.name == "nt":
+                env["SystemRoot"] = os.environ["SystemRoot"]
+            result = subprocess.run([sys.executable, "-I", "-B", "-X", "utf8", str(Path(__file__).resolve())],
+                                    env=env, cwd=work, capture_output=True, encoding="utf-8", timeout=150)
+        self.assertEqual(result.returncode, 0, result.stderr[-3000:])
+        self.assertEqual(result.stdout.strip(), "three synthetic packages verified")
+
+
+def install_isolation():
+    forbidden = []
+
+    def guard(event, args):
+        if event.startswith("socket.") or event in {
+                "subprocess.Popen", "os.exec", "os.spawn", "os.posix_spawn", "os.system", "os.fork"}:
+            forbidden.append(event)
+            raise AssertionError(f"offline fixture: forbidden {event}")
+
+    sys.addaudithook(guard)
+    # Emit only a synthetic audit event: never try to connect, even as a test.
+    try:
+        sys.audit("socket.connect", None, None)
+    except AssertionError:
+        pass
+    assert forbidden == ["socket.connect"]
+    forbidden.clear()
+    return forbidden
+
+
+JOB = "agent:01010101-1212-4242-a232-900090009000"
+CHANNELS = ("cinema", "science", "legends")
+TITLES = {"cinema": "Свет в окне заброшенного маяка", "science": "Учебное наблюдение за мерцанием кристаллов",
+          "legends": "Последний трамвай за синей рекой"}
+FACTS = {"cinema": "В пустой комнате горит зелёный фонарь.",
+         "science": "Кристаллы меняют оттенок при нагревании.", "legends": "Из окна видна старая набережная."}
+NOUNS = {
+    "cinema": "фонарь комната режиссёр объектив кадры силуэт прожектор берег лестница стекло актёр герой сцена киноплёнка",
+    "science": "кристалл оттенок лаборатория спектр отражение оптика учёный опыт наблюдение пробирка образец нагревание реакция",
+    "legends": "трамвай вагон набережная дорога река пассажир улица вокзал билеты проезд кондуктор мост остановка",
+}
+SCIENCE = ["https://www.usgs.gov/synthetic-first", "https://www.usgs.gov/synthetic-second"]
+CINEMA = ["https://www.paramount.com/synthetic", "https://www.rogerebert.com/reviews/synthetic"]
+
+
+def paragraph(channel, slot):
+    # Synthetic vocabulary is disjoint across channels. The real length,
+    # section and duplicate checks run, not a judgment of writing quality.
+    alphabet = "абвгдежзиклмнопрстуфхцчшщэюя"
+    nouns = NOUNS[channel].split()
+    words = []
+    for i in range(60):
+        hi, lo = divmod(slot * 64 + i, len(alphabet))
+        words.append(nouns[(slot + i) % len(nouns)] + alphabet[hi] + alphabet[lo] + ("." if i % 10 == 9 else ""))
+    return " ".join(words)
+
+
+def article(channel):
+    rows = [FACTS[channel] + " " + paragraph(channel, 0)]
+    for i in range(1, 7):
+        rows.extend(["**" + NOUNS[channel].split()[i].title() + " на рассвете**", paragraph(channel, i)])
+    return "\n\n".join([*rows, f"Подпишитесь на «{subscription.CHANNELS[channel]}»."])
+
+
+def audit(channel):
+    claims = [] if channel == "legends" else [{
+        "claim": FACTS[channel], "quote": FACTS[channel],
+        "source": "S2" if channel == "cinema" else "S1", "verdict": "supported"}]
+    scenes = []
+    for i in range(7):
+        anchor = paragraph(channel, i).split(".")[0] if i else FACTS[channel]
+        scenes.append({"subject": f"Synthetic scene {i}", "brief": f"Distinct visual fixture for scene {i}",
+                       "kind": "illustration" if channel == "legends" else "photo", "query": f"fixture{i}",
+                       "anchor": anchor, "must_show": [{"anchor": anchor, "feature": f"Видимый предмет {i}"}]})
+    return {"issues": [], "claims": claims, "style": "Local test images.", "images": scenes}
+
+
+class Tensor:
+    def __init__(self, values):
+        self.values = values
+
+    def __truediv__(self, scale):
+        return self
+
+    def __getitem__(self, index):
+        return self
+
+    def tolist(self):
+        return self.values
+
+
+class Fixture:
+    def __init__(self):
+        self.store = Store()
+        self.cloud = CloudCore(self.store)
+        self.models = json.loads(core.CONFIG.read_bytes())["future_order_models"]
+        reasoning = dict.fromkeys(self.models, "off")
+        settings = {"models": {"revision": 7, "value": self.models,
+                               "hash": digest(core.settings_canonical(self.models, reasoning))},
+                    "reasoning": reasoning}
+        job = {"id": JOB, "mode": "autonomous", "editorialSettings": settings,
+               "plan": {"items": [{"channel": ch, "count": 1} for ch in CHANNELS], "day": None, "instructions": ""}}
+        self.cloud.access(lambda c: c.submit(job), change=True)
+        self.store.data["sources/science.json"] = json.dumps([
+            {"title": TITLES["science"], "angle": "Вымышленная линза.", "sources": SCIENCE}]).encode()
+        library, files = private_entry(ONE)
+        self.store.data["sources/cinema-library.json"] = json.dumps({ONE["qid"]: library}).encode()
+        self.store.data.update(files)
+        self.raw = {ch: [jpg(k * 10 + i) for i in range(7)] for k, ch in enumerate(CHANNELS)}
+        self.images = {digest(images.decode_candidate(raw)[0].tobytes()): (ch, i)
+                       for ch in CHANNELS for i, raw in enumerate(self.raw[ch])}
+        self.operation = ContextVar("operation")
+        self.sent, self.lock, self.bad_score = set(), Lock(), True
+
+    def model(self, kind):
+        def forward(image, labels):
+            channel, index = self.images[digest(image.tobytes())]
+            values = [.93 if label == f"Synthetic scene {index}" else .08 if "unrelated" in label else .3
+                      for label in labels]
+            if kind == "clip" and channel == "legends" and index == 0 and self.bad_score:
+                values[-1] = math.nan  # NaN must never count as a successful negative comparison.
+            vector = [float(i == CHANNELS.index(channel) * 7 + index) for i in range(21)]
+            return SimpleNamespace(logits_per_image=Tensor(values), image_embeds=Tensor(vector))
+        return Mock(side_effect=forward)
+
+    def transport(self, path, token, body=None, **options):
+        if path == "/models":
+            costs = dict.fromkeys(("prompt", "completion", "image_input", "image_output"), "0.000001")
+            return {"data": [{"id": name, "pricing": costs, "pricing_units": dict.fromkeys(costs, "token"),
+                              "supported_aspect_ratios": ["16:9"], "supported_image_sizes": ["1K"],
+                              "supported_qualities": ["medium"]} for name in set(self.models.values())]}
+        if path.endswith("/endpoints"):
+            return {"data": {"endpoints": [{"provider_name": "OpenAI"}]}}
+        channel, stage = self.operation.get()
+        with self.lock:
+            assert (channel, stage) not in self.sent, ("duplicate dispatch", channel, stage)
+            self.sent.add((channel, stage))
+        usage = {"cost": "0.0001"}
+        if path == "/images":
+            assert channel == "legends"
+            i = int(re.match(r"image-(\d+)", stage)[1])
+            return {"usage": usage, "data": [{"b64_json": base64.b64encode(self.raw[channel][i]).decode()}]}
+        assert path == "/chat/completions"
+        if stage == "plan":
+            reply = {"title": TITLES[channel], "assignment": "Подготовь развёрнутый материал на вымышленную тему."}
+            if channel == "cinema":
+                reply.update(source_topic=ONE["title"], sources=CINEMA)
+            if channel == "science":
+                reply.update(source_topic=TITLES[channel])  # Headline is the catalogue title.
+        elif stage in ("draft", "edit"):
+            reply = article(channel)
+        elif stage == "editorial_and_image_plan":
+            reply = audit(channel)
+        elif stage.endswith("-qas"):
+            reply = {"passed": True, "issues": [], "evidence": "Synthetic scene",
+                     "required_features": [{"index": 0, "visible": True, "evidence": "Local fixture"}]}
+        elif stage == "article_visual_review":
+            reply = {"passed": True, "issues": [], "best_cover_slot": 0}
+        else:
+            raise AssertionError((channel, stage))
+        text = reply if isinstance(reply, str) else json.dumps(reply, ensure_ascii=False)
+        return {"usage": usage, "choices": [{"finish_reason": "stop", "message": {"content": text}}]}
+
+    @staticmethod
+    def source(url, *args, **kwargs):
+        assert url in CINEMA + SCIENCE
+        ch = "cinema" if url in CINEMA else "science"
+        return f"<html><body><p>{ONE['title']} {FACTS[ch]} {url} {paragraph(ch, 1)}</p></body></html>".encode()
+
+    @staticmethod
+    def film(proposal, registry, **kwargs):
+        data = {"film": {**ONE, "years": [ONE["year"]], "cast": ["Actor"], "directors": ["Director"]},
+                "documents": [{"url": "https://www.wikidata.org/wiki/" + ONE["qid"], "text": "Test catalogue"}]}
+        return cinema.evidence(proposal, registry, resolver=lambda *_: data, **kwargs)
+
+    @staticmethod
+    def photos(query, **options):
+        slot = int(query.removeprefix("fixture"))
+        url = f"https://upload.wikimedia.org/fixture-{slot}.jpg"
+        return [{"kind": "photo", "asset_url": url, "original_asset_url": url, "creator": "Fixture",
+                 "source_page": f"https://commons.wikimedia.org/wiki/File:fixture-{slot}.jpg",
+                 "license": "CC BY 4.0", "license_url": "https://creativecommons.org/licenses/by/4.0/",
+                 "rights_status": "license_metadata_verified", "source": "Wikimedia Commons",
+                 "attribution": "Fixture", "domains": ("upload.wikimedia.org",)}]
+
+    def asset(self, url, *args, **kwargs):
+        slot = re.fullmatch(r"https://upload\.wikimedia\.org/fixture-(\d)\.jpg", url)
+        assert slot
+        return self.raw["science"][int(slot[1])]
+
+    def install(self, stack):
+        def replace(obj, name, **options):
+            stack.enter_context(patch.object(obj, name, **options))
+
+        def processor(images, text, **options):
+            return {"image": images, "labels": text}
+
+        # Observe the real request without replacing pricing, receipts, or recovery.
+        request = MeteredRouter.request
+
+        def observe(router, channel, stage, *args, **kwargs):
+            key = self.operation.set((channel, stage))
+            try:
+                return request(router, channel, stage, *args, **kwargs)
+            finally:
+                self.operation.reset(key)
+
+        sys.modules["torch"] = SimpleNamespace(
+            inference_mode=nullcontext, nn=SimpleNamespace(functional=SimpleNamespace(normalize=lambda x, dim: x)))
+        replace(MeteredRouter, "request", new=observe)
+        replace(images, "clip_model", return_value=("fixture", processor, self.model("clip")))
+        replace(visual, "load_model", side_effect=lambda kind: (processor, self.model(kind)))
+        replace(pipeline, "describe_pixels", return_value="A fixture with the intended scene.")
+        replace(archive, "archive", side_effect=lambda _: ({ch: [] for ch in CHANNELS}, [], []))
+        replace(pipeline, "film_evidence", side_effect=self.film)
+        replace(pipeline, "commons_photos", side_effect=self.photos)
+        replace(pipeline, "request", side_effect=self.asset)
+        replace(review, "request", side_effect=self.source)
+        checks = {name: {"status": "completed", "data": {"score_percent": 25.0}} for name in MODEL_A}
+        checks["ai_accent_detector"] = {"status": "completed", "data": {"ai_accent_score": .2}}
+        replace(review, "measure_text", return_value=checks)
+        for module in (review, pipeline):
+            replace(module, "grammar", return_value={"status": "completed", "issues": []})
+
+    def run(self, channel):
+        execute(self.cloud, f"{JOB}/{channel}/1", "fixture", transport=self.transport, balance=lambda _: 1000,
+                guard=lambda *_: 0, account=lambda *a, **k: {}, claudy=Mock(side_effect=AssertionError))
+
+    def verify(self, channel):
+        key = f"{JOB}/{channel}/1"
+        prefix = "articles/" + digest(key) + "/"
+        files = {k[len(prefix):]: v for k, v in self.store.data.items() if k.startswith(prefix)}
+        manifest = json.loads(files["delivery/manifest.json"])
+        feed = json.loads(files["delivery/rss-article.json"])
+        metadata = json.loads(files[channel + "/article-meta.json"])
+        assert all(item["publication_authorized"] is False for item in (manifest, feed, metadata))
+        assert manifest["article"] == feed["article"] == key
+        assert digest(metadata["title"]) == manifest["title_sha256"]
+        assert metadata["text_sha256"] == manifest["source_markdown_sha256"]
+        rebuilt, pictures, rows, _, _, proof = verified_package(self.store, prefix, channel, manifest)
+        assert len(rows) == len(pictures) == len(set(rebuilt["image_paths"])) == 7
+        assert proof["canonical_sha256"] == manifest["text_sha256"]
+        target = subscription.approved_url(channel)
+        assert target in feed["body_html"]
+        with ZipFile(BytesIO(files["delivery/dzen-upload.zip"])) as bundle:
+            assert bundle.read("Статья.docx") == files["delivery/article.docx"]
+            assert target in bundle.read("Вставить с иллюстрациями.html").decode()
+            for i, data in enumerate(pictures):
+                assert bundle.read(f"images/{i:02d}.jpg") == data
+
+        def ledger(c):
+            assert c.article_work(key)[1] is None
+            statuses = {stage: json.loads(result)["status"] for stage, result in
+                        c.db.execute("SELECT stage,result FROM stages WHERE article=?", (key,))}
+            assert statuses == dict.fromkeys(core.STAGES, "passed")
+            charges = list(c.db.execute("SELECT actual FROM spend WHERE article=?", (key,)))
+            assert len(charges) == sum(ch == channel for ch, stage in self.sent)
+            assert all(Decimal(row[0]) == Decimal("0.0001") for row in charges)
+
+        self.cloud.access(ledger)
+        return rows
+
+    def retry_bad_score(self):
+        channel = "legends"
+        prefix = "articles/" + digest(f"{JOB}/{channel}/1") + "/"
+        for attempt in range(2):
+            try:
+                self.run(channel)
+            except Blocked as exc:
+                assert str(exc) == "visual_matcher_invalid_result"
+            else:
+                raise AssertionError("invalid CLIP score reached the package")
+            assert not any(key.startswith((prefix + "accepted/", prefix + "delivery/")) for key in self.store.data)
+            assert {stage for ch, stage in self.sent if ch == channel} == {
+                "plan", "draft", "edit", "editorial_and_image_plan", "image-00-attempt-1"}
+            if not attempt:
+                paid = {k: v for k, v in self.store.data.items() if k.startswith(prefix + "requests/")}
+                assert len(paid) == 5
+        self.bad_score = False
+        self.run(channel)
+        assert all(self.store.data[k] == v for k, v in paid.items())
+
+
+if __name__ == "__main__":
+    forbidden = install_isolation()
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+    from src import editorial_archive as archive, editorial_cinema as cinema, editorial_images as images
+    from src import editorial_review as review, editorial_routerai_two_articles as pipeline
+    from src import editorial_subscription as subscription, editorial_visual_matching as visual, editorial_zen_core as core
+    from src.editorial_ai_check import MODEL_A
+    from src.editorial_http import Blocked
+    from src.editorial_memory import digest
+    from src.editorial_publish import verified_package
+    from src.editorial_zen_cloud import CloudCore
+    from src.editorial_zen_executor import MeteredRouter, execute
+    from tests.test_editorial_cinema_sources import ONE, jpg, private_entry
+    from tests.test_editorial_zen_executor import Store
+
+    fixture = Fixture()
+    with ExitStack() as stack:
+        fixture.install(stack)
+        rows = []
+        for channel in CHANNELS:
+            if channel == "legends":
+                fixture.retry_bad_score()
+            else:
+                fixture.run(channel)
+            rows.extend(fixture.verify(channel))
+        for field in ("sha256", "original_sha256", "perceptual_hash"):
+            assert len({row[field] for row in rows}) == 21
+        frozen = dict(fixture.store.data), set(fixture.sent)
+        for channel in reversed(CHANNELS):
+            fixture.run(channel)
+        assert frozen == (fixture.store.data, fixture.sent)
+    assert not forbidden, forbidden
+    print("three synthetic packages verified")
