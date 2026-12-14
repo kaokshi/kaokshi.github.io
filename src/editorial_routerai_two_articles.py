@@ -329,6 +329,16 @@ class Spend:
         }, self.image_price, reserve=reserve, retain_image=retain_image)
 
 
+def _audit_decoder():
+    def unique_fields(pairs):
+        row = dict(pairs)
+        if len(row) != len(pairs):
+            raise ValueError("duplicate_field")
+        return row
+
+    return json.JSONDecoder(object_pairs_hook=unique_fields)
+
+
 def object_response(text, *, recover_repeated=False):
     """Parse one JSON object from a model reply.
 
@@ -337,8 +347,9 @@ def object_response(text, *, recover_repeated=False):
     an ambiguous reply is a real defect in some contexts.
     """
     try:
-        row = json.loads(text.removeprefix("```json").removesuffix("```").strip())
-    except ValueError:
+        body = text.removeprefix("```json").removesuffix("```").strip()
+        row = _audit_decoder().decode(body) if recover_repeated else json.loads(body)
+    except (ValueError, RecursionError):
         if not recover_repeated:
             raise UnsafeToTest("editorial_json_invalid") from None
         row = repeated_json_object(text)
@@ -358,47 +369,60 @@ def repeated_json_object(text):
     may only add keys. The copy with the most filled values wins, so a
     placeholder never wins over the real field. Nothing is invented here.
     """
-    body = text.removeprefix("```json").removesuffix("```").strip()
-    decoder = json.JSONDecoder()
+    body = text.strip().removeprefix("```json").removesuffix("```").strip()
+    decoder = _audit_decoder()
+    separator = re.compile(r"```\s*```json\s*")
     objects = []
     position = 0
     while position < len(body):
-        if body[position] not in "{[":
-            position += 1
-            continue
         try:
             value, end = decoder.raw_decode(body, position)
-        except ValueError:
-            break
+        except (ValueError, RecursionError):
+            return None  # Never accept only a prefix of an unfinished reply.
+        if not isinstance(value, dict):
+            return None
         objects.append(value)
         position = end
         while position < len(body) and body[position].isspace():
             position += 1
-    dictionaries = [row for row in objects if isinstance(row, dict)]
-    if len(dictionaries) < 2:
-        return None
-    if not all(compatible(dictionaries[0], other) for other in dictionaries[1:]):
-        # Different objects mean the reply is not a plain repetition.
-        return None
+        # Two separately fenced copies, not arbitrary intervening content.
+        fence = separator.match(body, position)
+        if fence:
+            position = fence.end()
+            if position == len(body):
+                return None
+
     def filled(value):
         if isinstance(value, dict):
             return sum(filled(item) for item in value.values())
         if isinstance(value, list):
             return sum(filled(item) for item in value)
         return 1 if value not in (None, "", [], {}, ()) else 0
-    return max(dictionaries, key=filled)
+    try:
+        return max(objects, key=filled) if len(objects) >= 2 and compatible(*objects) else None
+    except RecursionError:
+        return None
 
 
-def compatible(left, right):
-    """True when one value only adds keys to the other and never contradicts it."""
-    if isinstance(left, dict) and isinstance(right, dict):
-        return all(key in right and compatible(value, right[key])
-                   for key, value in left.items()) or \
-               all(key in left and compatible(value, left[key])
-                   for key, value in right.items())
-    if isinstance(left, list) and isinstance(right, list):
-        return len(left) == len(right) and all(compatible(a, b) for a, b in zip(left, right))
-    return left == right
+def compatible(*copies):
+    """Check every shared field, even when the first copy lacks it entirely."""
+    first = copies[0]
+    if any(type(value) is not type(first) for value in copies[1:]):
+        return False
+    if isinstance(first, dict):
+        ordered = sorted(copies, key=len)
+        if any(not a.keys() <= b.keys() for a, b in zip(ordered, ordered[1:])):
+            return False
+        # Validate each column independently, never construct a merged reply.
+        columns = {}
+        for obj in copies:
+            for key, value in obj.items():
+                columns.setdefault(key, []).append(value)
+        return all(compatible(*column) for column in columns.values() if len(column) > 1)
+    if isinstance(first, list):
+        return (all(len(value) == len(first) for value in copies[1:])
+                and all(compatible(*column) for column in zip(*copies)))
+    return all(value == first for value in copies[1:])
 
 
 def field(row, key, maximum):

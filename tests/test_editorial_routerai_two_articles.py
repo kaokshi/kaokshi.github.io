@@ -386,6 +386,29 @@ class TwoArticleTest(unittest.TestCase):
             with self.subTest(bad=bad), self.assertRaisesRegex(two.UnsafeToTest, "editorial_json_invalid"):
                 two.object_response(bad, recover_repeated=True)
 
+    def test_all_audit_copies_must_agree_even_with_an_incomplete_first_response(self):
+        from itertools import permutations
+
+        partial = {"style": "fixture"}
+        complete = {**partial, "issues": [], "images": [{"subject": "A", "anchor": "One"}]}
+        for disagreement in ({**complete, "issues": ["Missing reference"]},
+                             {**complete, "images": [{"subject": "A", "anchor": "Two"}]}):
+            for rows in permutations((partial, complete, disagreement)):
+                with self.subTest(rows=rows), self.assertRaisesRegex(two.UnsafeToTest, "editorial_json_invalid"):
+                    two.object_response("\n".join(map(json.dumps, rows)), recover_repeated=True)
+        bodies = [json.dumps(item) for item in (partial, complete, complete)]
+        for reply in ("".join(bodies), "\n".join("```json\n" + x + "\n```" for x in bodies)):
+            self.assertEqual(two.object_response(reply, recover_repeated=True), complete)
+
+    def test_repeated_audit_never_skips_non_objects_partial_tails_or_duplicate_fields(self):
+        valid = '{"issues":[],"images":[{"subject":"A"}]}'
+        repeated = valid + valid
+        for bad in ('{"issues":["unresolved"],"issues":[]}', '{"images":[{"subject":"A","subject":"B"}]}',
+                    '{"passed":true}{"passed":1}', repeated + '[]', repeated + 'false',
+                    repeated + '{"issues":', repeated + '{"issues":["unresolved"],"issues":[]}'):
+            with self.subTest(body=bad), self.assertRaisesRegex(two.UnsafeToTest, "editorial_json_invalid"):
+                two.object_response(bad, recover_repeated=True)
+
     def test_scene_review_recovers_only_quotes_in_evidence_for_versioned_reviews(self):
         malformed = '{"passed":true,"issues":[],"evidence":"Synthetic "quoted words" visible."}'
         with self.assertRaisesRegex(two.UnsafeToTest, "editorial_json_invalid"):
