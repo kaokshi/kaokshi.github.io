@@ -591,26 +591,32 @@ class MeteredRouter(Spend):
         return answer
 
 
-def delivery_feed(article, channel, word, rows, cached, *, check_blocks=None):
-    """Derive the private feed from the exact DOCX, including on interrupted assembly."""
-    from zipfile import BadZipFile
-    from .editorial_rss_body import rss_article
-    from .editorial_rss_preflight import PreflightBlocked
-
+def _delivery_record(raw, reason):
     def unique_fields(pairs):
         record = dict(pairs)
         if len(record) != len(pairs):
             raise ValueError("duplicate_field")
         return record
 
+    try:
+        record = json.loads(raw, object_pairs_hook=unique_fields)
+    except (ValueError, TypeError, RecursionError):
+        raise CoreBlocked(reason) from None
+    if not isinstance(record, dict):
+        raise CoreBlocked(reason)
+    return record
+
+
+def delivery_feed(article, channel, word, rows, cached, *, check_blocks=None):
+    """Derive the private feed from the exact DOCX, including on interrupted assembly."""
+    from zipfile import BadZipFile
+    from .editorial_rss_body import rss_article
+    from .editorial_rss_preflight import PreflightBlocked
+
     namespace = digest(article)
     if cached is not None:
-        try:
-            previous = json.loads(cached, object_pairs_hook=unique_fields)
-        except (ValueError, TypeError, RecursionError):
-            raise CoreBlocked("delivery_feed_conflict") from None
-        if (not isinstance(previous, dict) or type(previous.get("images")) is not int
-                or previous.get("publication_authorized") is not False):
+        previous = _delivery_record(cached, "delivery_feed_conflict")
+        if type(previous.get("images")) is not int or previous.get("publication_authorized") is not False:
             raise CoreBlocked("delivery_feed_conflict")
         # Early exports used channel-relative assets. Verify that exact layout
         # rather than normalizing arbitrary paths or replacing a pinned record.
@@ -1096,6 +1102,9 @@ class Session:
         if not split_cta(article["sections"][-1]["paragraphs"][-1], self.channel, url):
             raise CoreBlocked("article_subscription_link_missing")
         existing = self.read("delivery/article.docx")
+        old = self.read("delivery/manifest.json")
+        if old is not None and existing is None:
+            raise CoreBlocked("delivery_manifest_conflict")
         cached = self.read("delivery/rss-article.json")
         if cached is not None and existing is None:
             raise CoreBlocked("delivery_feed_conflict")
@@ -1129,6 +1138,27 @@ class Session:
                 reviewed_layout(blocks, rows, self.channel, article, self.quality_report["facts"],
                                 expected_title=title)
 
+        # A conflicting seal must stop recovery before creating any missing
+        # companions. Never replace the original Word file or its pinned review.
+        manifest = {
+            "article": self.article, "sha256": digest(existing), "images": len(rows),
+            "chars_without_spaces": checks["chars_without_spaces"],
+            "editorial_attempts": checks["editorial_attempts"], "publication_authorized": False,
+        }
+        if old is not None:
+            # QA may contain timestamps. Never change which successful review
+            # a sealed package refers to, or rewrite paid legacy checkpoints.
+            previous = _delivery_record(old, "delivery_manifest_conflict")
+            try:
+                source, visible = delivery_hashes(previous)
+            except ValueError:
+                raise CoreBlocked("delivery_manifest_conflict") from None
+            if (source != checks["text_sha256"] or visible not in (None, normalized_hash)
+                    or previous.get("title_sha256", digest(title)) != digest(title)
+                    or any(type(previous.get(k)) is not type(v) or previous[k] != v
+                           for k, v in manifest.items())):
+                raise CoreBlocked("delivery_manifest_conflict")
+
         feed = delivery_feed(self.article, self.channel, existing, rows, cached, check_blocks=check_blocks)
         if upload is None:
             try:
@@ -1143,24 +1173,7 @@ class Session:
                 raise CoreBlocked("delivery_upload_conflict") from exc
         if cached is None:
             self.save("delivery/rss-article.json", json_bytes(feed))
-        manifest = {
-            "article": self.article, "sha256": digest(existing), "images": len(rows),
-            "chars_without_spaces": checks["chars_without_spaces"],
-            "editorial_attempts": checks["editorial_attempts"], "publication_authorized": False,
-        }
-        old = self.read("delivery/manifest.json")
         if old is not None:
-            # QA may contain timestamps. Never change which successful review
-            # a sealed package refers to, or rewrite paid legacy checkpoints.
-            try:
-                previous = json.loads(old)
-                source, visible = delivery_hashes(previous)
-            except ValueError:
-                raise CoreBlocked("delivery_manifest_conflict") from None
-            if (source != checks["text_sha256"] or visible not in (None, normalized_hash)
-                    or previous.get("title_sha256", digest(title)) != digest(title)
-                    or any(previous.get(k) != v for k, v in manifest.items())):
-                raise CoreBlocked("delivery_manifest_conflict")
             return
         report = self.quality_report
         if (report.get("source_markdown_sha256") != checks["text_sha256"]

@@ -151,6 +151,44 @@ class PublishTest(unittest.TestCase):
             with self.assertRaises(PreflightBlocked):
                 inspect_private(Store(broken), ARTICLE, qa_pin)
 
+    def _resume_inputs(self, data):
+        manifest = json.loads(data[PREFIX + "delivery/manifest.json"])
+        report = json.loads(data[PREFIX + "quality/" + manifest["quality_sha256"] + ".json"])
+        checks = json.loads(data[PREFIX + "reports/" + manifest["text_qa_sha256"] + "/legends/text-qa.json"])
+        rows = [json.loads(data[PREFIX + f"accepted/{i}.json"]) for i in range(manifest["images"])]
+        session = SimpleNamespace(quality_report=report, channel="legends", article=ARTICLE,
+                                  read=lambda name: data.get(PREFIX + name),
+                                  save=lambda name, raw: self.fail("unexpected write: " + name))
+        return session, report, checks, rows
+
+    def test_conflicting_seal_stops_before_rebuilding_a_missing_companion(self):
+        data = artifacts()
+        session, report, checks, rows = self._resume_inputs(data)
+        key = PREFIX + "delivery/manifest.json"
+        original = data[key]
+        manifest = json.loads(original)
+        del data[PREFIX + "delivery/dzen-upload.zip"]
+        del data[PREFIX + "delivery/rss-article.json"]
+
+        def resume():
+            Session.document(session, "Тест & проверка", report["article"], checks, rows, None)
+
+        for mutation in ({"article": ARTICLE + "1"}, {"sha256": "a" * 64}, {"text_sha256": "b" * 64},
+                         {"title_sha256": "c" * 64}, {"quality_sha256": "bad"}, {"images": 7.0},
+                         {"chars_without_spaces": float(manifest["chars_without_spaces"])},
+                         {"editorial_attempts": True}, {"publication_authorized": 0}):
+            data[key] = json_bytes({**manifest, **mutation})
+            with self.subTest(field=next(iter(mutation))), self.assertRaisesRegex(CoreBlocked, "delivery_manifest_conflict"):
+                resume()
+        for malformed in (b"[]", b"{", b'{"publication_authorized":true,' + original[1:]):
+            data[key] = malformed
+            with self.assertRaisesRegex(CoreBlocked, "delivery_manifest_conflict"):
+                resume()
+        data[key] = original
+        del data[PREFIX + "delivery/article.docx"]
+        with self.assertRaisesRegex(CoreBlocked, "delivery_manifest_conflict"):
+            resume()
+
     def test_package_resume_checks_cached_rss_before_sealing_or_rewriting(self):
         from src.editorial_rss_body import rss_article
 
@@ -158,13 +196,7 @@ class PublishTest(unittest.TestCase):
         key = PREFIX + "delivery/rss-article.json"
         doc = PREFIX + "delivery/article.docx"
         word = data[doc]
-        manifest = json.loads(data[PREFIX + "delivery/manifest.json"])
-        report = json.loads(data[PREFIX + "quality/" + manifest["quality_sha256"] + ".json"])
-        checks = json.loads(data[PREFIX + "reports/" + manifest["text_qa_sha256"] + "/legends/text-qa.json"])
-        rows = [json.loads(data[PREFIX + f"accepted/{i}.json"]) for i in range(8)]
-        session = SimpleNamespace(quality_report=report, channel="legends", article=ARTICLE,
-                                  read=lambda name: data.get(PREFIX + name),
-                                  save=lambda name, raw: self.fail("unexpected write: " + name))
+        session, report, checks, rows = self._resume_inputs(data)
 
         def resume():
             Session.document(session, "Тест & проверка", report["article"], checks, rows, Path(folder))
@@ -203,13 +235,7 @@ class PublishTest(unittest.TestCase):
 
         data = artifacts()
         key = PREFIX + "delivery/dzen-upload.zip"
-        manifest = json.loads(data[PREFIX + "delivery/manifest.json"])
-        report = json.loads(data[PREFIX + "quality/" + manifest["quality_sha256"] + ".json"])
-        checks = json.loads(data[PREFIX + "reports/" + manifest["text_qa_sha256"] + "/legends/text-qa.json"])
-        rows = [json.loads(data[PREFIX + f"accepted/{i}.json"]) for i in range(7)]
-        session = SimpleNamespace(quality_report=report, channel="legends", article=ARTICLE,
-                                  read=lambda name: data.get(PREFIX + name),
-                                  save=lambda name, raw: self.fail("unexpected write: " + name))
+        session, report, checks, rows = self._resume_inputs(data)
 
         def resume():
             Session.document(session, "Тест & проверка", report["article"], checks, rows, None)
@@ -272,15 +298,9 @@ class PublishTest(unittest.TestCase):
         data = artifacts()
         word = PREFIX + "delivery/article.docx"
         original = data[word]
-        manifest = json.loads(data.pop(PREFIX + "delivery/manifest.json"))
-        del data[PREFIX + "delivery/dzen-upload.zip"]
-        del data[PREFIX + "delivery/rss-article.json"]
-        report = json.loads(data[PREFIX + "quality/" + manifest["quality_sha256"] + ".json"])
-        checks = json.loads(data[PREFIX + "reports/" + manifest["text_qa_sha256"] + "/legends/text-qa.json"])
-        rows = [json.loads(data[PREFIX + f"accepted/{i}.json"]) for i in range(7)]
-        session = SimpleNamespace(quality_report=report, channel="legends", article=ARTICLE,
-                                  read=lambda name: data.get(PREFIX + name),
-                                  save=lambda name, raw: self.fail("unexpected write: " + name))
+        session, report, checks, rows = self._resume_inputs(data)
+        for name in ("manifest.json", "dzen-upload.zip", "rss-article.json"):
+            del data[PREFIX + "delivery/" + name]
         for change in ("title", "contents", "intro", "body", "link", "url", "order", "appendix"):
             doc = Document(io.BytesIO(original))
             paragraphs = doc.paragraphs
