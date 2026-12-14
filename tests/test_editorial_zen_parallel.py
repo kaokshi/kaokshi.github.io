@@ -278,6 +278,48 @@ def verify_batches(Fixture, job, channels):
         assert p.calls == len(p.closed) == 20 and p.claims == p.closed
         assert p.claims[-1] == selected.article + "/" + retry
         assert all(v == f.store.data[k] for k, v in original.items())
+    # A verified, article-local source mismatch is neither a shared payer
+    # fault nor permission to select a replacement, even after a restart.
+    from tests.test_editorial_three_channels import CINEMA, SCIENCE
+    from src import editorial_review
+    for channel, reason in (("cinema", "cinema_review_title_outside_excerpt"),
+                            ("science", "science_distinct_sources_unconfirmed"),
+                            ("science", "science_primary_sources_unavailable")):
+        with ExitStack() as stack:
+            f, p = setup(stack)
+            pages = []
+
+            def held_source(url, *args, **kwargs):
+                pages.append(url)
+                raw = f.source(url, *args, **kwargs)
+                if channel == "cinema" and url == CINEMA[1]:
+                    return raw.replace(b"Test fixture Alpha", b"Test fixture Alpha (2001)")
+                if channel == "science" and url == SCIENCE[1]:
+                    return b"<html></html>" if reason.endswith("unavailable") else f.source(SCIENCE[0])
+                return raw
+
+            stack.enter_context(patch.object(editorial_review, "request", side_effect=held_source))
+            result = p.run()
+            key = articles[channel]
+            assert result == {a: reason if a == key else "sealed" for a in articles.values()}, result
+            assert [op for op in p.claims if op.startswith(key + "/")] == [key + "/plan"]
+            assert p.current is None and p.claims == p.closed and p.calls == len(p.claims) == 32
+            assert f.cloud.access(lambda c: c.article_work(key)[1]) == "plan"
+            assert not any("/delivery/" in name or "telegram" in name for name in f.store.data)
+            assert all(("private-batches/" + digest(a) + "/article.docx" in f.store.data) == (a != key)
+                       for a in articles.values())
+            p.barrier = None
+            frozen = dict(f.store.data), list(p.claims), list(pages), p.headroom
+            assert p.run() == result
+            assert frozen == (f.store.data, p.claims, pages, p.headroom)
+    with ExitStack() as stack:
+        f, p = setup(stack)
+        p.scope = replace(p.scope, grants=tuple(g for g in p.scope.grants if g.article == articles["cinema"]))
+        p.barrier = None
+        # No persisted hold: an identical message from a callback remains global.
+        with patch.object(_Lane, "attempt", side_effect=CoreBlocked("cinema_review_title_outside_excerpt")):
+            assert p.run() == {articles["cinema"]: "shared_stop:unverified"}
+        assert not p.claims and not p.calls
     for failure, stop in (("unknown", "provider_usage_unavailable"), ("rate", "routerai_http_429"),
                           ("post_claim", "batch_budget_exhausted")):
         with ExitStack() as stack:
@@ -412,6 +454,26 @@ class AtomicLimits(unittest.TestCase):
             lane.quote = replace(lane.quote, daily_limit=c.main)
             self.assertEqual(lane.available(c), 2)
         self.cloud.access(available)
+
+    def test_source_hold_must_be_the_exact_blocked_plan_and_have_no_pending_charge(self):
+        from src.editorial_zen_parallel import SOURCE_HOLDS
+        for reason, channel in SOURCE_HOLDS.items():
+            article = self.articles[0].replace("/legends/", "/" + channel + "/")
+            for change in ("none", "stage", "revision", "channel", "status", "pending"):
+                lane = self.lane()
+                lane.revision = 4
+                lane.owns_payer = False
+                if change != "channel":
+                    lane.grant = replace(lane.grant, article=article)
+                if change == "pending":
+                    lane.pending = object()
+                record = {"stage": "draft" if change == "stage" else "plan", "reason": reason,
+                          "status": "ready" if change == "status" else "blocked",
+                          "modeRevision": 5 if change == "revision" else 4}
+                held = {"status": "blocked", "reason": "recovery_review_required", "recovery": record}
+                with self.subTest(reason=reason, change=change), patch.object(lane, "dispatch", return_value=held):
+                    self.assertEqual(lane.run(), reason if change == "none" else "shared_stop:unverified")
+                    self.assertEqual(lane.batch.stop.is_set(), change != "none")
 
     def test_foreign_delivery_and_writes_are_rejected(self):
         view = self.lane().store
