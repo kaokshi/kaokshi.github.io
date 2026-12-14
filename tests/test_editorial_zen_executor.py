@@ -1641,6 +1641,85 @@ class ExecutorTest(unittest.TestCase):
         self.assertEqual(retained, [b"fixture", b"fixture"])
         self.assertEqual(self.cloud.access(lambda c: c.snapshot())["budget"]["meteredRub"], "0.94")
 
+    def test_undecodable_illustration_never_buys_a_pixel_check_but_keeps_the_repair_guard(self):
+        from src import editorial_routerai_two_articles as pipeline
+        from src.editorial_length import length_policy
+        from src.editorial_zen_executor import SEED_ROUTE
+        from unittest.mock import Mock
+
+        seen = []
+
+        def transport(path, token, body=None, **kwargs):
+            if path == "/models":
+                return {"data": [{"id": model, "pricing_units": {"image_output": "image",
+                                  "prompt": "token", "completion": "token"},
+                                  "pricing": {"image_output": "1", "prompt": "0.0001", "completion": "0.0001"}}
+                                 for model in set(MODELS.values())]}
+            if path == SEED_ROUTE:
+                return {"data": {"endpoints": [{"tag": "seed", "country": "sg"}]}}
+            if path == "/images":
+                seen.append("image")
+                return {"data": [{"b64_json": "YnJva2Vu"}], "usage": {"cost": "0.4"}}
+            self.assertEqual(path, "/chat/completions")
+            text = body["messages"][-1]["content"]
+            if "Локальная проверка" in text:
+                seen.append("fix")
+                answer = {"fix": "Blue door in the hallway"}
+            elif "Предлагаемая замена:" in text:
+                seen.append("guard")
+                answer = {"compatible": True}
+            else:
+                self.fail("no valid pixels to send for review")
+            return {"usage": {"cost": "0.01"}, "choices": [
+                {"message": {"content": json.dumps(answer)}, "finish_reason": "stop"}]}
+
+        session = Session(self.cloud, self.article)
+        for stage in ("plan", "draft", "edit", "visual_plan"):
+            session.pass_stage(stage)
+        scene = {"kind": "illustration", "brief": "Door in the hall", "subject": "Door"}
+        index = Mock()
+        index.save.side_effect = OSError("broken image")
+        for _ in range(2):
+            session = Session(CloudCore(self.store), self.article)
+            router = MeteredRouter(session, "synthetic", transport=transport, balance=lambda _: 100)
+            with tempfile.TemporaryDirectory() as root, length_policy("v3"):
+                result = pipeline.illustrate(router, session.save, {}, "legends", {"intro": ["Hall."]},
+                                             "Title", "Style", [scene], index, Path(root), 0, [],
+                                             checkpoints=session)
+            self.assertEqual(result, ([], [], [0]))
+            self.assertEqual(seen, ["image", "fix", "guard"] * 4 + ["image"])
+            for n in range(1, 6):
+                step = f"image-00-attempt-{n}"
+                record = json.loads(session.read(f"legends/attempts/{step}-qa.json"))
+                self.assertEqual((record["status"], record["review_skipped"]), ("rejected", "no_pixels"))
+                self.assertNotIn("qwen", record)
+                self.assertIsNone(session.read(f"requests/{step}-qas.json"))
+            self.assertFalse(session.registered_images)
+
+    def test_missing_pixels_preserve_old_qa_and_block_orphaned_or_truncated_payments(self):
+        session = Session(self.cloud, self.article)
+        for stage in ("plan", "draft", "edit", "visual_plan"):
+            session.pass_stage(stage)
+        step = "image-00-attempt-1-qas"
+        session.save(f"requests/{step}.json", b"legacy")
+        self.assertFalse(session.skip_empty_pixel_review(step))  # Normal reply verification still required.
+        retry = step + "-length-retry"
+        with self.assertRaisesRegex(CoreBlocked, "image_review_reply_missing_after_dispatch"):
+            self.router().chat_attempt(retry, "brain", "prompt", 2000, ())
+        session.save(f"requests/{retry}.json", b"retry")
+        self.assertEqual(self.router().chat_attempt(retry, "brain", "prompt", 2000, ()), ("prompt", 2000))
+        for n, suffix in enumerate((".generation", ".claudy-before", "-length-retry"), 1):
+            other = f"image-{n:02d}-attempt-1-qas"
+            session.save(f"requests/{other}{suffix}.json", b"legacy")
+            with self.assertRaisesRegex(CoreBlocked, "image_review_reply_missing_after_dispatch"):
+                session.skip_empty_pixel_review(other)
+        charged = "image-04-attempt-1-qas"
+        self.cloud.access(lambda c: c.reserve_call(
+            self.article + "/" + charged, self.article, "images", "required_check", 1), change=True)
+        with self.assertRaisesRegex(CoreBlocked, "image_review_reply_missing_after_dispatch"):
+            session.skip_empty_pixel_review(charged)
+        self.assertEqual(self.calls, [])
+
     def test_image_batch_reserves_each_request_before_overlapping_transport(self):
         from threading import Barrier, Lock
 
