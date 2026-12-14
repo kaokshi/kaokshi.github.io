@@ -682,6 +682,17 @@ def still_title_consistent(title, caption, year=None, *, cast=False):
         if not marker:
             # Neutral descriptions are fine; an explicit part number after
             # the title is not (e.g. "North II (2024), film still").
+            if type(year) is int:
+                # The copyright year does not override a conflicting edition
+                # directly attached to the title. Don't infer a date from
+                # ordinary numbers, a cast credit or words within the title.
+                subject = _STILL_CREDIT.split(label, maxsplit=1)[0]
+                years = r"\(\s*((?:18|19|20)\d{2})\s*\)|\[\s*((?:18|19|20)\d{2})\s*\]"
+                for match in re.finditer(years, subject):
+                    if int(match[1] or match[2]) != year:
+                        prefix = cinema_search_key(subject[max(0, match.start() - 512):match.start()])
+                        if (" " + prefix).endswith(" " + expected):
+                            return False
             tail = (" " + cinema_search_key(label) + " ").partition(" " + expected + " ")[2]
             return not _STILL_PART.match(tail)
         label = label[marker.end():]
