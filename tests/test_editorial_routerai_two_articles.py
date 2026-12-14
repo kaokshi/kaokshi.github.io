@@ -581,6 +581,193 @@ class TwoArticleTest(unittest.TestCase):
             checkpoint.save.assert_called_once()
             self.assertEqual(spend.chat.call_args.kwargs["pictures"], ("synthetic-sheet",))
 
+
+    def cinema_story_audit_prompts(self, version, *, spoilers, retry=False):
+        from src.editorial_cinema import evidence as checked_sources
+
+        class ReachedAudit(RuntimeError):
+            pass
+
+        qid, title = "Q81234567", "Synthetic Fixture"
+        option = {"qid": qid, "title": title, "original_title": title, "year": 2024}
+        plan = {**option, "film_title": title, "title": "Синтетический сюжет фильма",
+                "assignment": "Подготовь пробную рецензию.", "format": "retelling" if spoilers else "review",
+                "spoilers": spoilers}
+        urls = ["https://www.paramount.com/story-fixture", "https://www.rogerebert.com/reviews/story-fixture"]
+        rows = [{"url": url, "status": "accessible", "text": title + ": " + synopsis * 24}
+                for url, synopsis in zip(urls, (
+                    "Arina leaves the tower before finding the map. The final reveal follows those events. ",
+                    "The film shows Arina step out of the tower, then discover the map, before the final twist. "))]
+        identity = {"film": {**option, "years": [2024], "cast": ["Actor"], "directors": ["Director"]},
+                    "documents": [{"url": "https://www.wikidata.org/wiki/" + qid, "status": "accessible",
+                                   "text": "Test film metadata"}]}
+        registry = {qid: {**option, "plot_sources": [{"url": url, "reviewed": True, "version_year": 2024,
+                                                     "kind": "complete_plot"} for url in urls]}}
+        state = {"inputs/title-audit-contract.json": two.json_bytes({"schema": "zen-core/title-audit-contract-v1"})}
+        if version is not None:
+            state[two.CINEMA_CONTRACT] = two.json_bytes({"schema": f"zen-core/cinema-review-source-v{version}"})
+            state[two.CINEMA_REVIEW_OPTIONS] = two.json_bytes([option])
+        checkpoint = Mock(article="fixture/cinema/1", mode="autonomous")
+        checkpoint.read.side_effect = state.get
+        checkpoint.save.side_effect = state.__setitem__
+        checkpoint.cinema_registry.return_value = registry
+        checkpoint.cinema_correction_options.return_value = None
+        checkpoint.editorial_replay_state.return_value = (set(), False)
+        checkpoint.cinema_evidence.side_effect = lambda plan, registry, check: check(plan, registry)
+        synthetic_intro = ("Сначала Арина находит карту, а затем выходит из башни. "
+                           "В конце выясняется, что города не существует.")
+        article = {"intro": [synthetic_intro], "sections": [
+            {"heading": f"Тема {i}", "paragraphs": ["Деталь фильма."]} for i in range(6)]}
+        fixed = {**article, "intro": ["Арина выходит из башни, а потом находит карту."]}
+        prompts = {}
+        evidence = []
+
+        def capture(channel, operation, role, prompt, cap, **kwargs):
+            if operation == "editorial_and_image_plan":
+                prompts[operation] = prompt
+                if retry:
+                    return '{"issues":["Порядок событий перепутан"],"claims":[]}'
+                raise ReachedAudit(operation)
+            if retry and operation == "audit-correction-2":
+                return "fixed text"
+            if retry and operation == "audit-correction-2-qa":
+                prompts[operation] = prompt
+                raise ReachedAudit(operation)
+            raise AssertionError(f"unexpected operation {operation}")
+
+        def verified(plan, registry, **kwargs):
+            result = checked_sources(plan, registry, resolver=lambda *_: identity, **kwargs)
+            evidence.append(result)
+            return result
+
+        reader = lambda urls, _: [r for r in rows if r["url"] in urls]
+        spend = Mock(image_price=Decimal(0))
+        spend.chat.side_effect = capture
+        resume = {"plan": json.dumps(plan), "draft": "draft", "edited": "edited"}
+        with (length_policy("v3"),
+              patch.object(two, "review_source_reader", return_value=reader),
+              patch.object(two, "film_evidence", side_effect=verified),
+              patch.object(two, "registered_stills", return_value=[{"sha256": str(i)} for i in range(7)]),
+              patch.object(two, "check_text", side_effect=lambda raw, *_args, **_kw: (
+                  fixed if raw == "fixed text" else article, {"issues": []})),
+              patch.object(two, "grammar", return_value={"status": "completed", "issues": []}),
+              self.assertRaises(ReachedAudit)):
+            two.evaluate_channel("cinema", spend, Mock(), {"articles": {}}, None, None, [], ([], []), resume,
+                                 checkpoints=checkpoint)
+        self.assertEqual(state[two.CINEMA_CONTRACT], two.json_bytes(
+            {"schema": f"zen-core/cinema-review-source-v{3 if version is None else version}"}))
+        self.assertEqual(len(evidence), 1)
+        self.assertIs(evidence[0]["spoilers"], spoilers)
+        self.assertEqual(evidence[0]["format"], plan["format"])
+        self.assertEqual([r["url"] for r in evidence[0]["records"][1:3]], urls)
+        self.assertEqual(spend.chat.call_count, 3 if retry else 1)
+        return prompts
+
+
+    def test_cinema_auditors_receive_verified_spoiler_policy_and_chronology(self):
+        for retry in (False, True):
+            with self.subTest(retry=retry):
+                review = self.cinema_story_audit_prompts(4, spoilers=False, retry=retry)
+                retelling = self.cinema_story_audit_prompts(4, spoilers=True, retry=retry)
+                self.assertEqual(set(review), set(retelling))
+                for operation in review:
+                    self.assertIn("Допустимый формат: review.", review[operation])
+                    self.assertIn("Спойлеры запрещены", review[operation])
+                    self.assertNotIn("Спойлеры разрешены", review[operation])
+                    self.assertIn("Допустимый формат: retelling.", retelling[operation])
+                    self.assertIn("Спойлеры разрешены", retelling[operation])
+                    self.assertNotIn("Спойлеры запрещены", retelling[operation])
+                    for prompt in (review[operation], retelling[operation]):
+                        self.assertIn("Наличие двух событий в источнике ещё не подтверждает их порядок", prompt)
+                        self.assertIn("Не путай порядок показа сцен и хронологию событий", prompt)
+
+
+    def test_existing_cinema_audits_replay_the_same_terminal_paid_replies(self):
+        from contextlib import closing
+        from sqlite3 import Row, connect
+        from types import SimpleNamespace
+        from src.editorial_routerai_receipts import reply_proof
+        from src.editorial_zen_core import CoreBlocked
+        from src.editorial_zen_executor import MeteredRouter, classify
+
+        # Exact pre-change fingerprints reconstructed by evaluate_channel
+        # and the default RouterAI adapter, including model, cap and system.
+        fingerprints = {
+            "editorial_and_image_plan": "53c03d3df7fd31333b6d3cc100f6861f76878d1d3c275fd77e4a682fe34160b3",
+            "audit-correction-2-qa": "7f0f16c34879b5cc7f59d35f7cd2c936e02f2a1fdec47e2c99120a8a8b6d7a0c",
+        }
+        roles = {"plan": "brain", "draft": "draft", "edit": "edit", "editorial_and_image_plan": "brain",
+                 "audit-correction-2": "edit", "audit-correction-2-qa": "brain", "article_visual_review": "brain"}
+        fresh = self.cinema_story_audit_prompts(4, spoilers=False, retry=True)
+        for version in (1, 2, 3):
+            with self.subTest(version=version), closing(connect(":memory:")) as db:
+                db.row_factory = Row
+                db.execute("CREATE TABLE spend (id, article, stage, reason, slot, actual, main, reserve)")
+                db.execute("CREATE TABLE bounded_uncertain_charges (request, evidence_sha, maximum)")
+                article = "terminal-cinema/cinema/1"
+                answer = {"usage": {"cost": "0.01"}, "choices": [
+                    {"finish_reason": "stop", "message": {"content": "synthetic terminal reply"}}]}
+                artifacts = {}
+                for step, role in roles.items():
+                    operation = f"{article}/{step}"
+                    model = two.MODELS[role]
+                    fingerprint = fingerprints.get(step, "a" * 64)
+                    phase, reason, slot = classify(step, role)
+                    db.execute("INSERT INTO spend VALUES (?,?,?,?,?,?,?,?)",
+                               (operation, article, phase, reason, slot, "0.01", "0.01", "0"))
+                    reply = {"fingerprint": fingerprint, "answer": answer}
+                    identifier = "rai-synthetic-" + step if version >= 2 else None
+                    if identifier:
+                        artifacts[f"requests/{step}.generation.json"] = two.json_bytes({
+                            "schema": "zen-core/provider-generation-v1", "operation": operation,
+                            "model": model, "fingerprint": fingerprint, "generationId": identifier})
+                    if version == 3:
+                        reply.update(reply_proof(operation, model, fingerprint, answer, identifier))
+                    artifacts[f"requests/{step}.json"] = two.json_bytes(reply)
+                snapshot = dict(artifacts)
+                balance = Mock(side_effect=AssertionError("terminal replay asked for live balance"))
+                transport = Mock(side_effect=AssertionError("terminal replay dispatched to provider"))
+                session = Mock(next_stage="package", article=article, plan={}, package_requests=frozenset(artifacts),
+                               registered_images=dict.fromkeys(range(7), b"synthetic accepted slot"))
+                session.read.side_effect = artifacts.get
+                ledger = SimpleNamespace(db=db, article_work=lambda _article: ({}, "package"))
+
+                def access(read, *, change=False):
+                    self.assertFalse(change, "terminal replay tried to settle or reserve a payment")
+                    return read(ledger)
+
+                session.core.access.side_effect = access
+                router = MeteredRouter(session, "synthetic", transport=transport, balance=balance, use_seedream=False)
+                for spoilers in (False, True):
+                    prompts = self.cinema_story_audit_prompts(version, spoilers=spoilers, retry=True)
+                    for stage, prompt in prompts.items():
+                        self.assertEqual(router.chat("cinema", stage, "brain", prompt, 7500), "synthetic terminal reply")
+                for stage, prompt in fresh.items():
+                    with self.assertRaisesRegex(CoreBlocked, "paid_checkpoint_input_changed"):
+                        router.chat("cinema", stage, "brain", prompt, 7500)
+                self.assertEqual(len(router.report["calls"]), 4)
+                self.assertTrue(all(call["replayed"] for call in router.report["calls"]))
+                session.core.access.assert_called_once()
+                session.save.assert_not_called()
+                balance.assert_not_called()
+                transport.assert_not_called()
+                self.assertEqual(artifacts, snapshot)
+
+    def test_fresh_cinema_order_uses_v3_and_v4_requires_an_existing_explicit_pin(self):
+        checkpoint = Mock()
+        stored = {}
+        checkpoint.read.side_effect = stored.get
+        checkpoint.save.side_effect = stored.__setitem__
+
+        self.assertEqual(two.pinned_cinema_source_contract(checkpoint), 3)
+        self.assertEqual(stored[two.CINEMA_CONTRACT], two.json_bytes({"schema": "zen-core/cinema-review-source-v3"}))
+        self.assertEqual(self.cinema_story_audit_prompts(None, spoilers=False, retry=True),
+                         self.cinema_story_audit_prompts(3, spoilers=False, retry=True))
+        checkpoint.save.reset_mock()
+        stored[two.CINEMA_CONTRACT] = two.json_bytes({"schema": "zen-core/cinema-review-source-v4"})
+        self.assertEqual(two.pinned_cinema_source_contract(checkpoint), 4)
+        checkpoint.save.assert_not_called()
+
     def test_existing_paid_contract_is_not_changed(self):
         for evidence in (f"requests/{stage}{suffix}" for stage in (
                 "plan", "draft", "edit", "editorial_and_image_plan")
