@@ -78,6 +78,30 @@ class TestCycle(unittest.TestCase):
         with self.assertRaises(CoreBlocked):
             run()
 
+    def test_conflicting_second_receipt_does_not_clear_the_first_article_or_change_costs(self):
+        from tests.test_editorial_zen_chat_resume import bound_legends_fixture, JOB
+        from src.editorial_plan_contract import LEGENDS_PLAN_REASON, LEGENDS_VISUAL_REASON
+
+        for visual, stage, reason in ((False, "plan", LEGENDS_PLAN_REASON),
+                                      (True, "visual_plan", LEGENDS_VISUAL_REASON)):
+            ledger, artifacts, key = bound_legends_fixture(visual)
+            store = Store()
+            store.immutable(STATE, ledger)
+            receipt = key + ".generation.json"
+            other = json.loads(artifacts[receipt])
+            other["operation"] = other["operation"].replace("/legends/2/", "/legends/1/")
+            artifacts[receipt] = json.dumps(other).encode()
+            for name, raw in artifacts.items():
+                store.immutable(name, raw)
+            before = store.data.copy()
+            revision = store.read(STATE)[1]
+            scope = {JOB + "/legends/1", JOB + "/legends/2"}
+            steps = ",".join(f"legends/{i}:{stage}:{reason}" for i in (1, 2))
+            with self.subTest(stage=stage), self.assertRaisesRegex(CoreBlocked, "saved_legends_.*_not_verified"):
+                runner.chat_cinema_releases(CloudCore(store), steps, revision, JOB, "legends", scope,
+                    guard=lambda *_: 0, account=lambda *_: {"executionEnabled": True, "productionLanes": {}})
+            self.assertEqual(store.data, before)
+
     def test_seedream_recovery_books_exact_charge_preserves_attempt_and_releases_stage(self):
         from tests.test_editorial_zen_chat_resume import seedream_recovery_fixture, JOB
         from src.editorial_seedream_billing import image_bound

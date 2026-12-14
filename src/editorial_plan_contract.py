@@ -4,8 +4,9 @@ No transport, article generation, or mutation of provider evidence.
 """
 import hashlib
 import json
-import re
 from decimal import Decimal
+
+from .editorial_routerai_receipts import verified_reply
 from .editorial_zen_core import CoreBlocked
 
 # Free-form instructions are not article length or identity fields.
@@ -33,6 +34,17 @@ def has_request_marker(checkpoints, *stages):
     return any(checkpoints.read(name) is not None for name in names)
 
 
+def _paid_routerai_answer(store, prefix, article, step, model):
+    """Check the same reply and optional generation receipt before dispatch and atomic release."""
+    key = prefix + "requests/" + step
+    record = json.loads(store.read(key + ".json")[0])
+    receipt = store.read(key + ".generation.json")[0]
+    if not isinstance(record, dict) or not verified_reply(record, receipt, article + "/" + step, model,
+                                                          record.get("fingerprint")):
+        raise ValueError()
+    return record["answer"]
+
+
 def verify_paid_legends_plan(store, core, article):
     """Only reopen an oversized, otherwise valid, settled RouterAI plan.
 
@@ -48,16 +60,14 @@ def verify_paid_legends_plan(store, core, article):
                 or model != "anthropic/claude-sonnet-5.5"
                 or settings.get("providers", {}).get("plan", "routerai") != "routerai"):
             raise ValueError()
-        paid = json.loads(store.read(prefix + "requests/plan.json")[0])
+        answer = _paid_routerai_answer(store, prefix, article, "plan", model)
         saved = json.loads(store.read(prefix + "legends/qwen-plan.json")[0])
-        answer = paid["answer"]
         choice = answer["choices"][0]
         raw = choice["message"]["content"].strip()
         plan = json.loads(raw.removeprefix("```json").removesuffix("```").strip())
         assignment = plan["assignment"]
         title = plan["title"]
-        if (not re.fullmatch(r"[a-f0-9]{64}", paid["fingerprint"])
-                or answer["model"] != model or choice["finish_reason"] != "stop"
+        if (answer["model"] != model or choice["finish_reason"] != "stop"
                 or saved["output"] != raw
                 or saved["sha256"] != hashlib.sha256(raw.encode()).hexdigest()
                 or not isinstance(title, str) or not 4 <= len(title.strip()) <= 180
@@ -70,7 +80,7 @@ def verify_paid_legends_plan(store, core, article):
         if (charge is None or charge[0] is None
                 or Decimal(charge[0]) != Decimal(str(answer["usage"]["cost"]))):
             raise ValueError()
-    except (ValueError, KeyError, TypeError, IndexError, AttributeError, ArithmeticError):
+    except (ValueError, KeyError, TypeError, IndexError, AttributeError, ArithmeticError, RecursionError):
         raise CoreBlocked("saved_legends_plan_not_verified") from None
 
 
@@ -98,15 +108,13 @@ def release_paid_legends_visual(store, core, article):
                 or model != "anthropic/claude-sonnet-5.5"
                 or settings.get("providers", {}).get("visual_plan", "routerai") != "routerai"):
             raise ValueError()
-        paid = json.loads(store.read(prefix + "requests/" + operation + ".json")[0])
+        answer = _paid_routerai_answer(store, prefix, article, operation, model)
         saved = json.loads(store.read(prefix + "legends/qwen-visual-plan.json")[0])
-        answer = paid["answer"]
         choice = answer["choices"][0]
         raw = choice["message"]["content"].strip()
         audit = json.loads(raw.removeprefix("```json").removesuffix("```").strip())
         style = audit["style"]
-        if (not re.fullmatch(r"[a-f0-9]{64}", paid["fingerprint"])
-                or answer["model"] != model or choice["finish_reason"] != "stop"
+        if (answer["model"] != model or choice["finish_reason"] != "stop"
                 or audit != saved or audit["issues"] != [] or audit["claims"] != []
                 or not isinstance(style, str) or not 950 < len(style.strip()) <= STYLE_MAX
                 or not isinstance(audit["images"], list) or len(audit["images"]) != 7
@@ -117,6 +125,6 @@ def release_paid_legends_visual(store, core, article):
         if (charge is None or charge[0] is None
                 or Decimal(charge[0]) != Decimal(str(answer["usage"]["cost"]))):
             raise ValueError()
-    except (ValueError, KeyError, TypeError, IndexError, AttributeError, ArithmeticError):
+    except (ValueError, KeyError, TypeError, IndexError, AttributeError, ArithmeticError, RecursionError):
         raise CoreBlocked("saved_legends_visual_not_verified") from None
     return core.clear_blocked_stage(article, "visual_plan", LEGENDS_VISUAL_REASON)
