@@ -491,6 +491,56 @@ class CinemaCheckpointTest(unittest.TestCase):
             session._image_provenance([row])
         self.assertEqual(session.core.store.data, before)
 
+    def test_selected_film_grant_is_rechecked_at_fresh_dispatch_for_both_providers(self):
+        from datetime import date
+        from unittest.mock import Mock
+
+        class Clock(date):
+            day = date(2030, 1, 1)
+
+            @classmethod
+            def today(cls):
+                return cls.day
+
+        session = self.session()
+        session.save(self.key, json.dumps(self.proof).encode())
+        row = {"film_id": "Q1", "kind": "photo", "rights_status": "not_checked",
+               "source": "licensed_still", "permitted_use": "dzen_editorial", "valid_through": "2030-01-01"}
+        rows = [row] + [dict(row, valid_through="2031-01-01") for _ in range(6)]
+        stored = dict(session.core.store.data)
+        session.account = Mock(side_effect=AssertionError("unexpected claim"))
+        transport = Mock(return_value={"data": [{"id": name} for name in set(MODELS.values())]})
+        router = MeteredRouter(session, "fixture", transport=transport, use_seedream=False,
+                               balance=Mock(side_effect=AssertionError("unexpected balance check")))
+        router.claudy = Mock()
+        transport.reset_mock()
+        with patch("src.editorial_cinema.date", Clock):
+            session.preflight_visual_review(rows)
+            session.permit("qa")  # The last day itself is covered.
+            Clock.day = date(2030, 1, 2)
+            for operation in ("article_visual_review", "article_visual_review-length-retry"):
+                with self.assertRaisesRegex(CoreBlocked, "film_still_grant_invalid"):
+                    router.request("cinema", operation, "brain", "/chat/completions", {}, 1)
+                with self.assertRaisesRegex(CoreBlocked, "film_still_grant_invalid"):
+                    router.claudy_request("cinema", operation, "brain", {}, 1)
+            session.permit("package")  # No retroactive re-authorization of a paid request.
+        self.assertEqual(session.core.store.data, stored)
+        session.account.assert_not_called()
+        router.claudy.counter.assert_not_called()
+        transport.assert_not_called()
+
+    def test_only_explicit_licensed_stills_require_a_current_grant_for_new_review(self):
+        session = self.session()
+        session.save(self.key, json.dumps(self.proof).encode())
+        row = {"film_id": "Q1", "kind": "photo", "rights_status": "not_checked", "source": "licensed_still"}
+        for grant in ({}, {"permitted_use": "personal", "valid_through": "2099-01-01"},
+                      {"permitted_use": "dzen_editorial", "valid_through": "unknown"}):
+            session.preflight_visual_review([{**row, **grant}])
+            with self.assertRaisesRegex(CoreBlocked, "film_still_grant_invalid"):
+                session.permit("qa")
+        session.preflight_visual_review([dict(row, source="commons_still")])
+        session.permit("qa")
+
     def test_replay_preserves_safe_downgrade_and_verified_detailed_mode(self):
         from unittest.mock import Mock
 

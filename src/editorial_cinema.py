@@ -692,6 +692,14 @@ def press_scene_candidate(asset_url, *labels):
 PRIVATE_STILL_KINDS = {"licensed_still", "commons_still"}
 
 
+def current_still_grant(permitted_use, valid_through):
+    """Use the same inclusive grant boundary for intake and a fresh paid review."""
+    try:
+        return permitted_use == "dzen_editorial" and date.fromisoformat(valid_through) >= date.today()
+    except (TypeError, ValueError):
+        return False
+
+
 def reviewed_source(row, film):
     """Private, exact-title asset references. No arbitrary URL is fetched.
     An evidence record does not change the project's legal clearance status."""
@@ -714,8 +722,7 @@ def reviewed_source(row, film):
         if not press_scene_candidate(row["asset_url"], row["scene"]):
             return False
         if row["source_type"] == "licensed_still":
-            return (row.get("permitted_use") == "dzen_editorial"
-                    and date.fromisoformat(row["valid_through"]) >= date.today())
+            return current_still_grant(row.get("permitted_use"), row.get("valid_through"))
         from .editorial_images import LICENSES
         return (urlsplit(row["source_page"]).hostname == "commons.wikimedia.org"
                 and urlsplit(row["asset_url"]).hostname == "upload.wikimedia.org"

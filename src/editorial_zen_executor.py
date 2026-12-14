@@ -20,7 +20,7 @@ from .editorial_claudy import (CLAUDY_PATH, EDITORIAL_LANE, RATES as CLAUDY_RATE
                                configured_claudy, counter_eligible, counter_settlement, editorial_request,
                                inspect_response, request_bound, request_identifier)
 from .editorial_cinema import (CINEMA_GALLERY_ROUNDS, CREATOR_STUDIO_GALLERY, CinemaAssets, archive_film_identity, archive_source_record, eligible_year, prepare_fresh_stills,
-                               press_scene_candidate, read_cinema_index, registered_stills,
+                               current_still_grant, press_scene_candidate, read_cinema_index, registered_stills,
                                validate_evidence_binding, verify_fresh_release)
 from .editorial_images import ImageIndex
 from .editorial_image_provenance import metadata_matches, metadata_sha256
@@ -745,6 +745,7 @@ class Session:
         self.seedream_only = False
         self.legacy_seedream_recovery = False
         self.private_photo_review = False
+        self._review_grants = ()
         # RouterAI account lane: None = the shared hold; a channel name = that
         # channel's own hold when channels run in parallel.
         self.account_lane = None
@@ -913,6 +914,10 @@ class Session:
         self.check_control()
         if self.target and STAGES.index(stage) > STAGES.index(self.target):
             raise Pause("requested_stage_boundary")
+        # Both providers call permit before reserving a new review (including
+        # a length retry), not when authenticating an existing paid reply.
+        if stage == "qa" and any(not current_still_grant(*grant) for grant in self._review_grants):
+            raise CoreBlocked("film_still_grant_invalid")
         if self.mode == "semi_autonomous" and stage in ("images", "package"):
             self.core.access(lambda c: c.check_approval(self.article, stage))
 
@@ -1471,6 +1476,11 @@ class Session:
         return statuses
 
     def preflight_visual_review(self, rows):
+        if self.channel in CINEMA_CHANNELS:
+            # Seven other usable candidates in the catalogue cannot renew a
+            # license on a selected frame. Keep only this run's pinned fields.
+            self._review_grants = tuple((row.get("permitted_use"), row.get("valid_through"))
+                                        for row in rows if row.get("source") == "licensed_still")
         # A package-only replay already has a paid review and sealed QA.
         # It still goes through receipt verification and final quality below.
         if self.next_stage != "package":
