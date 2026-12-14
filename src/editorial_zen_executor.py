@@ -38,7 +38,7 @@ from .editorial_routerai_two_articles import (ARCHIVED_DIAGRAM_ROUND, ARCHIVED_P
                                               SCIENCE_SOURCE_SECOND_OPINION, SEEDREAM_ASSIGNMENT,
                                               SYSTEM, ROUTERAI_LENGTH_RETRY_SUFFIX, Spend, chat_payload, cinema_key, evaluate_channel, json_bytes,
                                               cinema_source_version, correction_fact_checkers, money, safe_reason,
-                                              saved_cinema_evidence, science_plan_options,
+                                              saved_cinema_evidence, science_plan_options, _saved_text_reply,
                                               reviewed_layout_rows, saved_editorial_selection, science_source_domains, science_source_urls, usage_details)
 from .editorial_performance import measure, timed, profile_execution
 from .editorial_zen_cloud import CloudCore, GitHubStore, RequestInventory
@@ -1306,7 +1306,7 @@ class Session:
                 yield stage
             yield from (f"{stage}-{check}" for check in IMAGE_CHECKS)
 
-    def _has_frame_request_history(self, steps):
+    def _has_request_history(self, steps):
         steps = tuple(steps)
         if has_request_marker(self, *steps):
             return True
@@ -1316,10 +1316,24 @@ class Session:
         return self.core.access(lambda c: c.db.execute(
             f"SELECT 1 FROM spend WHERE id IN ({markers})", operations).fetchone() is not None)
 
+    def skip_repeated_text_review(self, attempt, *, paid, locked):
+        """Replay a complete existing review; don't buy one for unchanged prose."""
+        stage = f"audit-correction-{attempt}-qa"
+        if paid and _saved_text_reply(self, stage):
+            return False  # The router must still authenticate the response and its charge.
+        # An interrupted or missing recheck is not evidence of a local rejection.
+        # Never bypass a hold, a partial length retry or a later operation.
+        remaining = [stage]
+        for n in range(attempt + 1, 6):
+            remaining.extend((f"audit-correction-{n}", f"audit-correction-{n}-qa"))
+        if locked or self._has_request_history(remaining):
+            raise CoreBlocked("editorial_recheck_history_incomplete")
+        return True
+
     def require_untouched_frame_review(self, prefix, attempt, last):
         # A local duplicate hold is only safe if nothing after this image
         # was sent. Historical content or spend isn't a local quality result.
-        if self._has_frame_request_history(self._frame_review_steps(prefix, attempt, last)):
+        if self._has_request_history(self._frame_review_steps(prefix, attempt, last)):
             raise CoreBlocked("image_repeated_frame_request_history")
 
     def skip_exact_sibling_review(self, prefix, attempt, last, sibling_slot, sibling):
@@ -1354,7 +1368,7 @@ class Session:
             if no_correction or self.read(f"requests/{stage}-retry-check.json") is None:
                 forbidden.extend((stage + "-revised-brief", stage + "-revised-brief-check"))
                 forbidden.extend(self._frame_review_steps(prefix, attempt + 1, last, include_draw=True))
-            if self._has_frame_request_history(forbidden):
+            if self._has_request_history(forbidden):
                 raise CoreBlocked(conflict)
         return True
 
