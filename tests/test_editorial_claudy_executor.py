@@ -166,6 +166,26 @@ class ClaudyRouteTest(unittest.TestCase):
                     self.assertEqual(self.store.data, restored)
                     self.assertEqual([event[0] for event in self.events], ["claim"])
 
+    def test_duplicate_fields_do_not_justify_settling_or_closing_a_claudy_claim(self):
+        saved, prefix = self.interrupt_before_ledger_settlement()
+        for suffix, key in ((".json", b"requestId"), (".json", b"output_tokens"),
+                            (".claudy-before.json", b"operation"), (".claudy-after.json", b"spentRub"),
+                            (".claudy-settlement.json", b"costRub")):
+            with self.subTest(suffix=suffix, field=key):
+                name = prefix + suffix
+                token = b'"' + key + b'":'
+                raw = saved[name].replace(token, token + b'"conflict",' + token, 1)
+                self.assertNotEqual(raw, saved[name])
+                self.store.data = {**saved, name: raw}
+                unchanged = dict(self.store.data)
+                again = FakeClaudy([])
+                with self.assertRaisesRegex(CoreBlocked, "claudy_settlement_evidence_invalid"):
+                    self.draft(again)
+                self.assertEqual(again.sends, 0)
+                self.assertTrue(self.budget()["unsettledRequest"])
+                self.assertEqual(self.store.data, unchanged)
+                self.assertEqual([event[0] for event in self.events], ["claim"])
+
     def test_missing_or_damaged_counter_cannot_be_bypassed_by_a_receipt(self):
         saved, prefix = self.interrupt_before_ledger_settlement()
         for suffix in (".claudy-before.json", ".claudy-after.json"):

@@ -170,13 +170,7 @@ def seed_rights_verified(store):
 
 
 def _claudy_artifact(raw):
-    try:
-        value = json.loads(raw)
-    except (ValueError, TypeError, RecursionError):
-        raise CoreBlocked("claudy_settlement_evidence_invalid") from None
-    if not isinstance(value, dict):
-        raise CoreBlocked("claudy_settlement_evidence_invalid")
-    return value
+    return checkpoint_record(raw, "claudy_settlement_evidence_invalid")
 
 
 def _claudy_settlement(operation, model, fingerprint, bound, record, saved_before, saved_after):
