@@ -49,6 +49,8 @@ from .editorial_seedream_billing import image_bound
 from .editorial_channels import CINEMA_CHANNELS, LEGENDS_CHANNELS, SCIENCE_CHANNELS
 
 SEED_ROUTE = "/models/" + MODELS["image"] + "/endpoints"
+IMAGE_CHECKS = ("qas", "features-qas", "scene-review", "correction", "retry-check",
+                "revised-brief", "revised-brief-check")
 
 
 def private_photo_provenance(row):
@@ -116,7 +118,7 @@ def classify(step, role):
                                     CREATOR_STUDIO_GALLERY} or
                              re.fullmatch(rf"image-\d{{2}}-repair(?:-attempt-1|-2-attempt-[1-3]|-[{gallery_rounds}]-attempt-1|-{ARCHIVED_PHOTO_ROUND}-attempt-[1-3]|-{ARCHIVED_DIAGRAM_ROUND}-attempt-1)-(qas|scene-review)", step)):
         return "images", "required_check", None
-    image = re.fullmatch(r"image-(\d{2})(?:-seedream-recovery)?-attempt-([1-5])(?:-(qas|features-qas|scene-review|correction|retry-check|revised-brief|revised-brief-check))?", step)
+    image = re.fullmatch(rf"image-(\d{{2}})(?:-seedream-recovery)?-attempt-([1-5])(?:-({'|'.join(IMAGE_CHECKS)}))?", step)
     if image and role == "image" and not image[3]:
         return "images", "missing_image" if image[2] == "1" else "image_correction", int(image[1])
     if image and role == "brain" and image[3]:
@@ -1176,6 +1178,24 @@ class Session:
                 (operation, operation + ROUTERAI_LENGTH_RETRY_SUFFIX)).fetchone() is not None):
             raise CoreBlocked("image_review_reply_missing_after_dispatch")
         return True
+
+    def require_untouched_frame_review(self, prefix, attempt, last):
+        # A local duplicate hold is only safe if nothing after this image
+        # was sent. Historical content or spend isn't a local quality result.
+        following = []
+        for n in range(attempt, last + 1):
+            stage = f"{prefix}-attempt-{n}"
+            if n != attempt:
+                following.append(stage)
+            following.extend(f"{stage}-{check}" for check in IMAGE_CHECKS)
+        if has_request_marker(self, *following):
+            raise CoreBlocked("image_repeated_frame_request_history")
+        operations = tuple(f"{self.article}/{step}{suffix}" for step in following
+                           for suffix in ("", ROUTERAI_LENGTH_RETRY_SUFFIX))
+        markers = ",".join("?" for _ in operations)
+        if self.core.access(lambda c: c.db.execute(
+                f"SELECT 1 FROM spend WHERE id IN ({markers})", operations).fetchone() is not None):
+            raise CoreBlocked("image_repeated_frame_request_history")
 
     def stop_repeated_unreadable(self, stage, prefix, attempt):
         # Historical attempts with a complete downstream chain still replay
