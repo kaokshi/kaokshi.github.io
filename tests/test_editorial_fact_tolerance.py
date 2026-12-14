@@ -158,6 +158,29 @@ class FactToleranceTest(unittest.TestCase):
                     self.assertFalse(quote_found(claim, quote))
                     self.assertFalse(claim_anchored(claim, quote))
 
+    def test_other_temperature_or_percentage_elsewhere_is_not_the_cited_value(self):
+        for first, second in (("20 °С", "12 °C"), ("20 градусов Цельсия", "12 degrees Celsius"),
+                              ("20 °F", "12 degrees Fahrenheit"), ("20%", "12 процентов"),
+                              ("20 процентов", "12 percent"), ("−20,5 °C", "−12.5 °C")):
+            claim = "Контрольный показатель в первой точке " + first
+            quote = "Контрольный показатель в первой точке " + second
+            page = quote + ". Во второй точке зафиксировано " + first + "."
+            record = {"url": "https://example.org/measure", "status": "accessible", "text": page}
+            for excerpt in (quote, [quote], [quote, "Во второй точке"]):
+                with self.subTest(claim=claim, excerpt=excerpt):
+                    verdict = audit(claim, excerpt)
+                    self.assertTrue(fact_evidence_for_version("v6", claim, verdict, [record])[0])
+                    self.assertEqual(fact_evidence(claim, verdict, [record]), ([], ["unsupported_claim: " + claim]))
+            self.assertEqual(fact_evidence(quote, audit(quote, quote), [record])[1], [])
+
+    def test_shared_unit_ranges_and_decimal_comma_are_preserved(self):
+        for value, source in (("15 °С", "15–20 °C"), ("20 процентов", "15–20 percent"),
+                              ("−20,5 °С", "−20.5 °C")):
+            claim = "Показатель достигал " + value
+            quote = "Контрольный показатель " + source
+            record = {"url": "https://example.org/measure", "status": "accessible", "text": quote}
+            self.assertEqual(fact_evidence(claim, audit(claim, quote), [record])[1], [])
+
     def test_opposite_sign_elsewhere_cannot_rescue_the_cited_excerpt(self):
         claim = "Температура воды −5,8 °C"
         quote = "Температура воды 5,8 °C"
