@@ -134,6 +134,41 @@ class DryNext(TestCase):
             with self.assertRaises(CoreBlocked):
                 z.science(self.prev, **change)
 
+    def test_repinning_without_the_visible_tidal_cause_fails_for_either_source(self):
+        for i in (0, 1):
+            with self.subTest(page=i):
+                args = copy.deepcopy(self.science)
+                rows, spans = args["records"], args["windows"]
+                text = rows[i]["text"]
+                # Keep every keyword; hide the causal link inside the gap.
+                a, b = (("are", "driven") if not i else ("drives", "ocean"))
+                spans[i] = [[0, text.index(a)], [text.index(b), len(text)]]
+                args["source_pin"] = plan_hash(["tides-source-windows-v1", rows, spans])
+                with self.assertRaisesRegex(CoreBlocked, "next_inputs_changed"):
+                    z.science(self.prev, **args)
+
+    def test_semidiurnal_suffix_is_not_a_second_visible_tidal_regime(self):
+        for other in ("semidiurnal", "semi-diurnal", "semi diurnal", "semi‑diurnal"):
+            with self.subTest(other=other):
+                args = copy.deepcopy(self.science)
+                rows, spans = args["records"], args["windows"]
+                text = "A semidiurnal high tide. Another " + other + " tide."
+                rows[2].update(text=text, body_sha256=digest(text))
+                for sel in ([[0, len(text)]],
+                            [[0, text.index("Another")], [text.rindex("diurnal"), len(text)]]):
+                    spans[2] = sel
+                    args["source_pin"] = plan_hash(["tides-source-windows-v1", rows, spans])
+                    with self.assertRaisesRegex(CoreBlocked, "next_inputs_changed"):
+                        z.science(self.prev, **args)
+
+    def test_visible_mixed_case_cycle_labels_can_occupy_different_spans(self):
+        args = copy.deepcopy(self.science)
+        rows, spans = args["records"], args["windows"]
+        text = rows[2]["text"]
+        spans[2] = [[0, len("Diurnal")], [text.index("semidiurnal"), len(text)]]
+        args["source_pin"] = plan_hash(["tides-source-windows-v1", rows, spans])
+        self.assertFalse(z.science(self.prev, **args).executable)
+
     def test_cinema_cannot_switch_film_or_drop_publisher(self):
         for fault in ("wrong_film", "wrong_year", "no_second", "spoiler", "replaced"):
             change = copy.deepcopy(self.cinema)
