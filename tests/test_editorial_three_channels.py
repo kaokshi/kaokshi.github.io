@@ -741,6 +741,17 @@ if __name__ == "__main__":
     from tests.test_editorial_cinema_sources import ONE, jpg, private_entry
     from tests.test_editorial_zen_executor import Store
 
+    if sys.argv[1:] == ["private-offline"]:
+        from scripts.zen_private_batch_offline import clean_environment
+        from tests.test_editorial_zen_parallel import rehearse
+        if not clean_environment():
+            raise SystemExit(1)
+        report = rehearse(Fixture, Store, JOB, CHANNELS)
+        if forbidden:
+            raise SystemExit(1)
+        print(json.dumps({**report, "externalRequests": len(forbidden)}, sort_keys=True))
+        sys.exit(0)
+
     if sys.argv[1:] == ["private-batch"]:
         from tests.test_editorial_zen_parallel import verify_batches
         verify_batches(Fixture, JOB, CHANNELS)
