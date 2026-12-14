@@ -613,9 +613,10 @@ def _independent_pair_first(rows, *, limit, visible):
     return [], rejection
 
 
-def review_source_reader():
-    """Share only host refusals within one plan and its bounded alternatives."""
-    return partial(sources, reader=source_reader((*STUDIO_DOMAINS, DISNEY_PRESS)))
+def review_source_reader(*, assets=None):
+    """Reuse only eligible press HTML in the current article's evidence pass."""
+    prior = assets.review_page if isinstance(assets, CinemaAssets) else None
+    return partial(sources, reader=source_reader((*STUDIO_DOMAINS, DISNEY_PRESS), prior_page=prior))
 
 
 def _registered_titled_sources(film, fetch, registry, prefetched):
@@ -997,13 +998,37 @@ def creator_studio_registry(film):
 
 
 class CinemaAssets:
-    """One session's bounded, in-memory press bytes. Never checkpoint this cache."""
+    """One session's bounded, in-memory press bytes. Never checkpoint these caches."""
     MAX_BYTES = 96_000_000
+    MAX_REVIEW_PAGES = 4
+    MAX_REVIEW_PAGE_BYTES = 2_500_000
 
     def __init__(self, read, press=None, *, stopped=None):
         self.read = read
         self.stopped = set() if stopped is None else stopped
         self.press = OrderedDict() if press is None else press
+        self._review_pages = OrderedDict()
+
+    def remember_review_page(self, url, raw):
+        if not isinstance(raw, bytes) or not 0 < len(raw) <= self.MAX_REVIEW_PAGE_BYTES:
+            return
+        try:
+            check_url(url, (SEARCHLIGHT_PRESS,))
+            source = urlsplit(url)
+        except (Blocked, TypeError, ValueError):
+            return
+        if (source.hostname != SEARCHLIGHT_PRESS or source.query or source.fragment
+                or not re.fullmatch(r"/[a-z0-9][a-z0-9-]*", source.path)):
+            return
+        self._review_pages[url] = raw
+        self._review_pages.move_to_end(url)
+        while len(self._review_pages) > self.MAX_REVIEW_PAGES:
+            self._review_pages.popitem(last=False)
+
+    def review_page(self, url):
+        if SEARCHLIGHT_PRESS in self.stopped:
+            return None
+        return self._review_pages.get(url)
 
     def __call__(self, path):
         return self.read(path)

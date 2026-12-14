@@ -11,7 +11,8 @@ from time import monotonic
 from urllib.parse import unquote, urlencode, urlsplit
 
 from . import editorial_commons_images as commons
-from .editorial_cinema import (COMMONS_DOMAINS, CinemaAssets, eligible_year, prepare_fresh_stills, press_scene_candidate,
+from .editorial_cinema import (COMMONS_DOMAINS, SEARCHLIGHT_PRESS, CinemaAssets, eligible_year, prepare_fresh_stills,
+                               press_scene_candidate,
                                read_cinema_index, recent_releases, registered_press_ids, registered_stills,
                                reviewed_source, still_title_consistent)
 from .editorial_cinema_press import _visible_markup, searchlight_stills
@@ -312,6 +313,7 @@ def supplement(session, registry, pending, *, fetch=None, awaiting_release=None)
         qid = film["qid"]
         entry = pending[qid]
         staged = {}
+        press_pages = {}
 
         def read(path):
             return staged[path] if path in staged else session.shared_asset(path)
@@ -322,11 +324,18 @@ def supplement(session, registry, pending, *, fetch=None, awaiting_release=None)
             return prepare_fresh_stills(film, {qid: entry}, private_read=assets, minimum=MINIMUM,
                                         downloader=bounded)
 
+        def press_fetch(url, domains, **kwargs):
+            raw = bounded(url, domains, **kwargs)
+            if tuple(domains) == (SEARCHLIGHT_PRESS,):
+                press_pages[url] = raw
+            return raw
+
+        press_rows = []
         try:
-            entry["stills"].extend(searchlight_stills(film, fetch=bounded, capture=assets.remember,
-                                                      limit=MAX_CANDIDATES))
+            press_rows = searchlight_stills(film, fetch=press_fetch, capture=assets.remember, limit=MAX_CANDIDATES)
         except failures:
             pass
+        entry["stills"].extend(press_rows)
         if not usable():
             try:
                 for row, raw in commons_stills(film, bounded):
@@ -341,6 +350,10 @@ def supplement(session, registry, pending, *, fetch=None, awaiting_release=None)
                 continue
             session.core.store.immutable(path, raw)
             session._assets[path] = raw
+        if isinstance(shared, CinemaAssets):
+            # A pre-existing still is not proof that this response still contained a verified gallery.
+            for source in {row["source_page"] for row in press_rows} & press_pages.keys():
+                shared.remember_review_page(source, press_pages[source])
         registry[qid] = entry
         if exhausted:
             break  # One verified fallback is enough; do not download another gallery.
