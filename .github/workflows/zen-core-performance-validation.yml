@@ -1,39 +1,423 @@
-name: One private optimized Sunburst performance validation
+name: Check three private articles without inference
 on:
   push:
-    branches: [main]
-    paths:
-      - '.github/workflows/zen-core-performance-validation.yml'
-  schedule:
-    - cron: '11,26,41,56 * * * *'
-  workflow_dispatch:
-    inputs:
-      confirm:
-        description: Confirm one separate paid legends article within existing owner budget
-        type: boolean
-        required: true
-        default: false
+    branches: ['dot/routerai-three-screen-20261214']
+    paths: ['.github/workflows/zen-core-performance-validation.yml']
 permissions:
   contents: read
-  actions: write
 concurrency:
-  group: zen-core-scoped-chat-order
+  group: private-screen-91ebb7ff
   cancel-in-progress: false
 jobs:
-  order:
-    if: github.repository == 'kaokshi/kaokshi.github.io' && github.ref == 'refs/heads/main' && github.run_attempt == 1 && ((github.event_name == 'workflow_dispatch' && inputs.confirm) || (github.event_name == 'schedule' && vars.ZEN_CHAT_RESUME_ENABLED == 'true'))
+  audit:
+    if: >-
+      github.repository == 'kaokshi/kaokshi.github.io' &&
+      github.ref == 'refs/heads/dot/routerai-three-screen-20261214' &&
+      github.actor == 'kaokshi' && github.triggering_actor == 'kaokshi' &&
+      github.event_name == 'push' && github.run_attempt == 1 &&
+      github.event.before == '4751e14b02e2a0b8ef5d3bc7fc228fe13710abdc' &&
+      github.event.after == github.sha && github.event.forced == false &&
+      github.event.created == false && github.event.deleted == false &&
+      github.event.head_commit.message == 'Check three sealed routes and current prices once' &&
+      vars.ZEN_CORE_PRODUCTION_ENABLED != 'true' && vars.ZEN_CORE_TELEGRAM_DOCX_JOB != 'agent:91ebb7ff-cf27-456f-a82d-8097f96fadc5' &&
+      vars.ZEN_CORE_TELEGRAM_DOCX_JOB != 'agent:e4ecfc46-cf44-4970-9659-03d92f4abae8'
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 4
+    env:
+      ZEN_ONCE_UNATTENDED_DISABLED: ${{ vars.ZEN_CORE_PRODUCTION_ENABLED != 'true' && vars.ZEN_CORE_TELEGRAM_DOCX_JOB != 'agent:91ebb7ff-cf27-456f-a82d-8097f96fadc5' && vars.ZEN_CORE_TELEGRAM_DOCX_JOB != 'agent:e4ecfc46-cf44-4970-9659-03d92f4abae8' && 'true' || 'false' }}
     steps:
       - uses: actions/checkout@v4
         with:
+          ref: 4751e14b02e2a0b8ef5d3bc7fc228fe13710abdc
           persist-credentials: false
-      - env:
+      - name: Compare current live limits with the sealed three-route trace without spending
+        env:
+          ROUTERAI_API_KEY: ${{ secrets.ROUTERAI_API_KEY }}
           EDITORIAL_PRIVATE_TOKEN: ${{ secrets.EDITORIAL_PRIVATE_TOKEN }}
           ZEN_CORE_INTAKE_SECRET: ${{ secrets.ZEN_CORE_INTAKE_SECRET }}
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_OWNER_ID: ${{ secrets.TELEGRAM_OWNER_ID }}
-          ROUTERAI_API_KEY: ${{ secrets.ROUTERAI_API_KEY }}
-          ZEN_CHAT_DISPATCH_TOKEN: ${{ github.token }}
-          ZEN_PROFILE_SCHEDULED: ${{ github.event_name != 'workflow_dispatch' }}
-        run: python -u telegram-control/performance_validation.py
+        run: |
+          python -I -B - <<'PY'
+          """Observed-only three-article gate: no external writes or inference."""
+          from pathlib import Path
+          from time import time
+          import sys, io
+          from contextlib import redirect_stdout, redirect_stderr
+          import json
+          import os
+          import re
+          import urllib.request
+          from decimal import Decimal, localcontext
+
+
+          class Blocked(Exception):
+              pass
+
+
+          def require(ok):
+              if not ok:
+                  raise Blocked
+
+
+          def unique(pairs):
+              obj = dict(pairs)
+              require(len(obj) == len(pairs))
+              return obj
+
+
+          class NoRedirect(urllib.request.HTTPRedirectHandler):
+              def redirect_request(self, *args, **kwargs):
+                  return None
+
+
+          def provider_amount(value):
+              # Both endpoints specify JSON numbers in RUB. Reject booleans, coercions,
+              # NaN, infinity or precision beyond our validated decimal context.
+              require(type(value) is Decimal and value.is_finite() and
+                      -28 <= value.as_tuple().exponent <= 16 and value.adjusted() <= 16)
+              return value
+
+
+          def available(key, opener):
+              require(isinstance(key, str) and not key.startswith("rmcp_")
+                      and re.fullmatch("[!-~]{8,512}", key))
+
+              def read(path):
+                  require(path in ("key", "credits"))
+                  request = urllib.request.Request(
+                      "https://routerai.ru/api/v1/" + path,
+                      headers={"Authorization": "Bearer " + key, "Accept": "application/json",
+                               "Cache-Control": "no-store"}, method="GET")
+                  with opener.open(request, timeout=15) as response:
+                      require(response.status == 200 and
+                              response.headers.get("Content-Type", "").split(";")[0].strip().lower() == "application/json")
+                      raw = response.read(65537)
+                  require(len(raw) <= 65536)
+                  doc = json.loads(raw, parse_float=Decimal, parse_int=Decimal, object_pairs_hook=unique,
+                                   parse_constant=lambda _: require(False))
+                  require(isinstance(doc, dict) and "error" not in doc and isinstance(doc.get("data"), dict))
+                  return doc["data"]
+
+              # router-ai/bb-plugin-routerai src/routerai/api.ts, RouterAiKeyInfo.
+              # null for BOTH members (not a missing field) denotes a key with no limit.
+              info = read("key")
+              require(info.get("disabled") is False)
+              usage = provider_amount(info["usage"])
+              require(usage >= 0 and info["limit_reset"] in (None, "daily", "weekly", "monthly"))
+              limit, remaining = info["limit"], info["limit_remaining"]
+              if limit is None and remaining is None:
+                  mode, ceiling = "no_key_limit", None
+              else:
+                  limit, remaining = provider_amount(limit), provider_amount(remaining)
+                  require(limit >= 0 and 0 <= remaining <= limit)
+                  with localcontext() as ctx:
+                      ctx.prec = 64
+                      calculated = max(Decimal(0), limit - usage)
+                      # The provider may return a larger remainder than its current-period
+                      # limit less its usage. A discrepancy can only lower our spend ceiling.
+                      # Explicitly valid, finite, nonnegative values above are still mandatory.
+                      ceiling = min(calculated, remaining)
+                  mode = "limited"
+              credits = provider_amount(read("credits")["credits"])
+              funds = credits if ceiling is None else min(credits, ceiling)
+              return mode, ceiling, credits
+
+
+
+          sys.path[:0] = [os.path.join(os.getcwd(),"telegram-control"), os.getcwd()]
+          from chat_order import QUESTIONS, ENDPOINT, owner_request
+          from settings_client import owner_budget
+          from src.editorial_memory import digest
+          from src.editorial_zen_cloud import GitHubStore, CloudCore, STATE
+          from src.editorial_zen_core import amount, CoreBlocked
+          from src.editorial_zen_chat_mailbox import bridge_read, read_data, model_readiness
+          from src.editorial_routerai import SUNBURST
+
+          BASE = "4751e14b02e2a0b8ef5d3bc7fc228fe13710abdc"
+          NONCE = "e4ecfc46-cf44-4970-9659-03d92f4abae8"
+          PAIR = "91ebb7ff-cf27-456f-a82d-8097f96fadc5"
+          IDS = {NONCE: ("legends",), PAIR: ("cinema","science")}
+          QUESTION = QUESTIONS["legends"].format(count=1, articles="одну новую оригинальную статью")
+          INSTRUCTIONS = "Закрытый тест: по одной новой оригинальной статье с иллюстрациями для кино и научпопа, без повторов тем и картинок. Кино: фильм от 1999 года и подлинные кадры. Научпоп: проверяемые источники и подходящие фотографии. Текст, иллюстрации и сборку проверить по всем действующим правилам. Не публиковать, не отправлять в RSS или Telegram."
+          PAIR_PLAN = {"items":[{"channel":"cinema","count":1},{"channel":"science","count":1}],
+                       "day":None,"instructions":INSTRUCTIONS}
+          PAIR_QUESTION = "Подготовь только предложение одного приватного заказа, без даты. Верни proposal:null и в точности следующий job без изменения полей и текста: {\"items\":[{\"channel\":\"cinema\",\"count\":1},{\"channel\":\"science\",\"count\":1}],\"day\":null,\"instructions\":\"Закрытый тест: по одной новой оригинальной статье с иллюстрациями для кино и научпопа, без повторов тем и картинок. Кино: фильм от 1999 года и подлинные кадры. Научпоп: проверяемые источники и подходящие фотографии. Текст, иллюстрации и сборку проверить по всем действующим правилам. Не публиковать, не отправлять в RSS или Telegram.\"}. Не добавляй другие каналы. Не выбирай темы. Не меняй настройки, расписание, бюджет и модели. Не запускай и не публикуй."
+          CAP, CHAT = Decimal(300), Decimal(15)
+          # Offline 43-operation first-pass trace (real executor accounting on synthetic inputs):
+          # role, bounded input tokens incl. overhead and thumbnails, output cap, other unspent image slots.
+          TRACE = {
+              "legends": [["brain",1333,1200,7],["draft",4622,3600,7],["edit",12592,8000,7],["visual_plan",12950,7500,7],["image",807,0,6],["visual_plan",8381,1000,6],["image",807,0,5],["visual_plan",8434,1000,5],["image",807,0,4],["visual_plan",8444,1000,4],["image",807,0,3],["visual_plan",8432,1000,3],["image",807,0,2],["visual_plan",8426,1000,2],["image",807,0,1],["visual_plan",8446,1000,1],["image",807,0,0],["visual_plan",8512,1000,0],["visual_plan",4488,1000,0]],
+              "cinema": [["brain",2661,2000,0],["draft",9236,3600,0],["edit",17345,8000,0],["visual_plan",15331,7500,0],["visual_plan",10401,1000,0],["visual_plan",10331,1000,0],["visual_plan",10331,1000,0],["visual_plan",10333,1000,0],["visual_plan",10321,1000,0],["visual_plan",10329,1000,0],["visual_plan",10395,1000,0],["visual_plan",4494,1000,0]],
+              "science": [["brain",1459,1200,0],["draft",7587,3600,0],["edit",16463,8000,0],["visual_plan",16058,7500,0],["visual_plan",10705,1000,0],["visual_plan",10612,1000,0],["visual_plan",10622,1000,0],["visual_plan",10604,1000,0],["visual_plan",10618,1000,0],["visual_plan",10608,1000,0],["visual_plan",10684,1000,0],["visual_plan",4522,1000,0]],
+          }
+          EXPECTED = {"plan":"anthropic/claude-sonnet-5.5","edit":"anthropic/claude-sonnet-5.5",
+                      "visual_plan":"anthropic/claude-sonnet-5.5","draft":"google/gemini-3.5-flash","images":SUNBURST}
+          def need(ok, reason):
+              if not ok:
+                  raise CoreBlocked("scope_" + reason)
+
+
+          def exact_plan(plan):
+              return (isinstance(plan, dict) and set(plan) == {"items", "day", "instructions"} and
+                      plan["items"] == [{"channel": "legends", "count": 1}] and
+                      type(plan["items"][0]["count"]) is int and plan["day"] is None and
+                      type(plan["instructions"]) is str and len(plan["instructions"]) <= 1000)
+
+
+          def stamp(value):
+              return digest(json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":")))
+
+
+
+          def account_clear(secret):
+              status = bridge_read(secret, "account")
+              observed = status.get("observedAt")
+              need(status.get("schema") == "zen-core/account-status-v1"
+                   and type(observed) is int and -5000 <= int(time()*1000)-observed <= 30000
+                   and status.get("executionEnabled") is True
+                   and all(status[k] is None for k in ("production", "chat", "claudyEditorial"))
+                   and status["productionLanes"] == dict.fromkeys(("legends", "science", "cinema")), "held")
+
+
+
+          def clean(c, job, *, existing_ok=False):
+              if not existing_ok:
+                  need(not c.db.execute("SELECT 1 FROM jobs WHERE id=?", (job,)).fetchone(), "already_present")
+              for name in ("stages", "spend", "images", "approvals", "prose", "titles", "recovery_attempts"):
+                  need(not c.db.execute("SELECT 1 FROM " + name + " WHERE article GLOB ?", (job+"/*",)).fetchone(),
+                       "prior_activity")
+              need(not c.db.execute("SELECT 1 FROM stage_intents WHERE job=?", (job,)).fetchone(), "stage_intent")
+              need(not c.db.execute("SELECT 1 FROM spend WHERE id GLOB ?", (job+"/*",)).fetchone(), "prior_activity")
+
+
+
+
+          def private_policy():
+              site, policy, core = [json.loads(Path("config", file).read_bytes())
+                                    for file in ("site.json", "ai_revision_policy.json", "zen_core.json")]
+              rss = policy["future_rss_delivery"]
+              need(type(site["publication_enabled"]) is bool and type(site["auto_release_enabled"]) is bool
+                   and core["execution_enabled"] is False and core["private_executor_available"] is True
+                   and core["publication_enabled"] is False and core["rss_enabled"] is False
+                   and rss["project_launched"] is False and rss["currently_active"] is False, "publication_policy")
+              return site["publication_enabled"]
+
+
+
+          def get_catalogue(token, opener):
+              def read(path):
+                  require(path in ("models", "models/" + SUNBURST + "/endpoints"))
+                  req = urllib.request.Request("https://routerai.ru/api/v1/" + path,
+                              headers={"Authorization":"Bearer "+token,"Accept":"application/json","Cache-Control":"no-store"},
+                              method="GET")
+                  with opener.open(req, timeout=20) as reply:
+                      require(reply.status == 200 and reply.headers.get("Content-Type","").split(";")[0].strip().lower()=="application/json")
+                      raw = reply.read(8000001)
+                  require(len(raw)<=8000000)
+                  obj=json.loads(raw, parse_float=Decimal, object_pairs_hook=unique, parse_constant=lambda _:require(False))
+                  require(isinstance(obj,dict) and "error" not in obj)
+                  return obj
+              catalog = read("models")
+              require(isinstance(catalog["data"],list))
+              route = read("models/"+SUNBURST+"/endpoints")["data"]
+              require(isinstance(route["endpoints"],list) and any(x["provider_name"]=="OpenAI" for x in route["endpoints"]))
+              return catalog
+
+
+          def rates(catalog):
+              verified = {}
+              for model in sorted(set(EXPECTED.values())):
+                  matches=[r for r in catalog["data"] if r.get("id")==model]
+                  require(len(matches)==1)
+                  row=matches[0]
+                  if model==SUNBURST:
+                      for key, val in (("supported_aspect_ratios","16:9"),("supported_image_sizes","1K"),("supported_qualities","medium")):
+                          require(isinstance(row[key],list) and val in row[key])
+                  fields = ["prompt", "image_output" if model==SUNBURST else "completion"]
+                  if model != SUNBURST:
+                      fields += [k for k in ("input_cache_write","input_cache_write_1h") if k in row["pricing"]]
+                  verified[model] = {}
+                  for k in fields:
+                      require(row["pricing_units"][k]=="token")
+                      v=row["pricing"][k]
+                      require(type(v) in (str,int,Decimal) and len(str(v))<60 and
+                              re.fullmatch(r"[0-9]+(?:\.[0-9]+)?(?:[eE][+-]?\d{1,2})?", str(v)))
+                      d=provider_amount(Decimal(str(v)))
+                      require(d>=0 if k.startswith("input_cache_") else d>0)
+                      verified[model][k]=d
+              return verified
+
+
+          def quote(pricing):
+              # Exactly the existing MeteredRouter.text_bound and image_bound, no price discounts.
+              def cost(role,n,cap):
+                  p=pricing[EXPECTED[{"brain":"plan","image":"images"}.get(role,role)]]
+                  if role=="image":
+                      return Decimal(2700)*p["image_output"]+n*p["prompt"]
+                  prompt=max(p["prompt"],p.get("input_cache_write",0),p.get("input_cache_write_1h",0))
+                  return n*prompt+cap*p["completion"]
+              with localcontext() as ctx:
+                  ctx.prec=64
+                  unit=cost("image",256,0)
+                  total=peak=Decimal(0)
+                  for ch in ("legends","cinema","science"):
+                      for role,n,tokens,slots in TRACE[ch]:
+                          total+=cost(role,n,tokens)
+                          peak=max(peak,total+unit*slots)
+                  return peak.quantize(Decimal("0.01"),rounding="ROUND_CEILING")
+
+
+          def chat_receipt(view, nonce, *, pair=False):
+              matches=[m for m in view["messages"] if m.get("id")==nonce]
+              require(len(matches)==1)
+              msg=matches[0]
+              plan=msg["job"]
+              require(msg["status"]=="complete" and msg.get("text")== (PAIR_QUESTION if pair else QUESTION)
+                      and msg["costVerified"] is True and type(msg["cost"]) in (int,float) and
+                      type(msg["reserved"]) in (int,float) and 0<=msg["cost"]<=msg["reserved"]<=15
+                      and msg.get("applicationState") is None and msg.get("applicationJobId") is None
+                      and msg.get("proposal") is None and
+                      (stamp(plan)==stamp(PAIR_PLAN) if pair else exact_plan(plan)))
+              return {"job":"agent:"+nonce,"planSha":stamp(plan),"chatRub":str(msg["cost"])}
+
+
+          def no_prior(store, snapshot):
+              # No private article content, request replies or title history are read.
+              for nonce, channels in IDS.items():
+                  root="private-tests/"+nonce+"/"
+                  require(not store.list(root,require_complete=True))
+                  for channel in channels:
+                      require(not store.list("articles/"+digest("agent:"+nonce+"/"+channel+"/1")+"/",require_complete=True))
+              def clean_all(c):
+                  require(c.day()==snapshot["budget"]["day"] and not c.outstanding_charge_bound())
+                  for nonce in IDS:
+                      clean(c,"agent:"+nonce)
+                  return sum((amount(x[0])+amount(x[1]) for x in c.db.execute(
+                              "SELECT main,reserve FROM spend WHERE actual IS NULL")),Decimal(0))
+              return CloudCore(store).access(clean_all, expected_revision=snapshot["ledgerRevision"])
+
+
+          def chat_ready(view, *, after_pair=False):
+              require(view["provider"]=="routerai" and view["independentBalance"] is False and
+                      view["chargeHold"] is False and view["productionHold"] is False and
+                      view["model"]==EXPECTED["plan"] and view["enabled"] is True and
+                      type(view["messages"]) is list and len(view["messages"])<=30)
+              details={NONCE:chat_receipt(view,NONCE)}
+              if after_pair:
+                  details[PAIR]=chat_receipt(view,PAIR,pair=True)
+              else:
+                  require(type(view["calls"]) is int and 0<=view["calls"]<20 and
+                          all(type(view[k]) in (int,float) for k in ("perCall","chargedOrReserved","limit"))
+                          and 0<amount(view["perCall"])<=CHAT and amount(view["limit"])-amount(view["chargedOrReserved"])>=CHAT)
+                  for row in view["messages"]:
+                      require(row["id"]!=PAIR)
+                      if row.get("applicationState") is not None or not row.get("job"):
+                          continue
+                      job=row["job"]
+                      require(not (job.get("day") is None and
+                                   sorted((i["channel"],i["count"]) for i in job["items"])==[("cinema",1),("science",1)]))
+              return details
+
+          def readiness(store, secret, token, call, opener, public, *, after_pair=False):
+              public["step"]="mode"
+              require(os.environ.get("ZEN_ONCE_UNATTENDED_DISABLED")=="true" and os.environ.get("ZEN_CORE_PRODUCTION_ENABLED")!="true")
+              active=private_policy()
+              account_clear(secret)
+              jobs=call("/api/core/jobs",{})
+              r=jobs["readiness"]
+              require(jobs["requestedMode"]=="autonomous" and jobs["stopped"] is False and
+                      not any(j["id"] in {"agent:"+n for n in IDS} for j in jobs["jobs"]) and
+                      r["verified"] is True and r["publicationEnabled"] is active and r["projectLaunched"] is False and
+                      r["privateExecutionConfigured"] is True and r["budgetConflict"] is False)
+              public["step"]="proposal"
+              selected=chat_ready(call("/api/core/agent",{}),after_pair=after_pair)
+              public["chat_and_proposal_clear"]=True
+              public["step"]="budget"
+              main=owner_budget(ENDPOINT,secret)
+              snapshot=read_data(store,"get_budget",secret)
+              b=snapshot["budget"]
+              require(amount(b["mainDailyRub"])==amount(main) and amount(b["rollingCapRub"])==amount(main)*30 and
+                      b["timezone"]=="Europe/Moscow" and all(b[k] is False for k in ("overrun","rollingOverrun","unsettledRequest")))
+              public["step"]="new_scope"
+              pending=no_prior(store,snapshot)
+              require(pending >= amount(b["rollingBoundedUncertainRub"]))
+              public["new_unused_scope"]=True
+              public["step"]="key"
+              mode, ceiling, credits=available(token,opener)
+              public["key_verified"]=True
+              public["step"]="catalogue"
+              catalogue=get_catalogue(token,opener)
+              def cached(path,key,**kwargs):
+                  require(path=="/models" and key==token)
+                  return catalogue
+              cfg=json.loads(Path("config/zen_core.json").read_bytes())
+              require(cfg["image_sources"]=="licensed_photos" and cfg["seedream_channels"]==["legends"]
+                      and cfg["future_order_models"]==EXPECTED)
+              public["step"]="pins"
+              settings=model_readiness(store,secret,EXPECTED,provider=cached)
+              require(settings["policyMatches"] is True and settings["catalogueVerified"] is True
+                      and settings["requested"]==settings["executorSnapshot"]
+                      and settings["requested"]["models"]["value"]==EXPECTED and not settings["requested"].get("providers")
+                      and settings["publicationAuthorized"] is False and settings["rssEnabled"] is False)
+              public["step"]="pricing"
+              price=rates(catalogue)
+              baseline=quote(price)
+              require(baseline>0)
+              public["pins_and_quote_verified"]=True
+              public["step"]="headroom"
+              with localcontext() as ctx:
+                  ctx.prec=64
+                  chat_margin=Decimal(0) if after_pair else CHAT
+                  daily=amount(b["mainRemainingRub"])
+                  rolling=amount(b["rollingRemainingRub"])
+                  require(daily<=amount(main) and rolling<=amount(b["rollingCapRub"]))
+                  provider=credits if ceiling is None else min(ceiling,credits)
+                  net=provider-pending-chat_margin
+                  checks={"quote_within_batch":baseline<=CAP,
+                          "daily_covers_baseline":daily>=baseline,
+                          "rolling_covers_baseline":rolling>=baseline,
+                          "provider_covers_baseline_and_margin":net>=baseline,
+                          "daily_covers_full":daily>=CAP,
+                          "rolling_covers_full":rolling>=CAP,
+                          "key_covers_full_and_margin":ceiling is None or ceiling-pending-chat_margin>=CAP,
+                          "credits_cover_full_and_margin":credits-pending-chat_margin>=CAP}
+              public.update(checks)
+              require(all(checks.values()))
+              public["step"]="freshness"
+              account_clear(secret)
+              require(owner_budget(ENDPOINT,secret)==main and store.read(STATE)[1]==snapshot["ledgerRevision"])
+              from datetime import datetime
+              from zoneinfo import ZoneInfo
+              require(b["day"]==datetime.now(ZoneInfo("Europe/Moscow")).date().isoformat())
+              public["step"]="observed"
+              return {"requests":selected,"day":b["day"],"main":main,"cap":str(CAP),"uncertain":str(pending),
+                      "rolling_uncertain":b["rollingBoundedUncertainRub"],"baseline":str(baseline),
+                      "modelSha":stamp(settings["requested"]),"ratesSha":stamp({m:{k:str(v) for k,v in vals.items()}
+                                                                                 for m,vals in price.items()})}
+
+
+          def probe():
+              # Never print private replies, money, hashes, dates, addresses, request bodies or exceptions.
+              flags={"permit":False,"inference":False,"observed_only":True,"ready":False,"step":"setup"}
+              try:
+                  with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+                      require(1797230580 <= time() < 1797235200)
+                      store=GitHubStore(os.environ["EDITORIAL_PRIVATE_TOKEN"])
+                      owner=owner_request(os.environ.pop("TELEGRAM_BOT_TOKEN"),os.environ.pop("TELEGRAM_OWNER_ID"))
+                      def readonly(path,body):
+                          require(path in ("/api/core/jobs","/api/core/agent") and body=={})
+                          return owner(path,body)
+                      readiness(store,os.environ["ZEN_CORE_INTAKE_SECRET"],os.environ["ROUTERAI_API_KEY"],readonly,
+                                urllib.request.build_opener(NoRedirect),flags)
+                      flags["ready"]=True
+              except Exception:
+                  pass
+              print("screen="+json.dumps(flags,sort_keys=True))
+              return 0 if flags["ready"] else 1
+
+
+          if __name__=="__main__":
+              raise SystemExit(probe())
+          PY
+
