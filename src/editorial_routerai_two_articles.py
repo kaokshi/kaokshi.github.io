@@ -2332,8 +2332,19 @@ def illustrate(spend, save, report, channel, article, title, visual, scenes, ind
                     break
                 continue
 
+            # Offline v3 resume only. The original bytes exactly match a
+            # verified earlier accepted frame and already failed the local
+            # check. Perceptual matches still follow the normal review path.
+            sibling = None
+            if (rehearsal_resume and scene["kind"] == "illustration" and preview is not None
+                    and issues == ["image_duplicate"]
+                    and callable(getattr(type(checkpoints), "skip_exact_sibling_review", None))):
+                sibling = next(((number, old) for number, (old, _) in accepted_images.items()
+                                if number < slot and old["original_sha256"] == record["original_sha256"]), None)
+            sibling_skip = (sibling is not None
+                            and checkpoints.skip_exact_sibling_review(prefix, attempt, last, *sibling) is True)
             lost = getattr(checkpoints, "closed_without_response", None)
-            if lost is not None and lost(stage + "-qas"):
+            if not sibling_skip and lost is not None and lost(stage + "-qas"):
                 # The paid QA reply was lost and the owner closed that charge. The
                 # operation can never be resent; an unknown verdict is a rejection.
                 save(f"{channel}/attempts/{stage}-qa.json", json_bytes({
@@ -2388,9 +2399,10 @@ def illustrate(spend, save, report, channel, article, title, visual, scenes, ind
             # Do not ask a model to inspect a picture we couldn't decode. The
             # existing correction and compatibility gates still apply. Preserve
             # historical QA prompts, including the empty list of pictures.
-            local_only = (bool(issues) and preview is None and scene["kind"] == "illustration"
-                          and callable(getattr(type(checkpoints), "skip_empty_pixel_review", None))
-                          and checkpoints.skip_empty_pixel_review(stage + "-qas") is True)
+            no_pixels = (bool(issues) and preview is None and scene["kind"] == "illustration"
+                         and callable(getattr(type(checkpoints), "skip_empty_pixel_review", None))
+                         and checkpoints.skip_empty_pixel_review(stage + "-qas") is True)
+            local_only = no_pixels or sibling_skip
             try:
                 verdict = ({"passed": False, "issues": [], "evidence": ""} if local_only
                            else image_decision_response(review_pixels()))
@@ -2462,8 +2474,8 @@ def illustrate(spend, save, report, channel, article, title, visual, scenes, ind
             record.update(status="passed" if accepted else "rejected", local_checks=pixels, local_issues=issues)
             repeated = False
             if local_only:
-                record["review_skipped"] = "no_pixels"
-                if (channel == "legends" and active_policy() == "v3" and not seedream_recovery
+                record["review_skipped"] = "no_pixels" if no_pixels else "accepted_earlier_frame_duplicate"
+                if (no_pixels and channel == "legends" and active_policy() == "v3" and not seedream_recovery
                         and repairs is None and assigned_assets is None and asset_recovery is None
                         and issues == ["image_decode_or_match_failed"]):
                     sha = record["original_sha256"]
