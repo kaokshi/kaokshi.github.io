@@ -1977,6 +1977,7 @@ def illustrate(spend, save, report, channel, article, title, visual, scenes, ind
         else:
             last = 3 if (film and repair_round == 2) or repair_round == ARCHIVED_PHOTO_ROUND else 1
         repaired_brief = False
+        unreadable = set()  # Exact bytes, within one scene only.
         for attempt in range(first_attempt, last + 1):
             if diagram_alternative and attempt == 2:
                 scene = {**scene, "template": diagram_alternative}
@@ -2269,8 +2270,16 @@ def illustrate(spend, save, report, channel, article, title, visual, scenes, ind
                     record["source_second_opinion"] = opinion
                     accepted = opinion["passed"]
             record.update(status="passed" if accepted else "rejected", local_checks=pixels, local_issues=issues)
+            repeated = False
             if local_only:
                 record["review_skipped"] = "no_pixels"
+                if (channel == "legends" and active_policy() == "v3" and not seedream_recovery
+                        and repairs is None and assigned_assets is None and asset_recovery is None
+                        and issues == ["image_decode_or_match_failed"]):
+                    sha = record["original_sha256"]
+                    if sha in unreadable and attempt < last:
+                        repeated = checkpoints.stop_repeated_unreadable(stage, prefix, attempt)
+                    unreadable.add(sha)
             else:
                 record["qwen"] = verdict
             committed = False
@@ -2292,8 +2301,10 @@ def illustrate(spend, save, report, channel, article, title, visual, scenes, ind
                                      and issue.startswith(("routerai_", "editorial_", "image_qa_invalid"))),
                                     "image_semantic_review_rejected")
                 reason = issues[0] if issues else reply_reason
-                record.update(image_failure(report, channel, stage, slot, attempt, reason,
-                                            "replace_candidate_using_review_findings", model))
+                action = "replace_candidate_using_review_findings"
+                if repeated:
+                    reason, action = "image_repeated_unreadable", "inspect_repeated_generator_output"
+                record.update(image_failure(report, channel, stage, slot, attempt, reason, action, model))
             if not committed:
                 save(f"{channel}/attempts/{stage}-qa.json", json_bytes(record))
             if accepted and row is not None:
@@ -2307,7 +2318,7 @@ def illustrate(spend, save, report, channel, article, title, visual, scenes, ind
                 break
             candidate.unlink(missing_ok=True)
             candidate.with_suffix(".json").unlink(missing_ok=True)
-            if attempt == last or (scene["kind"] == "diagram" and (not diagram_alternative or attempt == 2)):
+            if repeated or attempt == last or (scene["kind"] == "diagram" and (not diagram_alternative or attempt == 2)):
                 failed.append(slot)
                 break
             if scene["kind"] in {"photo", "diagram"}:
