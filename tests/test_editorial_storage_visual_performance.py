@@ -15,6 +15,85 @@ class StorageVisualPerformanceTest(unittest.TestCase):
         with patch.dict(os.environ, {"ZEN_CORE_PROFILE": "true"}):
             return GitHubStore("synthetic-token")
 
+    def replay_session(self, store, stage, *, profile=True):
+        from types import SimpleNamespace
+        from src.editorial_zen_executor import Session
+
+        scope = SimpleNamespace(store=store, access=lambda _: ({"instructions": ""}, stage, {}))
+        with patch.dict(os.environ, {"ZEN_CORE_PROFILE": "true" if profile else "false"}):
+            return Session(scope, "synthetic/legends/1", target=stage)
+
+    def test_expected_stage_evidence_avoids_failed_creates_but_rechecks_privacy_and_bytes(self):
+        store = self.store()
+        session = self.replay_session(store, "package")
+        data = b"accepted"
+        name = "legends/deepseek-edited.md"
+        path = ROOT + "/" + session.prefix + name
+        private = {"full_name": REPO, "visibility": "private", "private": True}
+        obj = {"path": path, "type": "file", "size": len(data), "sha": blob_sha(data),
+               "encoding": "base64", "content": base64.b64encode(data).decode()}
+        altered = {**obj, "content": base64.b64encode(b"rejected").decode()}
+        store.api = Mock(side_effect=[private, obj, private, obj, private, altered,
+                                      private, {**altered, "sha": blob_sha(b"rejected")},
+                                      {**private, "private": False}])
+        session.save(name, data)
+        session.save(name, data)
+        self.assertEqual([call.args[0] for call in store.api.call_args_list], [
+            "", "/contents/" + path + "?ref=main"] * 2)
+        with self.assertRaisesRegex(CoreBlocked, "cloud_artifact_integrity_failed"):
+            session.save(name, data)
+        with self.assertRaisesRegex(CoreBlocked, "cloud_immutable_artifact_conflict"):
+            session.save(name, data)
+        with self.assertRaisesRegex(CoreBlocked, "cloud_repository_not_private"):
+            session.save(name, data)
+        self.assertEqual(store.api.call_count, 9)
+        self.assertTrue(all(len(call.args) == 1 for call in store.api.call_args_list))
+
+    def test_missing_expected_evidence_still_uses_private_cas_and_reconciles_a_race(self):
+        from src.editorial_zen_cloud import Conflict
+
+        store = self.store()
+        session = self.replay_session(store, "qa")
+        data, name = b"new", "legends/qwen-plan.json"
+        path = ROOT + "/" + session.prefix + name
+        private = {"full_name": REPO, "visibility": "private", "private": True}
+        obj = {"path": path, "type": "file", "size": 3, "sha": blob_sha(b"old"),
+               "encoding": "base64", "content": base64.b64encode(b"old").decode()}
+        store.api = Mock(side_effect=[private, None, private, Conflict("fixture"), private, obj])
+        with self.assertRaisesRegex(CoreBlocked, "cloud_immutable_artifact_conflict"):
+            session.save(name, data)
+        self.assertNotIn(name, session._checkpoint_reads)
+        self.assertEqual(sum(call.args[0] == "" for call in store.api.call_args_list), 3)
+        writes = [call.args[1] for call in store.api.call_args_list if len(call.args) > 1]
+        self.assertEqual(len(writes), 1)
+        self.assertNotIn("sha", writes[0])  # create-only
+        store.api = Mock(side_effect=[private, None, {**private, "private": False}])
+        with self.assertRaisesRegex(CoreBlocked, "cloud_repository_not_private"):
+            session.save(name, data)
+        self.assertEqual(store.api.call_count, 3)
+
+    def test_replay_hint_is_scoped_to_earlier_stages_and_the_exact_profiled_store(self):
+        store = self.store()
+        store.immutable, store.replay_immutable = Mock(), Mock()
+        report = "reports/" + "a" * 64 + "/legends/image-qa.json"
+        quality = "quality/" + "a" * 64 + ".json"
+        draft = "legends/claude-draft.md"
+        for stage in ("images", "qa", "package"):
+            session = self.replay_session(store, stage)
+            for name in (draft, report, quality, "science/claude-draft.md", "requests/plan.json",
+                         "accepted/0.json", "delivery/article.docx", "inputs/history.json", "quality/title-recovery.json"):
+                session.save(name, b"test")
+            wanted = [] if stage == "images" else [draft] if stage == "qa" else [draft, report, quality]
+            self.assertEqual([c.args[0] for c in store.replay_immutable.call_args_list],
+                             [session.prefix + key for key in wanted])
+            store.replay_immutable.reset_mock()
+        self.replay_session(store, "package", profile=False).save(draft, b"test")
+        store.replay_immutable.assert_not_called()
+        adapter = Mock(spec=GitHubStore)
+        self.replay_session(adapter, "package").save(draft, b"test")
+        adapter.immutable.assert_called_once()
+        adapter.replay_immutable.assert_not_called()
+
     def test_known_immutable_requires_fresh_privacy_and_metadata(self):
         store = self.store()
         data = b"exact fixture"

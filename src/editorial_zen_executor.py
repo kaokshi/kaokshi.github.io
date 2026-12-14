@@ -1047,10 +1047,26 @@ class Session:
             if self.read("requests/plan.json") is None:
                 raise CoreBlocked("cinema_correction_parent_reply_missing")
 
+    def _expected_stage_artifact(self, name):
+        if self.next_stage not in {"qa", "package"}:
+            return False
+        if self.next_stage == "package" and re.fullmatch(r"quality/[a-f0-9]{64}\.json", name):
+            return True
+        if name in {f"{self.channel}/{file}" for file in (
+                "qwen-plan.json", "sources.json", "claude-draft.md", "deepseek-edited.md", "qwen-visual-plan.json")}:
+            return True
+        report = re.fullmatch(r"reports/[a-f0-9]{64}/([a-z_]+)/([a-z-]+)-qa\.json", name)
+        return bool(report and report[1] == self.channel and (
+            report[2] in {"claude", "text-structural", "text"} or self.next_stage == "package" and report[2] == "image"))
+
     def save(self, name, data):
-        # No writes are suppressed: preserve live privacy, immutable conflict
-        # detection, CAS and recovery evidence for every storage mutation.
-        self.core.store.immutable(self.prefix + name, data)
+        # Only change operation order for pre-existing stage evidence. Never
+        # rely on session caches for this comparison, or on an adapter's read.
+        store = self.core.store
+        if self._reuse_local_checks and type(store) is GitHubStore and self._expected_stage_artifact(name):
+            store.replay_immutable(self.prefix + name, data)
+        else:
+            store.immutable(self.prefix + name, data)
         if name.endswith((".json", ".md")) and len(data) <= 128_000:
             self._checkpoint_reads[name] = data
         self._remember_media(name, data)
