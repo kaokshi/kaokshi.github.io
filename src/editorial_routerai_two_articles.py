@@ -2718,6 +2718,59 @@ def science_plan_options(channel, catalogue, history_titles, *, queued):
     return options
 
 
+def pinned_science_templates(checkpoints):
+    """Choose the science brief before any paid work. None keeps the old prompt."""
+    if checkpoints is None or active_policy() != "v3":
+        return None
+    key = "inputs/science-visual-templates-v1.json"
+    frozen = checkpoints.read(key)
+    if frozen is not None:
+        try:
+            names = json.loads(frozen)["templates"]
+            if (isinstance(names, list) and all(isinstance(k, str) and k in TEMPLATES for k in names)
+                    and names == sorted(set(names)) and frozen == json_bytes({"templates": names})):
+                return names
+        except (KeyError, TypeError, ValueError, RecursionError):
+            pass
+        raise UnsafeToTest("science_visual_templates_invalid")
+    if has_request_marker(checkpoints):
+        return None
+    names = sorted(TEMPLATES)
+    checkpoints.save(key, json_bytes({"templates": names}))
+    return names
+
+
+def science_visual_rule(records, licensed_photos, templates):
+    if templates is not None:
+        # The renderer also requires the specific terms, not just a matching URL.
+        supported = [name for name in templates if evidence_available(TEMPLATES[name], records)]
+        if not supported and licensed_photos:
+            return ("Для научпопа используй только kind photo с query для каждого из семи заданий. "
+                    "Схемы и рисованные иллюстрации для этой темы недоступны. ")
+        rule = "Для научпопа используй kind photo с query хотя бы для одного документального снимка. "
+        if not licensed_photos:
+            rule += "Для художественных сцен можно использовать kind illustration. "
+        if supported:
+            rule += ("Схема необязательна. Используй kind diagram только по теме статьи и только "
+                     f"с template из списка: {', '.join(supported)}. Не повторяй одну и ту же схему. ")
+        else:
+            rule += "Схемы для этой темы недоступны. "
+        return rule
+
+    # Existing requests include this literal text in their paid fingerprint.
+    cited = {row["url"].rstrip("/") for row in records}
+    diagram_templates = sorted(name for name, entry in TEMPLATES.items() if entry.source.rstrip("/") in cited)
+    return (f"Для научпопа используй разные kind: photo с query для документальных объектов"
+            + (f", diagram с template из списка: {', '.join(diagram_templates)}." if diagram_templates else ". Схемы для этой темы недоступны, используй только photo с query.")
+            + " Схему выбирай только под тему: comet-tails и comet-cold-storage — про кометы, "
+            "cave-formations, cave-groundwater-zones, cave-dripstone-growth и cave-speleothem-types — "
+            "про пещерные образования, asteroid-observations, asteroid-tracking-network, "
+            "asteroid-orbit-data, asteroid-kinetic-deflection и asteroid-orbit-risk — про астероиды и их орбиты. "
+            "Для другой темы схему не используй."
+            + ("Используй оба вида, фотографии и схемы. " if licensed_photos else
+               "Включи illustration для художественных сцен. Используй все три вида. "))
+
+
 def evaluate_channel(channel, spend, save, report, index, path, catalogue, prior, resume, *, checkpoints=None):
     from .editorial_marker_cleanup import (RECOVERY_ARTICLE, clean_markers, pin_contract, recovery_text)
 
@@ -2725,6 +2778,8 @@ def evaluate_channel(channel, spend, save, report, index, path, catalogue, prior
     marker_cleanup = bool(not resume and pin_contract(checkpoints, active_policy()))
     name = CHANNELS[channel]
     reader_headings = 0 if resume else pinned_reader_heading_contract(checkpoints)
+    science_templates = (pinned_science_templates(checkpoints)
+                         if channel in SCIENCE_CHANNELS and not resume else None)
     strict_title_contract = pinned_title_contract(checkpoints)
     patch_contract = bool(checkpoints and not resume and pinned_editorial_patch_contract(checkpoints))
     cinema_review_contract = channel in CINEMA_CHANNELS and strict_title_contract
@@ -3032,16 +3087,9 @@ def evaluate_channel(channel, spend, save, report, index, path, catalogue, prior
         verify += " Не выдавай авторскую оценку другого критика за факт или за наблюдение автора статьи."
     audit_sources = ("\n\n".join(f"S{i} {row['url']}\n{row['text'][:6500]}"
                                   for i, row in enumerate(records, 1)) if records else facts)
-    # Only the templates whose verified source backs this article may be offered.
-    # A template for another subject would render a false schematic.
-    diagram_templates = []
-    if channel in SCIENCE_CHANNELS:
-        from .editorial_routerai_diagrams import TEMPLATES as DIAGRAM_TEMPLATES
-        # A headline can match any catalogue title. Its source strings are
-        # not evidence: only the selected topic's checked records count.
-        cited = {row["url"].rstrip("/") for row in records}
-        diagram_templates = sorted(name for name, entry in DIAGRAM_TEMPLATES.items()
-                                   if entry.source.rstrip("/") in cited)
+    image_rule = (science_visual_rule(records, licensed_photos, science_templates)
+                  if channel in SCIENCE_CHANNELS else "Для кино используй только подтверждённые кадры фильма. " if film else "")
+
     def audit_text(candidate, operation):
         return object_response(spend.chat(channel, operation, "brain", (
             f"Канал «{name}». {verify} Оцени весь текст после правки DeepSeek на живой русский "
@@ -3060,16 +3108,7 @@ def evaluate_channel(channel, spend, save, report, index, path, catalogue, prior
             + ("Для мистики используй kind photo и отдельный короткий английский query для поиска на Wikimedia Commons. "
                "Фотографии иллюстрируют атмосферу или обстановку, а не служат доказательством вымышленных событий. "
                if licensed_photos and channel in LEGENDS_CHANNELS else "")
-            + (f"Для научпопа используй разные kind: photo с query для документальных объектов"
-               + (f", diagram с template из списка: {', '.join(diagram_templates)}." if diagram_templates else ". Схемы для этой темы недоступны, используй только photo с query.")
-               + " Схему выбирай только под тему: comet-tails и comet-cold-storage — про кометы, "
-               "cave-formations, cave-groundwater-zones, cave-dripstone-growth и cave-speleothem-types — "
-               "про пещерные образования, asteroid-observations, asteroid-tracking-network, "
-               "asteroid-orbit-data, asteroid-kinetic-deflection и asteroid-orbit-risk — про астероиды и их орбиты. "
-               "Для другой темы схему не используй."
-               + ("Используй оба вида, фотографии и схемы. " if licensed_photos else
-                  "Включи illustration для художественных сцен. Используй все три вида. ")
-               if channel in SCIENCE_CHANNELS else "Для кино используй только подтверждённые кадры фильма. " if film else "")
+            + image_rule
             + ("Для обложки и каждого раздела опиши сцену фильма. Логотип, постер, титры "
                "и текстовая карточка не заменяют кадр сцены. " if film and active_policy() == "v3" else "")
             + (("Каждое photo — обычная документальная фотография реально существующих и часто снимаемых "
