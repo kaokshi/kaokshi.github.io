@@ -37,7 +37,8 @@ from .editorial_routerai_two_articles import (ARCHIVED_DIAGRAM_ROUND, ARCHIVED_P
                                               SCIENCE_SOURCE_REVIEW, SCIENCE_SOURCE_REVIEW_FINAL,
                                               SCIENCE_SOURCE_SECOND_OPINION, SEEDREAM_ASSIGNMENT,
                                               SYSTEM, ROUTERAI_LENGTH_RETRY_SUFFIX, Spend, chat_payload, cinema_key, evaluate_channel, json_bytes,
-                                              cinema_source_version, money, safe_reason, saved_cinema_evidence, science_plan_options,
+                                              cinema_source_version, correction_fact_checkers, money, safe_reason,
+                                              saved_cinema_evidence, science_plan_options,
                                               reviewed_layout_rows, saved_editorial_selection, science_source_domains, science_source_urls, usage_details)
 from .editorial_performance import measure, timed, profile_execution
 from .editorial_zen_cloud import CloudCore, GitHubStore
@@ -828,6 +829,18 @@ class Session:
             raise CoreBlocked("paid_history_snapshot_missing")
         if required > 0 and any("requests/" + step + ".json" not in present for step in ARTICLE_REPLIES[:required]):
             raise CoreBlocked("article_parent_reply_missing")
+
+        # A worker can stop between pinning the checker and reserving the edit.
+        # A request inventory alone cannot see that pin. Read exact names only,
+        # before model discovery, then validate again when constructing the edit.
+        inputs = set(self.core.store.list(self.prefix + "inputs/", require_complete=True))
+        for attempt in range(2, 6):
+            key = f"inputs/audit-correction-{attempt}-fact-checker.json"
+            if self.prefix + key in inputs:
+                raw = self.read(key)
+                if raw is None:
+                    raise CoreBlocked("correction_fact_checker_invalid")
+                correction_fact_checkers(raw, paid=True)
 
     def check_selected_outputs(self, selection, present):
         """Check the approved bytes before a model catalogue lookup, not instead of replay."""
