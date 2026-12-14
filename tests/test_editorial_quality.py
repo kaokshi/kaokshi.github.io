@@ -71,6 +71,7 @@ class QualityTests(unittest.TestCase):
                 (f'<p><a href="{credit}">Test</a></p>', False),
                 (f'<p><a href="{image}">Test</a></p>', False),
                 (f'<figure><figcaption><a href="{study}">Test</a></figcaption></figure>', False),
+                (f'<svg><title>{study}</title></svg>', False),
                 ('<a href="https://m.dzen.ru/sciencebox">Test</a>', False),
                 (f'<p><a href="{study}"><strong>Test</strong></a></p>', True),
                 (f'<p>{study}.</p>', True)):
@@ -81,6 +82,44 @@ class QualityTests(unittest.TestCase):
                     report = q.inspect_article(path)
                     self.assertEqual("science_sources_not_recorded" not in report["warnings"], expected)
                     self.assertIn(credit, report["urls"])  # Link inventory stays independent.
+
+    def test_non_reader_links_neither_count_as_science_sources_nor_reach_the_link_checker(self):
+        study = "https://example.org/study"
+        anchor = f'<a href="{study}">Результаты</a>'
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "fixture.json"
+            for body in (f'<p hidden>{study}</p>', f'<p data-private>{anchor}</p>',
+                         f'<a href="{study}" style="display: none !important">Test</a>',
+                         f'<div style="opacity:1; visibility: hidden"><div>{anchor}</div>{study}</div>',
+                         f'<p aria-hidden=" TRUE ">{anchor}</p>', f'<img hidden src="{study}">',
+                         f'<p aria-hidden="true" aria-hidden="false">{study}</p>', f'<script>{study}</script>',
+                         f'<template>{anchor}</template>', f'<noscript>{study}</noscript>', f'<!-- {study} -->'):
+                with self.subTest(body=body):
+                    path.write_text(json.dumps({"channel": "science", "body_html": body}))
+                    report = q.inspect_article(path)
+                    self.assertIn("science_sources_not_recorded", report["warnings"])
+                    self.assertEqual(report["urls"], [])
+
+    def test_hidden_siblings_do_not_hide_the_bibliography_credits_or_another_visible_link(self):
+        study = "https://example.org/public?first=1&amp;second=2"
+        extra, credit, hidden = ("https://example.org/" + item for item in ("paper", "credit", "hidden"))
+        record = {"body_html": (f'<div hidden><div>{hidden}</div>{hidden}</div><img hidden src="{hidden}">'
+                                f'<p><a href="{study}"><strong>Research</strong></a></p>'
+                                f'<figure><figcaption><a href="{credit}">Photo</a></figcaption></figure>'),
+                  "sources": [extra], "image_sources": [{"source_page": credit}]}
+        self.assertEqual(q.article_urls(record), sorted([study, extra, credit]))
+        self.assertEqual(q.article_urls(record, factual=True), sorted([study.replace("&amp;", "&"), extra]))
+        record["body_html"] = f'<p hidden>{extra}</p><p>{extra}</p>'
+        record.pop("sources")
+        self.assertEqual(q.article_urls(record, factual=True), [extra])
+
+    def test_visible_query_strings_are_not_rewritten_around_hidden_fragments(self):
+        for query in ("?a=1&b=2", "?a=1&amp;b=2"):
+            study = "https://example.org/study" + query
+            body = ('<p>Введение</p>\n<div hidden>https://example.org/other</div>\n'
+                    f'<p>{study}.</p><!-- https://example.org/comment -->')
+            self.assertEqual(q.article_urls({"body_html": body}), [study])
+            self.assertEqual(q.article_urls({"body_html": body}, factual=True), [study.replace("&amp;", "&")])
 
     def test_invalid_source_fields_neither_crash_a_batch_nor_verify_evidence(self):
         study = "https://example.org/source"
