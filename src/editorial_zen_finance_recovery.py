@@ -58,20 +58,25 @@ def inspect(cloud, account, now=None, *, lane=None, allow_execution=False):
             or not now - 30000 <= state["observedAt"] <= now + 5000
             or "production" not in state or "chat" not in state or LANES[lane] not in state):
         raise CoreBlocked("account_status_invalid")
-    # Never mistake a missing cloud checkpoint for an empty, reconciled ledger.
-    checkpoint, revision = cloud.store.read(STATE)
-    if not checkpoint or not revision:
-        raise CoreBlocked("cloud_ledger_missing")
     # The Claudy editorial lane has its own lock on a separate account and key.
     hold = state[LANES[lane]]
     if LANES[lane] == "productionLanes":
-        hold = hold.get(lane) if isinstance(hold, dict) else None
+        # Only an explicit null for the requested channel means "no hold".
+        # Older replies may lack other channels, which are irrelevant here.
+        if not isinstance(hold, dict) or lane not in hold:
+            raise CoreBlocked("account_status_invalid")
+        hold = hold[lane]
     if hold is not None and (not isinstance(hold, dict)
             or not isinstance(hold.get("id"), str) or not re.fullmatch(r"[-a-zA-Z0-9:]{1,120}", hold["id"])
             or not isinstance(hold.get("operation"), str)
             or not re.fullmatch(r"[-a-zA-Z0-9:_/]{1,180}", hold["operation"])
             or not hold["operation"].startswith(hold["id"] + "/")):
         raise CoreBlocked("account_hold_invalid")
+
+    # Never mistake a missing cloud checkpoint for an empty, reconciled ledger.
+    checkpoint, revision = cloud.store.read(STATE)
+    if not checkpoint or not revision:
+        raise CoreBlocked("cloud_ledger_missing")
 
     def read(core):
         report = audit(core)

@@ -6,6 +6,7 @@ import time
 from urllib.parse import urlsplit
 from urllib.request import Request
 from urllib.error import HTTPError
+from .editorial_plan_contract import checkpoint_record
 from .editorial_zen_transport import bridge_opener
 
 from .editorial_zen_core import CoreBlocked
@@ -49,8 +50,8 @@ def control_guard(endpoint, secret):
                 raw = response.read(4097)
                 if len(raw) > 4096:
                     raise ValueError
-                row = json.loads(raw)
-        except (OSError, ValueError) as exc:
+                row = checkpoint_record(raw, "control_unavailable")
+        except (OSError, ValueError):
             raise CoreBlocked("control_unavailable") from None
         return validate_control(row, job_id, mode)
 
@@ -87,7 +88,9 @@ def configured_account():
                 raw = response.read(1025)
                 if len(raw) > 1024:
                     raise ValueError
-                row = json.loads(raw)
+                # An ambiguous acknowledgement is not a definite rejection.
+                # Keep any pending reservation for reconciliation.
+                row = checkpoint_record(raw, "account_gate_unavailable")
         except HTTPError as exc:
             if action == "claim" and exc.code in (400, 401, 403, 409):
                 raise CoreBlocked("account_claim_rejected") from None

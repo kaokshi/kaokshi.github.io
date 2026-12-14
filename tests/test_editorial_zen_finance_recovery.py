@@ -25,6 +25,23 @@ class RecoveryTest(unittest.TestCase):
         self.events.append((action, *args))
         return {"closed": True}
 
+    def test_missing_channel_is_not_a_confirmed_empty_reservation(self):
+        from unittest.mock import Mock, patch
+
+        snapshot = self.cloud.store.data.copy()
+        for lane in ("science", "legends", "cinema"):
+            for malformed in (None, [], {}, "unknown", {"other": None}):
+                account = Mock(return_value={**self.account("status"), "productionLanes": malformed})
+                with self.subTest(lane=lane, malformed=malformed), \
+                        patch.object(self.cloud.store, "read", side_effect=AssertionError("unexpected ledger read")), \
+                        self.assertRaisesRegex(CoreBlocked, "account_status_invalid"):
+                    inspect(self.cloud, account, NOW, lane=lane)
+                account.assert_called_once_with("status")
+            account = Mock(return_value={**self.account("status"), "productionLanes": {lane: None}})
+            self.assertEqual(inspect(self.cloud, account, NOW, lane=lane)["productionRecovery"], "no_hold")
+        self.assertEqual(self.cloud.store.data, snapshot)
+        self.assertEqual(self.events, [])
+
     def test_recovery_refuses_a_mixed_restore_before_writing_evidence_or_closing_a_hold(self):
         def seed(core):
             core.reserve_call(OP, "fixture/science/1", "plan", "new_article", 2)
