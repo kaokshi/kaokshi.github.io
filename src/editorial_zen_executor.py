@@ -591,7 +591,7 @@ class MeteredRouter(Spend):
         return answer
 
 
-def _delivery_record(raw, reason):
+def _checkpoint_record(raw, reason, *, kind=dict):
     def unique_fields(pairs):
         record = dict(pairs)
         if len(record) != len(pairs):
@@ -602,16 +602,32 @@ def _delivery_record(raw, reason):
         record = json.loads(raw, object_pairs_hook=unique_fields)
     except (ValueError, TypeError, RecursionError):
         raise CoreBlocked(reason) from None
-    if not isinstance(record, dict):
+    if not isinstance(record, kind):
         raise CoreBlocked(reason)
     return record
+
+
+def _string_list(items):
+    return isinstance(items, list) and all(isinstance(item, str) and item.strip() for item in items)
+
+
+def _article_history(raw):
+    """Preserve old ordered titles and token sets, never iterate a damaged string as a list."""
+    reason = "history_snapshot_invalid"
+    history = _checkpoint_record(raw, reason)
+    prose = history.get("prose")
+    if (not _string_list(history.get("titles")) or not isinstance(prose, list)
+            or any(not isinstance(row, list) or len(row) != 2 or not isinstance(row[0], str)
+                   or not _string_list(row[1]) for row in prose)):
+        raise CoreBlocked(reason)
+    return history
 
 
 def _delivery_seal(raw, read, channel):
     """Read only the two exact report paths authorized by a valid seal."""
     from .editorial_manifest import delivery_hashes
 
-    manifest = _delivery_record(raw, "delivery_manifest_conflict")
+    manifest = _checkpoint_record(raw, "delivery_manifest_conflict")
     try:
         source, visible = delivery_hashes(manifest)
     except ValueError:
@@ -624,7 +640,7 @@ def _delivery_seal(raw, read, channel):
         body = read(template.format(pin))
         if not isinstance(body, bytes) or digest(body) != pin:
             raise CoreBlocked("delivery_review_conflict")
-        return _delivery_record(body, "delivery_review_conflict")
+        return _checkpoint_record(body, "delivery_review_conflict")
 
     text = pinned("text_qa_sha256", "reports/{}/" + channel + "/text-qa.json")
     quality = pinned("quality_sha256", "quality/{}.json")
@@ -669,7 +685,7 @@ def delivery_feed(article, channel, word, rows, cached, *, check_blocks=None):
 
     namespace = digest(article)
     if cached is not None:
-        previous = _delivery_record(cached, "delivery_feed_conflict")
+        previous = _checkpoint_record(cached, "delivery_feed_conflict")
         if type(previous.get("images")) is not int or previous.get("publication_authorized") is not False:
             raise CoreBlocked("delivery_feed_conflict")
         # Early exports used channel-relative assets. Verify that exact layout
@@ -1105,14 +1121,24 @@ class Session:
             self.save(key, json_bytes(registry))
         return registry
 
+    def cinema_plan_titles(self):
+        raw = self.read("inputs/cinema-plan-titles.json")
+        if raw is None:
+            return None
+        reason = "cinema_plan_titles_invalid"
+        titles = _checkpoint_record(raw, reason, kind=list)
+        if not _string_list(titles):
+            raise CoreBlocked(reason)
+        return titles
+
     def cinema_unused_options(self, options, *, include_archive=False):
         used = self.core.access(lambda c: c.title_history(self.article, "cinema"))
         if include_archive:
             # The planner also excludes the pre-ledger archive and reference index.
             # A complete but already-covered kit must not stop new-film discovery.
-            titles = self.read("inputs/cinema-plan-titles.json")
+            titles = self.cinema_plan_titles()
             if titles is not None:
-                used.extend(json.loads(titles))
+                used.extend(titles)
         original_titles = cinema_source_version(self) >= 3
         return [row for row in options if not topic_duplicate_reason(
             "cinema", cinema_key(row), used, original_titles=original_titles)]
@@ -1496,6 +1522,18 @@ def execute(core, article, token, *, target=None, transport=call, balance=credit
     session.seedream_only = session.channel in LEGENDS_CHANNELS
     session.seedream_private = image_policy != "seedream" and (
         session.seedream_only or (session.channel in channels and session.plan.get("lengthPolicy") in {"v2", "v3"}))
+    # Resolve immutable history before even the provider's model-catalogue request.
+    science = session.channel in SCIENCE_CHANNELS
+    raw = session.read("inputs/history.json")
+    if raw is None:
+        # Science history also binds source URLs once writing starts.
+        stages = () if science else ("plan",)
+        if (science and session.next_stage != "plan") or has_request_marker(session, *stages):
+            raise CoreBlocked("paid_history_snapshot_missing")
+    else:
+        history = _article_history(raw)
+    frozen = session.cinema_plan_titles() if session.channel == "cinema" else None
+    catalogue = session.science_options(history, fresh=False) if science and raw is not None else []
     if (session.seedream_only and session.pinned_image_model() == MODELS["image"]
             and session.plan.get("lengthPolicy", DEFAULT_POLICY) == "v1"):
         session.legacy_seedream_recovery = session.pin_legacy_legends_images()
@@ -1513,31 +1551,21 @@ def execute(core, article, token, *, target=None, transport=call, balance=credit
             catalog = json.loads((ROOT / "config/movie_reference_index.json").read_bytes())
             titles["cinema"].extend(cinema_key({"original_title": row["film_title"],
                                                 "year": row["original_year"]}) for row in catalog.values())
-        science = session.channel in SCIENCE_CHANNELS
-        raw = session.read("inputs/history.json")
         if raw is None:
-            # Science history also binds source URLs once writing starts.
-            stages = () if science else ("plan",)
-            if (science and session.next_stage != "plan") or has_request_marker(session, *stages):
-                raise CoreBlocked("paid_history_snapshot_missing")
             others = core.access(lambda c: c.title_history(article, session.channel))
             history = {"titles": titles[session.channel] + others,
                        "prose": [(name, sorted(terms)) for name, terms in prose]}
             if not science:
                 session.save("inputs/history.json", json_bytes(history))
-        else:
-            history = json.loads(raw)
         if session.channel == "cinema":
-            name = "inputs/cinema-plan-titles.json"
-            frozen = session.read(name)
             # Older orders used history.json alone. Do not mix in titles
             # claimed after their original plan was sent.
             if frozen is None and not has_request_marker(session, "plan"):
                 current = core.access(lambda c: c.title_history(article, session.channel))
-                frozen = json_bytes(list(dict.fromkeys([*history["titles"], *current])))
-                session.save(name, frozen)
+                frozen = list(dict.fromkeys([*history["titles"], *current]))
+                session.save("inputs/cinema-plan-titles.json", json_bytes(frozen))
             if frozen is not None:
-                history["titles"] = json.loads(frozen)
+                history["titles"] = frozen
         index = ImageIndex(SimpleNamespace(root=path, lock=Lock(), save=lambda: None), photos)
         try:
             # Orders keep the length policy pinned at submission (legacy orders: v1).
@@ -1548,7 +1576,8 @@ def execute(core, article, token, *, target=None, transport=call, balance=credit
                     seal = session.read("delivery/manifest.json")
                     if seal is not None:
                         _delivery_seal(seal, session.read, session.channel)
-                catalogue = session.science_options(history, fresh=raw is None) if science else []
+                if science and raw is None:
+                    catalogue = session.science_options(history, fresh=True)
                 pipeline(session.channel, router, session.evidence, report, index, path, catalogue,
                          (history["titles"], [(name, set(terms)) for name, terms in history["prose"]]),
                          None, checkpoints=session)
