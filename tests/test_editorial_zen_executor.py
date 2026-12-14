@@ -1626,6 +1626,20 @@ class ExecutorTest(unittest.TestCase):
         session.save(name + ".source", b"fixture")
         self.assertEqual(session.read_attempt_asset(name + ".source", name + ".json"), (b"fixture", metadata))
 
+    def test_incomplete_or_ambiguous_attempt_does_not_read_the_pixels_or_repeat_a_request(self):
+        session = Session(self.cloud, self.article)
+        name = "legends/attempts/image-00-attempt-1"
+        before = dict(self.store.data)
+        duplicate = (b'{"original_sha256":"' + b"a" * 64 + b'","asset":{"source":"other","source":"fixture"}}')
+        for raw in (b"[]", b"{", b"{}", b'{"asset":null}', b'{"asset":{}}', duplicate,
+                    b'{"asset":{"source":"fixture"}}', b'{"asset":{"source":"fixture"},"original_sha256":"bad"}'):
+            with self.subTest(raw=raw), patch.object(session, "read", return_value=raw) as read:
+                with self.assertRaisesRegex(CoreBlocked, "image_attempt_artifact_integrity_failed"):
+                    session.read_attempt_asset(name + ".source", name + ".json")
+                read.assert_called_once_with(name + ".json")
+        self.assertEqual(self.store.data, before)
+        self.assertEqual(self.calls, [])
+
     def _image_set(self, count):
         from src.editorial_memory import digest
 

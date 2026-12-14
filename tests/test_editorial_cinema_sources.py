@@ -386,6 +386,52 @@ class AlternativeStillSourceTests(unittest.TestCase):
                 "source_type": "rights_holder", "source_page": "https://paramount.com/fixture",
                 "asset_url": f"https://paramount.com/fixture/{name}.jpg"}
 
+    def test_resumed_attempt_keeps_the_registered_route_without_a_new_download_or_review(self):
+        from src import editorial_routerai_two_articles as pipeline
+
+        entry, files = private_entry(ONE)
+        backup = entry["stills"][0]
+        press = self.press(backup, "first")
+        raw, grant = fetch_still(backup, ONE, private_read=files.get)
+        _, public = fetch_still(press, ONE, downloader=lambda *_args, **_kw: raw)
+        registry = {ONE["qid"]: {**entry, "stills": [press, backup]}}
+        before = json.dumps(registry)
+        checkpoints = Mock()
+        checkpoints.image.return_value = None
+        checkpoints.shared_asset.side_effect = AssertionError("unexpected private lookup")
+        spend = Mock(image_price=0)
+        save = Mock(side_effect=RuntimeError("verified_attempt"))
+        scene = {"kind": "photo", "subject": "Scene number 0", "brief": "Synthetic scene"}
+
+        def resume(data, metadata, pinned):
+            checkpoints.read_attempt_asset.return_value = (data, metadata)
+            pipeline.illustrate(spend, save, {}, "cinema", {}, "Fixture", "fixture", [scene],
+                                Mock(), Path("."), 0, [], checkpoints=checkpoints, film=ONE,
+                                film_registry=pinned)
+
+        with patch.object(pipeline, "ranked_film_stills", side_effect=AssertionError("repeat search")), \
+                patch.object(pipeline, "decode_candidate", side_effect=AssertionError("premature review")):
+            for metadata in (grant, public):
+                with self.assertRaisesRegex(RuntimeError, "verified_attempt"):
+                    resume(raw, metadata, registry)
+            self.assertEqual(save.call_count, 2)
+            save.reset_mock()
+            invalid = [(raw, {**grant, key: value}, registry) for key, value in (
+                ("film_id", TWO["qid"]), ("source_page", press["source_page"]), ("license", "changed"),
+                ("attribution", "wrong"), ("ai_generated", 0), ("permitted_use", "other"),
+                ("valid_through", "2100-01-01"))]
+            invalid.extend([(raw + b"changed", grant, registry),
+                            (raw, grant, {ONE["qid"]: {"stills": [press]}}),
+                            (raw, grant, {ONE["qid"]: {"stills": [{**backup, "valid_through": "2000-01-01"}]}})])
+            for i, args in enumerate(invalid):
+                with self.subTest(case=i), self.assertRaisesRegex(UnsafeToTest, "image_attempt_artifact_integrity_failed"):
+                    resume(*args)
+        save.assert_not_called()
+        checkpoints.shared_asset.assert_not_called()
+        spend.chat.assert_not_called()
+        spend.generate.assert_not_called()
+        self.assertEqual(json.dumps(registry), before)
+
     def test_preflight_ranking_and_gallery_recover_one_photo_via_its_verified_alternate(self):
         from src import editorial_routerai_two_articles as pipeline
 
