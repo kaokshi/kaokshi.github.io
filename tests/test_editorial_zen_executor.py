@@ -201,6 +201,9 @@ class Store:
         self.data = {}
         self.conflict = False
 
+    def list(self, name, *, require_complete=False):
+        return [path for path in self.data if path.startswith(name) and "/" not in path[len(name):]]
+
     def read(self, path):
         raw = self.data.get(path)
         return raw, blob_sha(raw) if raw is not None else None
@@ -272,6 +275,48 @@ class HistorySnapshotTests(unittest.TestCase):
                     guard=lambda *_: 0, account=lambda *_: {}, claudy=Mock())
         transport.assert_not_called()
         self.assertEqual(session.core.store.data, before)
+
+    def test_older_restored_ledger_cannot_replan_over_later_article_receipts(self):
+        from unittest.mock import Mock
+        from src.editorial_zen_executor import execute
+
+        markers = ("draft.generation.json", "edit.claudy-before.json", "edit-correction-2.json",
+                   "editorial_and_image_plan-length-retry.claudy-after.json", "image-02-attempt-1.json",
+                   "image-03-attempt-1-qas.generation.json", "article_visual_review.claudy-settlement.json")
+        for channel in ("cinema", "science", "legends"):
+            for name in markers:
+                session = self.article(channel)
+                session.save("requests/" + name, b"saved")
+                for history in (False, True):
+                    with self.subTest(channel=channel, marker=name, history=history):
+                        if history:
+                            session.save("inputs/history.json", b'{"titles":[],"prose":[]}')
+                        before = dict(session.core.store.data)
+                        transport = Mock(side_effect=AssertionError("provider"))
+                        reason = "article_parent_reply_missing" if history else "paid_history_snapshot_missing"
+                        with self.assertRaisesRegex(CoreBlocked, reason):
+                            execute(session.core, session.article, "fixture", transport=transport,
+                                    guard=lambda *_: 0, account=lambda *_: {}, claudy=Mock())
+                        transport.assert_not_called()
+                        self.assertEqual(session.core.store.data, before)
+
+    def test_later_receipts_require_the_ordered_base_replies_not_every_parallel_slot(self):
+        parents = ("plan", "draft", "edit", "editorial_and_image_plan")
+        session = self.article("legends")
+        for other in ("plan.reasoning.json", "draft.format.json", "draft-extra.generation.json", "edit.json.old"):
+            session.save("requests/" + other, b"not a dispatch")
+        session.check_request_history(has_history=False)
+        session.save("requests/image-06-attempt-1.json", b"receipt")
+        for step in parents:
+            session.save("requests/" + step + ".generation.json", b"partial")
+            with self.assertRaisesRegex(CoreBlocked, "article_parent_reply_missing"):
+                session.check_request_history(has_history=True)
+            session.save("requests/" + step + ".json", b"answer")
+        session.check_request_history(has_history=True)
+        fresh = self.article("legends")
+        fresh.next_stage = "draft"
+        with self.assertRaisesRegex(CoreBlocked, "paid_history_snapshot_missing"):
+            fresh.check_request_history(has_history=False)
 
     def test_orphaned_film_correction_never_starts_another_step_or_rebuilds_an_input(self):
         from unittest.mock import Mock

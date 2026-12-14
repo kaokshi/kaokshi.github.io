@@ -122,6 +122,28 @@ def classify(step, role):
     raise CoreBlocked("unknown_routerai_operation")
 
 
+ARTICLE_REPLIES = ("plan", "draft", "edit", "editorial_and_image_plan")
+
+
+def _required_replies(name):
+    """Count guaranteed earlier answers, not files that merely resemble a dispatch."""
+    operation = name.removeprefix("requests/").split(".", 1)[0]
+    step = operation.removesuffix(ROUTERAI_LENGTH_RETRY_SUFFIX)
+    if name not in request_artifact_names(step):
+        return None
+    if step in ARTICLE_REPLIES:
+        return ARTICLE_REPLIES.index(step) + int(operation != step)
+    for role in ("brain", "draft", "edit", "image"):
+        try:
+            phase = classify(step, role)[0]
+        except CoreBlocked:
+            continue
+        # A correction requires its own base step too. Image and quality
+        # requests follow all four text responses, not every parallel slot.
+        return min(STAGES.index(phase) + 1, len(ARTICLE_REPLIES))
+    return None
+
+
 def verify_seed_route(token, transport=call):
     endpoints = transport(SEED_ROUTE, token).get("data", {}).get("endpoints", [])
     actual = {(row.get("tag"), row.get("country")) for row in endpoints}
@@ -774,20 +796,34 @@ class Session:
         """Check exact names afresh; never cache the absence of a receipt."""
         if any(name in self._checkpoint_reads for name in names):
             return True
-        return any(self._present_requests(names))
-
-    def _present_requests(self, names):
         if not isinstance(self.core.store, GitHubStore):
-            return (name for name in names if self.read(name) is not None)
-        # One verified directory GET instead of up to ten reads per stage.
-        # Only presence may be inferred; replay still reads and verifies the blob.
-        paths = set(self.core.store.list(self.prefix + "requests/", require_complete=True))
-        return (name for name in names if name in self._checkpoint_reads or self.prefix + name in paths)
+            return any(self.read(name) is not None for name in names)
+        return not self._request_inventory().isdisjoint(names)
 
-    def check_cinema_corrections(self):
+    def _request_inventory(self):
+        # Never infer absence from a truncated listing. This is only
+        # presence evidence; each reply still needs its own verification.
+        folder = self.prefix + "requests/"
+        paths = self.core.store.list(folder, require_complete=True)
+        return {path.removeprefix(self.prefix) for path in paths}
+
+    def check_request_history(self, *, has_history):
+        if not has_history and self.next_stage != "plan":
+            raise CoreBlocked("paid_history_snapshot_missing")
+        present = self._request_inventory()
+        if has_history and self.channel == "cinema":
+            self.check_cinema_corrections(present)
+        required = max((count for name in present if (count := _required_replies(name)) is not None), default=-1)
+        if required >= 0 and not has_history:
+            raise CoreBlocked("paid_history_snapshot_missing")
+        if required > 0 and any("requests/" + step + ".json" not in present for step in ARTICLE_REPLIES[:required]):
+            raise CoreBlocked("article_parent_reply_missing")
+
+    def check_cinema_corrections(self, present=None):
         # A partial restore can leave one of two independent corrections
         # behind. Never build new inputs under an existing dispatch.
-        present = set(self._present_requests(request_artifact_names(*CINEMA_CORRECTION_INPUTS)))
+        if present is None:
+            present = self._request_inventory()
         for operation, key in CINEMA_CORRECTION_INPUTS.items():
             if present.isdisjoint(request_artifact_names(operation)):
                 continue
@@ -1530,17 +1566,9 @@ def execute(core, article, token, *, target=None, transport=call, balance=credit
     # Resolve immutable history before even the provider's model-catalogue request.
     science = session.channel in SCIENCE_CHANNELS
     raw = session.read("inputs/history.json")
-    if raw is None:
-        # Science history also binds source URLs once writing starts.
-        stages = () if science else ("plan",)
-        if session.channel == "cinema":
-            stages += tuple(CINEMA_CORRECTION_INPUTS)
-        if (science and session.next_stage != "plan") or has_request_marker(session, *stages):
-            raise CoreBlocked("paid_history_snapshot_missing")
-    else:
+    if raw is not None:
         history = _article_history(raw)
-        if session.channel == "cinema":
-            session.check_cinema_corrections()
+    session.check_request_history(has_history=raw is not None)
     frozen = session.cinema_plan_titles() if session.channel == "cinema" else None
     catalogue = session.science_options(history, fresh=False) if science and raw is not None else []
     if (session.seedream_only and session.pinned_image_model() == MODELS["image"]
