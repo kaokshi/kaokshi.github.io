@@ -1753,7 +1753,8 @@ class Session:
             # Only the exact historical five-field format predates the manifest digest.
             saved = image_registration(evidence)
             recorded = json.dumps(saved, sort_keys=True, allow_nan=False)
-            expected = image_evidence(row, legacy="schema" not in saved)
+            legacy = "schema" not in saved
+            expected = image_evidence(row, legacy=legacy)
         except (ValueError, KeyError, TypeError, RecursionError, OverflowError):
             raise CoreBlocked("accepted_image_immutable") from None
         if recorded != expected:
@@ -1761,6 +1762,13 @@ class Session:
         self.require_seedream_artifact(row)
         if row.get("file") != f"image-{slot:02d}.jpg":
             raise CoreBlocked("accepted_image_filename_invalid")
+        if self.channel == "legends" and legacy:
+            # The old digest covers the pixels, not the sidecar's layout.
+            # A restored section label cannot move an approved slot to a
+            # different heading. The cover and first section both use 1.
+            section = row.get("section")
+            if type(section) is not int or section != max(1, slot):
+                raise CoreBlocked("accepted_image_section_invalid")
 
     def image(self, slot, path):
         name = f"accepted/{slot}.json"

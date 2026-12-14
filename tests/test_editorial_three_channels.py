@@ -946,6 +946,21 @@ if __name__ == "__main__":
         print("legends pilot verified")
         sys.exit(0)
 
+    if sys.argv[1:] in (["legends-accepted-placement"], ["legends-accepted-placement", "terminal"]):
+        from scripts.zen_private_batch_offline import clean_environment
+        from tests.test_editorial_legends_accepted_placement import verify_restored_gallery, verify_terminal
+        if not clean_environment():
+            raise SystemExit(1)
+        if sys.argv[-1] == "terminal":
+            result = verify_terminal(Fixture, JOB)
+            assert not forbidden
+            print(json.dumps({**result, "externalRequests": len(forbidden)}, ensure_ascii=False))
+        else:
+            verify_restored_gallery(Fixture, JOB)
+            assert not forbidden
+            print("legends accepted placement verified")
+        sys.exit(0)
+
     if sys.argv[1:] == ["legends-contact-sheet"]:
         from scripts.zen_private_batch_offline import clean_environment
         from tests.test_editorial_legends_contact_sheet import verify_contact_sheet_review
