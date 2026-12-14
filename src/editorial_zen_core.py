@@ -374,18 +374,36 @@ class Core:
         from .editorial_memory import digest
         from .editorial_no_repeat import words
 
+        def checked_terms(row):
+            # set(json.loads(...)) also accepts objects and strings, silently
+            # comparing dictionary keys or individual characters as words.
+            signature, raw = row
+            if not isinstance(signature, str) or not re.fullmatch(r"[a-f0-9]{64}", signature):
+                raise CoreBlocked("archive_prose_invalid")
+            try:
+                values = json.loads(raw)
+            except (TypeError, ValueError, RecursionError):
+                raise CoreBlocked("archive_prose_invalid") from None
+            if not isinstance(values, list) or not all(isinstance(value, str) for value in values):
+                raise CoreBlocked("archive_prose_invalid")
+            saved = set(values)
+            # A genuine short-word-only text may have no retained terms.
+            if len(saved) != len(values) or saved != words(" ".join(values)):
+                raise CoreBlocked("archive_prose_invalid")
+            return saved
+
         sha = digest(text)
         terms = words(text)
         with self.db:
             self.db.execute("BEGIN IMMEDIATE")
             self.check_stage(article, "visual_plan")
-            previous = self.db.execute("SELECT sha FROM prose WHERE article=?", (article,)).fetchone()
+            previous = self.db.execute("SELECT sha,terms FROM prose WHERE article=?", (article,)).fetchone()
             if previous:
-                if previous[0] != sha:
+                if previous[0] != sha or checked_terms(previous) != terms:
                     raise CoreBlocked("accepted_prose_immutable")
                 return
             for row in self.db.execute("SELECT sha,terms FROM prose"):
-                other = set(json.loads(row[1]))
+                other = checked_terms(row)
                 if sha == row[0] or (terms and other and len(terms & other) / len(terms | other) > .52):
                     raise CoreBlocked("archive_overlap")
             self.db.execute("INSERT INTO prose VALUES (?, ?, ?)", (article, sha, json.dumps(sorted(terms))))
