@@ -41,6 +41,9 @@ class ThreeChannelRegression(unittest.TestCase):
     def test_conflicting_patch_keys_stop_both_edit_paths_without_a_new_request(self):
         self.assertEqual(self.run_fixture("ambiguous-patch"), "ambiguous patches stopped")
 
+    def test_ambiguous_image_verdict_never_confirms_or_rebuys_the_candidate(self):
+        self.assertEqual(self.run_fixture("ambiguous-image"), "ambiguous image stopped")
+
 
 def install_isolation():
     forbidden = []
@@ -406,6 +409,34 @@ class Fixture:
         assert all(self.store.data[k] == v for k, v in paid.items())
 
 
+def verify_ambiguous_image():
+    for channel in CHANNELS:
+        prefix = "articles/" + digest(f"{JOB}/{channel}/1") + "/"
+        f = Fixture()
+        f.bad_score = False
+        operation = "image-00-attempt-1-qas"
+        f.replies[operation] = ('{"passed":false,"passed":true,"issues":[],"evidence":"Local fixture",'
+                                '"required_features":[{"index":0,"visible":true,"evidence":"Visible"}]}')
+        with ExitStack() as stack:
+            f.install(stack)
+            for run in range(2):
+                try:
+                    f.run(channel, target="images")
+                except core.CoreBlocked as exc:
+                    assert str(exc) == "image_decision_ambiguous"
+                else:
+                    raise AssertionError("ambiguous image approved")
+                assert (channel, operation) in f.sent
+                assert prefix + "accepted/0.json" not in f.store.data
+                assert all(not stage.startswith("image-00-") or stage in ("image-00-attempt-1", operation)
+                           for _, stage in f.sent)
+                records = {k: v for k, v in f.store.data.items() if "/requests/" in k}
+                if not run:
+                    frozen = records, set(f.sent)
+                else:
+                    assert frozen == (records, f.sent)
+
+
 def verify_ambiguous_patch():
     channel = "legends"
     prefix = "articles/" + digest(f"{JOB}/{channel}/1") + "/"
@@ -490,6 +521,12 @@ if __name__ == "__main__":
     from src.editorial_zen_executor import MeteredRouter, execute
     from tests.test_editorial_cinema_sources import ONE, jpg, private_entry
     from tests.test_editorial_zen_executor import Store
+
+    if sys.argv[1:] == ["ambiguous-image"]:
+        verify_ambiguous_image()
+        assert not forbidden
+        print("ambiguous image stopped")
+        sys.exit(0)
 
     if sys.argv[1:] == ["ambiguous-patch"]:
         verify_ambiguous_patch()
