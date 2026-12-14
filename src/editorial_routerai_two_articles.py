@@ -563,6 +563,17 @@ def _check_legends_supplement(first, proof, issues):
             raise CoreBlocked("image_decision_ambiguous")
 
 
+def _legends_pixel_key(image):
+    # Exact oriented pixels before thumbnailing; JPEG comments and other
+    # metadata can change both input and rendered hashes. No second decode.
+    h = hashlib.sha256(f"{image.mode}:{image.width}:{image.height}:".encode())
+    step = max(1, 262144 // image.width)
+    for top in range(0, image.height, step):
+        with image.crop((0, top, image.width, min(top + step, image.height))) as band:
+            h.update(band.tobytes())
+    return h.hexdigest()
+
+
 def pinned_legends_shot_requirements(checkpoints):
     key = "inputs/legends-shot-requirements-v1.json"
     saved = checkpoints.read(key)
@@ -619,8 +630,12 @@ def plan_images(answer, sections, *, science=False, cinema=False, legacy=False, 
         if legends_requirements_intro is not None:
             text = " ".join(sections[slot - 1]["paragraphs"]) if slot else legends_requirements_intro
             scene["must_show"] = legends_shot_requirements(row.get("must_show"), text)
-            if legends_review_version == 2:
+            if legends_review_version in (2, 3):
                 scene["feature_review_v2"] = True
+            if legends_review_version == 3:
+                # Opt-in offline pilot. The live pin above never selects
+                # version 3; retain the exact paid v1/v2 replay paths.
+                scene["stop_exact_rejected_repeat"] = True
         result.append(scene)
     if any(row["kind"] == "diagram" and template_contract(row.get("template")) is None
            for row in result):
@@ -1992,6 +2007,11 @@ def illustrate(spend, save, report, channel, article, title, visual, scenes, ind
             last = 3 if (film and repair_round == 2) or repair_round == ARCHIVED_PHOTO_ROUND else 1
         repaired_brief = False
         unreadable = set()  # Exact bytes, within one scene only.
+        track_frames = (channel == "legends" and active_policy() == "v3" and scene.get("stop_exact_rejected_repeat")
+                        and not seedream_recovery and repairs is None and assigned_assets is None
+                        and asset_recovery is None
+                        and callable(getattr(type(checkpoints), "require_untouched_frame_review", None)))
+        rejected_frames = set()  # Pixel keys rejected on this slot only.
         for attempt in range(first_attempt, last + 1):
             if diagram_alternative and attempt == 2:
                 scene = {**scene, "template": diagram_alternative}
@@ -2111,8 +2131,14 @@ def illustrate(spend, save, report, channel, article, title, visual, scenes, ind
             candidate = path / channel / "images" / f"image-{slot:02d}.jpg"
             candidate.parent.mkdir(parents=True, exist_ok=True)
 
+            pixel_key = None
+
             def inspect_pixels(image):
-                nonlocal preview
+                nonlocal preview, pixel_key
+                if track_frames:
+                    pixel_key = _legends_pixel_key(image)
+                    if pixel_key in rejected_frames:
+                        raise ValueError("image_exact_repeated_rejected_frame")
                 preview = thumbnail(image)
                 with PIXEL_MODEL_LOCK:
                     try:
@@ -2141,6 +2167,19 @@ def illustrate(spend, save, report, channel, article, title, visual, scenes, ind
             except (OSError, ValueError) as exc:
                 issues.append(str(exc) if type(exc) is ValueError and
                               str(exc).startswith("image_") else "image_decode_or_match_failed")
+
+            if pixel_key in rejected_frames:
+                # The replacement has no new pixels to review. Never bypass
+                # any historical request, including an incomplete settlement.
+                checkpoints.require_untouched_frame_review(prefix, attempt, last)
+                save(f"{channel}/attempts/{stage}-qa.json", json_bytes({
+                    **record, "status": "rejected", "review_skipped": "identical_rejected_frame",
+                    "pixel_sha256": pixel_key,
+                    **image_failure(report, channel, stage, slot, attempt, "image_decision_ambiguous",
+                                    "inspect_repeated_generator_output"),
+                }))
+                failed.append(slot)
+                break
 
             if (checkpoints and (scene["kind"] in {"photo", "diagram"} or editor_round) and issues
                     and checkpoints.read(f"requests/{stage}-qas.json") is None):
@@ -2312,6 +2351,9 @@ def illustrate(spend, save, report, channel, article, title, visual, scenes, ind
                 else:
                     committed = True
             if not accepted:
+                if pixel_key and {"image_required_feature_missing", "image_duplicate",
+                                  "image_semantically_near_duplicate"}.intersection(issues):
+                    rejected_frames.add(pixel_key)
                 model = None if local_only else getattr(spend, "last_call", {}).get("model")
                 reply_reason = next((issue for issue in verdict["issues"] if isinstance(issue, str)
                                      and issue.startswith(("routerai_", "editorial_", "image_qa_invalid"))),
@@ -3425,7 +3467,7 @@ def evaluate_channel(channel, spend, save, report, index, path, catalogue, prior
                "строки источника, дай quote массивом до трёх дословных выдержек. "
                if active_policy() != "v1" else "")
             + (LEGENDS_SHOT_RULE if shot_requirements else "")
-            + (LEGENDS_SHOT_VARIATION if shot_requirements == 2 else "")
+            + (LEGENDS_SHOT_VARIATION if shot_requirements in (2, 3) else "")
             + "В каждом задании anchor — дословная короткая выдержка именно из нужного раздела (для обложки из вступления). "
             'Верни JSON с ключами "issues" (массив строк), "claims" (массив), "style" '
             '(общая визуальная инструкция), "images" (ровно 7 объектов subject и brief). '
@@ -3637,7 +3679,7 @@ def evaluate_channel(channel, spend, save, report, index, path, catalogue, prior
             correction_prompt = visual_plan_correction_prompt(name, article, audit, failed_rule)
             if shot_requirements:
                 correction_prompt += "\n" + LEGENDS_SHOT_RULE
-                if shot_requirements == 2:
+                if shot_requirements in (2, 3):
                     correction_prompt += LEGENDS_SHOT_VARIATION
     if correction_prompt is not None:
         report["stage"] = channel + "/image-plan-correction"

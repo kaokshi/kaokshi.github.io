@@ -946,6 +946,22 @@ if __name__ == "__main__":
         print("legends pilot verified")
         sys.exit(0)
 
+    if (len(sys.argv) == 3 and sys.argv[1] == "legends-repeat"
+            and sys.argv[2] in ("pixels", "history", "legacy", "parity")):
+        from scripts.zen_private_batch_offline import clean_environment
+        from tests.test_editorial_legends_repeat import verify_paid_replay, verify_payload_parity, verify_repeats
+        if not clean_environment():
+            raise SystemExit(1)
+        if sys.argv[2] == "legacy":
+            verify_paid_replay(Fixture, JOB)
+        elif sys.argv[2] == "parity":
+            verify_payload_parity(Fixture, JOB)
+        else:
+            verify_repeats(Fixture, JOB, sys.argv[2])
+        assert not forbidden
+        print("legends repeats verified")
+        sys.exit(0)
+
     if sys.argv[1:] == ["private-offline"]:
         from scripts.zen_private_batch_offline import clean_environment
         from tests.test_editorial_zen_parallel import rehearse
