@@ -259,13 +259,26 @@ def similarity_report(entries):
 
 def image_hash_audit(paths):
     """Exact hashes for all files; perceptual distance if Pillow is installed."""
-    records = []
-    for path in paths:
+    records, repeated = [], []
+    references = {}
+    # Only declared editorial slots count. The first slot also appears in
+    # cover metadata, RSS enclosures and credits; these are not new usages.
+    for path in dict.fromkeys(paths):
         a = json.loads(path.read_text(encoding="utf-8"))
-        for filename in a.get("image_files", []):
+        slug, channel = a.get("slug", path.stem), a.get("channel")
+        for slot, filename in enumerate(a.get("image_files") or []):
+            if filename in references:
+                other, prior_slug, prior_channel, prior_slot = references[filename]
+                # A repeated reference is not proof of duplicate bytes. It
+                # remains visible even if the image is missing or undecodable.
+                repeated.append({"method": "same_reference",
+                                 "scope": "within_article" if other == path else "across_articles",
+                                 "articles": [prior_slug, slug], "channels": [prior_channel, channel],
+                                 "slots": [prior_slot, slot], "images": [filename, filename]})
+            references[filename] = (path, slug, channel, slot)
             f = ROOT / filename
             if f.is_file():
-                records.append((a.get("slug", path.stem), filename, f))
+                records.append((slug, filename, f))
     duplicates = []
     seen = {}
     for slug, name, path in records:
@@ -278,7 +291,7 @@ def image_hash_audit(paths):
         from PIL import Image
         import imagehash
     except ImportError:
-        return {"duplicates": duplicates, "sha256_duplicates": duplicates,
+        return {"duplicates": repeated + duplicates, "sha256_duplicates": duplicates,
                 "near_duplicate_status": "unavailable (Pillow/imagehash not installed)"}
     hashes = []
     for slug, name, path in records:
@@ -294,7 +307,7 @@ def image_hash_audit(paths):
             if name != name2 and dist <= 5:
                 perceptual.append({"method": "perceptual_hash", "distance": dist,
                                    "articles": [slug, slug2], "images": [name, name2]})
-    return {"duplicates": duplicates + perceptual, "sha256_duplicates": duplicates,
+    return {"duplicates": repeated + duplicates + perceptual, "sha256_duplicates": duplicates,
             "near_duplicate_status": "completed", "scanned_images": len(hashes)}
 
 
