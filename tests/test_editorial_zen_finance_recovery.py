@@ -25,6 +25,31 @@ class RecoveryTest(unittest.TestCase):
         self.events.append((action, *args))
         return {"closed": True}
 
+    def test_recovery_refuses_a_mixed_restore_before_writing_evidence_or_closing_a_hold(self):
+        def seed(core):
+            core.reserve_call(OP, "fixture/science/1", "plan", "new_article", 2)
+            with core.db:
+                core.db.execute("UPDATE spend SET article='fixture/science/2' WHERE id=?", (OP,))
+        self.cloud.access(seed, change=True)
+        before = self.cloud.store.data.copy()
+        with self.assertRaisesRegex(CoreBlocked, "ledger_operation_mismatch"):
+            recover_owner_waived(self.cloud, self.account, confirm=True, expected_reserve="2", now=NOW)
+        self.assertEqual(self.cloud.store.data, before)
+        self.assertEqual(self.events, [])
+
+    def test_settled_receipt_must_be_in_its_own_channel_lane(self):
+        def account(action, *args, **kwargs):
+            if action == "status":
+                return {**self.account(action), "productionLanes": {"legends": self.hold, "science": self.hold}}
+            self.events.append((action, kwargs["lane"]))
+        self.cloud.access(lambda c: c.reserve_call(OP, "fixture/science/1", "plan", "new_article", 2), change=True)
+        self.cloud.access(lambda c: c.settle(OP, "1.25"), change=True)
+        with self.assertRaisesRegex(CoreBlocked, "ledger_operation_mismatch"):
+            recover(self.cloud, account, confirm=True, expected_operation=OP, now=NOW, lane="legends")
+        self.assertEqual(self.events, [])
+        recover(self.cloud, account, confirm=True, expected_operation=OP, now=NOW, lane="science")
+        self.assertEqual(self.events, [("close", "science")])
+
     def test_unknown_or_missing_reservation_never_releases(self):
         self.assertEqual(inspect(self.cloud, self.account, NOW)["productionRecovery"],
                          "missing_reservation_requires_evidence")
