@@ -173,6 +173,40 @@ class FactToleranceTest(unittest.TestCase):
                     self.assertEqual(fact_evidence(claim, verdict, [record]), ([], ["unsupported_claim: " + claim]))
             self.assertEqual(fact_evidence(quote, audit(quote, quote), [record])[1], [])
 
+    def test_the_same_number_cannot_change_its_explicit_unit_between_claim_quote_and_source(self):
+        for left, right in (("35 °С", "35 °F"), ("35 °F", "35 °C"), ("35%", "35 °С"),
+                            ("−12,5 °С", "−12.5 °F")):
+            claim = "Первый показатель достиг " + left
+            excerpt = "Контрольный показатель в первом помещении составил " + right
+            page = excerpt + ". Другой показатель достиг " + left + "."
+            for quote, text in ((excerpt, page), ([excerpt], page), (excerpt.replace(right, left), excerpt)):
+                with self.subTest(claim=claim, quote=quote):
+                    record = {"url": "https://example.org/fixture", "status": "accessible", "text": text}
+                    args = claim, audit(claim, quote), [record]
+                    self.assertTrue(fact_evidence_for_version("v7", *args)[0])
+                    self.assertEqual(fact_evidence(*args), ([], ["unsupported_claim: " + claim]))
+
+    def test_first_endpoint_keeps_the_cited_scale_despite_an_unrelated_reading(self):
+        claim = "Температура достигла 15 °C"
+        for scale, adjacent in (("°C", "15%"), ("°F", "15 °C")):
+            excerpt = "Диапазон измерений составил 15–20 " + scale
+            record = {"url": "https://example.org/fixture", "status": "accessible",
+                      "text": excerpt + ". Второе значение: " + adjacent}
+            verified, issues = fact_evidence(claim, audit(claim, excerpt), [record])
+            self.assertEqual(bool(verified), scale == "°C")
+            self.assertEqual(bool(issues), scale == "°F")
+
+    def test_equivalent_scales_and_distinct_measurements_in_a_single_excerpt_are_preserved(self):
+        for claim, excerpt in (("Температура достигла 35 °С", "The temperature reached 35 degrees Celsius"),
+                               ("Температура достигла 35 °F", "Значение составило 35 градусов Фаренгейта"),
+                               ("Влажность достигла 35%", "Влажность достигла 35 процентов при 35 °C"),
+                               ("Температура достигла 35 °С", "Температура достигла 35 °C при влажности 35%"),
+                               ("Температура достигла 35 °С", "Temperatures climbed to 95 °F (35 °C)"),
+                               ("Температура достигла 95 °F", "Температура достигла 35 °C или 95 °F"),
+                               ("Температура упала до −40 °С", "Temperature fell to −40 °F (−40 °C)")):
+            record = {"url": "https://example.org/fixture", "status": "accessible", "text": excerpt}
+            self.assertEqual(fact_evidence(claim, audit(claim, excerpt), [record])[1], [])
+
     def test_shared_unit_ranges_and_decimal_comma_are_preserved(self):
         for value, source in (("15 °С", "15–20 °C"), ("20 процентов", "15–20 percent"),
                               ("−20,5 °С", "−20.5 °C")):
