@@ -32,6 +32,81 @@ class PerformanceTest(unittest.TestCase):
         self.assertTrue(record["inclusiveOverlapping"])
         self.assertGreaterEqual(record["wallSeconds"], 0)
 
+    def test_legacy_manual_counters_keep_the_old_snapshot_without_inventing_an_interval(self):
+        from src.editorial_performance import Performance
+
+        with patch("src.editorial_performance.monotonic", side_effect=(2., 3.)):
+            perf = Performance()
+            perf.record("github_api", 5.0)
+            self.assertEqual(perf.snapshot(), {"github_api": {"count": 1, "totalSeconds": 5., "maxSeconds": 5.}})
+            report = perf.summary()
+            self.assertEqual(report["wallBucketsMs"]["unattributed"], 1000)
+            self.assertEqual(report["wallBucketsMs"]["githubApi"], 0)
+
+    def test_wall_buckets_do_not_sum_nested_timers_or_intersecting_workers(self):
+        from threading import Event
+
+        started, finish = Event(), Event()
+
+        def read():
+            with measure("github_api"):
+                started.set()
+                self.assertTrue(finish.wait(timeout=5))
+
+        @profile_execution
+        def execute(*, target):
+            with ThreadPoolExecutor(max_workers=1) as pool:
+                task = pool.submit(copy_context().run, read)
+                self.assertTrue(started.wait(timeout=5))
+                with measure("routerai_image_transport"):
+                    finish.set()
+                    task.result(timeout=5)
+            with measure("pixel_caption"):
+                with measure("pixel_model_load"):
+                    pass
+
+        out = io.StringIO()
+        ticks = (0., .5, 1., 2., 3., 3.25, 3.5, 3.8, 4., 5.)
+        with patch.dict(os.environ, {"ZEN_CORE_PROFILE": "true"}), redirect_stdout(out), \
+                patch("src.editorial_performance.monotonic", side_effect=ticks):
+            execute(target="images")
+        record = json.loads(out.getvalue())
+        self.assertEqual(record["wallSeconds"], 5)
+        self.assertEqual(record["wallBucketsMs"], {
+            "githubApi": 500, "imageTransport": 1000, "chatTransport": 0, "overlap": 1000,
+            "localVision": 750, "localText": 0, "controls": 0, "unattributed": 1750})
+        # Existing inclusive counters remain suitable for per-call latency.
+        self.assertEqual(record["metrics"]["github_api"]["totalSeconds"], 1.5)
+        self.assertEqual(record["metrics"]["routerai_image_transport"]["totalSeconds"], 2)
+        self.assertEqual(record["metrics"]["pixel_caption"]["totalSeconds"], .75)
+        self.assertEqual(record["metrics"]["pixel_model_load"]["totalSeconds"], .3)
+
+    def test_submillisecond_intervals_are_partitioned_once_even_on_failure(self):
+        @profile_execution
+        def execute(*, target):
+            with measure("routerai_request_total"):  # inclusive envelope, not transport
+                for _ in range(100):
+                    with measure("routerai_text_transport"):
+                        pass
+                    with measure("claudy_transport"):
+                        pass
+                with measure("local_text_grammar"), measure("emergency_control"):
+                    raise RuntimeError("private diagnostic")
+
+        out = io.StringIO()
+        # Rounding individual 0.4 ms intervals would discard them entirely.
+        ticks = (n * .0004 for n in range(408))
+        with patch.dict(os.environ, {"ZEN_CORE_PROFILE": "true"}), redirect_stdout(out), \
+                patch("src.editorial_performance.monotonic", side_effect=ticks), \
+                self.assertRaisesRegex(RuntimeError, "private diagnostic"):
+            execute(target="not a public label")
+        record = json.loads(out.getvalue())
+        self.assertNotIn("private diagnostic", out.getvalue())
+        self.assertNotIn("not a public label", out.getvalue())
+        self.assertGreater(record["wallBucketsMs"]["chatTransport"], 0)
+        self.assertEqual(sum(record["wallBucketsMs"].values()), round(record["wallSeconds"] * 1000))
+        self.assertEqual(record["metrics"]["claudy_transport"]["count"], 100)
+
     def test_disabled_profile_does_not_emit_and_failure_is_preserved(self):
         @profile_execution
         def execute(*, target):
