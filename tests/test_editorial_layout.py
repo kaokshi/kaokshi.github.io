@@ -12,7 +12,7 @@ from PIL import Image
 from src.editorial_images import validate_plan
 from src.editorial_layout import arrange, layout_issues
 from src.editorial_memory import digest
-from src.editorial_package import package, dzen_clipboard_html, assert_compact_word_layout
+from src.editorial_package import package, dzen_clipboard_html, compact_word_layout, assert_compact_word_layout
 from src.editorial_http import Blocked
 from src.editorial_review import canonical, parse_article, structural_checks
 
@@ -137,12 +137,13 @@ class LayoutTests(unittest.TestCase):
             self.assertEqual(digest(text), report["text_sha256"])
             doc = Document(dest / "Статья.docx")
             self.assertEqual(len(doc.inline_shapes), 7)
-            assert_compact_word_layout(doc)
+            assert_compact_word_layout(doc, pair_sections=True)
             for p in doc.paragraphs:
                 self.assertEqual(p.paragraph_format.space_before, 0)
                 self.assertEqual(p.paragraph_format.space_after, 0)
                 self.assertEqual(p.paragraph_format.first_line_indent, 0)
-                self.assertIs(p.paragraph_format.keep_with_next, False)
+                self.assertIs(p.paragraph_format.keep_with_next, p.style.name == "Heading 2")
+                self.assertIs(p.paragraph_format.keep_together, p.style.name == "Heading 2")
                 self.assertTrue(p.text.strip() or p._p.xpath(".//w:drawing"))
             ordered = [images[1], images[0], *images[2:]]
             clipboard = dzen_clipboard_html(doc, ordered).decode()
@@ -151,7 +152,7 @@ class LayoutTests(unittest.TestCase):
             self.assertNotIn("<p></p>", clipboard)
             doc.add_paragraph()
             with self.assertRaisesRegex(ValueError, "docx_layout_spacing_invalid"):
-                assert_compact_word_layout(doc)
+                assert_compact_word_layout(doc, pair_sections=True)
             with self.assertRaisesRegex(ValueError, "dzen_clipboard_empty_spacer_paragraph"):
                 dzen_clipboard_html(doc, ordered)
             doc.paragraphs[-1]._p.getparent().remove(doc.paragraphs[-1]._p)
@@ -175,6 +176,40 @@ class LayoutTests(unittest.TestCase):
             self.assertLess(md.index("**Оглавление**"), md.index("![](images/picture-2.jpg)"))
             self.assertIn("**Раздел 1**\n\n![](images/picture-1.jpg)", md)
             self.assertNotIn("<figcaption>", html)
+
+    def test_pair_only_the_inline_section_and_keep_legacy_repair_unchanged(self):
+        with TemporaryDirectory() as temp:
+            source, rows = image_fixture(Path(temp))
+            doc = Document()
+            photo = source / rows[0]["file"]
+            doc.add_heading("Оглавление", 1)
+            doc.add_paragraph("Подзаголовок", "Caption")
+            doc.add_picture(str(photo))
+            doc.add_heading("Один длинный подзаголовок на двух строках", 2)
+            doc.add_picture(str(photo))
+            doc.add_paragraph("Не приклеивать к картинке.")
+            doc.add_heading("Без картинки", 2)
+            doc.add_paragraph("Пример.")
+            doc.add_heading("Последняя строка", 2)
+            compact_word_layout(doc, pair_sections=True)
+            raw = BytesIO()
+            doc.save(raw)
+            seen = Document(raw)
+            assert_compact_word_layout(seen, pair_sections=True)
+            for index, p in enumerate(seen.paragraphs):
+                self.assertIs(p.paragraph_format.keep_with_next, index == 3)
+                self.assertIs(p.paragraph_format.keep_together, index == 3)
+            for index in (3, 4):
+                p = seen.paragraphs[index]
+                p.paragraph_format.keep_with_next = index != 3
+                with self.assertRaisesRegex(ValueError, "docx_layout_spacing_invalid"):
+                    assert_compact_word_layout(seen, pair_sections=True)
+                p.paragraph_format.keep_with_next = index == 3
+            # The separate legacy repair operation retains its previous flags.
+            compact_word_layout(seen)
+            assert_compact_word_layout(seen)
+            self.assertTrue(all(p.paragraph_format.keep_with_next is False for p in seen.paragraphs))
+            self.assertEqual([p.text for p in seen.paragraphs], [p.text for p in doc.paragraphs])
 
     def test_photo_license_does_not_overwrite_subscription_url(self):
         with TemporaryDirectory() as temp:
