@@ -777,6 +777,7 @@ def ranked_photo_pool(scene, cache, *, pending=False):
     if key in cache:
         return cache[key]
     seen, pool = set(), []
+    reusable = {}
     incomplete = False
     try:
         for query in photo_queries(scene["query"]):
@@ -796,8 +797,14 @@ def ranked_photo_pool(scene, cache, *, pending=False):
                 if row["asset_url"] in seen:
                     continue
                 seen.add(row["asset_url"])
+                # A previous scene may already retain these exact Commons bytes.
+                # Bind reuse to the entire filtered source row (including rights
+                # and allowed domains), never just its URL or a relevance verdict.
+                source_key = ("commons-photo-bytes", pending, digest(json.dumps(row, sort_keys=True)))
+                raw = cache.get(source_key)
                 try:
-                    raw = request(row["asset_url"], row["domains"], timeout=10)
+                    if raw is None:
+                        raw = request(row["asset_url"], row["domains"], timeout=10)
                 except ProviderError as exc:
                     if exc.stop:
                         raise
@@ -815,6 +822,7 @@ def ranked_photo_pool(scene, cache, *, pending=False):
                     continue
                 scores = _photo_match_scores(image, scene["subject"])
                 if scores[0] > scores[1]:
+                    reusable[source_key] = raw
                     metadata = {k: v for k, v in row.items() if k != "domains"}
                     pool.append((scores[0] - scores[1], raw, {**metadata, "label": "Фотография", "ai_generated": False}))
     except ProviderError as exc:
@@ -827,6 +835,9 @@ def ranked_photo_pool(scene, cache, *, pending=False):
         raise Blocked("photo_search_unavailable")
     pool.sort(key=lambda item: -item[0])
     cache[key] = [(raw, metadata) for _, raw, metadata in pool]
+    # Only index bytes retained by a completed pool in this article; no
+    # extra image buffers, failed requests or aborted rankings survive here.
+    cache.update(reusable)
     return cache[key]
 
 
