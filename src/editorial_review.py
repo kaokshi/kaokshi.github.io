@@ -344,8 +344,8 @@ def claim_anchored(claim, sources_text, *, signed=True):
     return values <= numeric(sources_text) and all(" " + n + " " in corpus for n in names)
 
 
-LEGACY_FACT_CHECKERS = ("v1", "verbatim-excerpts", "verbatim-single", "v2", "v3", "v4", "v5", "v6", "v7")
-CURRENT_FACT_CHECKER = "v8"
+LEGACY_FACT_CHECKERS = ("v1", "verbatim-excerpts", "verbatim-single", "v2", "v3", "v4", "v5", "v6", "v7", "v8")
+CURRENT_FACT_CHECKER = "v9"
 
 _MEASURE_UNIT = re.compile(
     r"[^\S\r\n]*(?:(?P<percent>%|процент(?:а|ов)?\b|percent\b)|"
@@ -617,12 +617,32 @@ def fact_evidence_for_version(version, text, audit, records):
     # A number that literally appears in an accessible source is supported too
     # (years, counts and dates in film records were rejected before).
     sourced = set() if verbatim else numeric(corpus)
+    available_units = None
     for sentence in re.split(r"(?<=[.!?])\s+|\n+", text):
         values = numeric(sentence)
         supported = {value for row in verified if row["claim"] in sentence or sentence.strip() in row["claim"]
                      for value in numeric(row["claim"])} | sourced
         if values - supported:
             issues.append("unsupported_numeric_claim: " + sentence.strip()[:240])
+        elif level >= 9 and values and "unsupported_claim: " + sentence.strip() not in issues:
+            # An auditor can omit the measurement or stop its claim before
+            # the unit. A matching numeral alone cannot resolve a direct
+            # contradiction with every explicitly stated scale for that value.
+            stated = _units_by_value(sentence, shared=True)
+            if not stated:
+                continue
+            if available_units is None:
+                available_units = {}
+                for index, page in enumerate(records, 1):
+                    if not citable_evidence(page):
+                        continue
+                    source = f"S{index}"
+                    if source not in source_units:
+                        source_units[source] = _units_by_value(page["text"], shared=True)
+                    for value, units in source_units[source].items():
+                        available_units.setdefault(value, set()).update(units)
+            if _unit_conflict(stated, available_units):
+                issues.append("unsupported_measurement_unit: " + sentence.strip()[:240])
     return verified, issues
 
 

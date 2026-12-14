@@ -215,6 +215,43 @@ class FactToleranceTest(unittest.TestCase):
             record = {"url": "https://example.org/measure", "status": "accessible", "text": quote}
             self.assertEqual(fact_evidence(claim, audit(claim, quote), [record])[1], [])
 
+    def test_omitted_measurements_and_claims_cut_before_the_scale_cannot_hide_a_conflict(self):
+        anchor = "Проверку проводила группа инженеров."
+        for claimed, documented in (("35 °C", "35 °F"), ("35%", "35 °С"),
+                                    ("−12,5 °F", "−12.5 °C"), ("15 °F", "15–20 °C")):
+            sentence = "Контрольный показатель достиг " + claimed + "."
+            excerpt = "Окончательный показатель тестов " + documented + "."
+            source = {**RECORD, "text": anchor + " " + excerpt}
+            for shortened in (False, True):
+                verdict = audit(anchor, anchor)
+                if shortened:
+                    partial = sentence.removesuffix(".").split(" °")[0].removesuffix("%")
+                    verdict["claims"].extend(audit(partial, excerpt)["claims"])
+                args = anchor + " " + sentence, verdict, [source]
+                with self.subTest(claimed=claimed, shortened=shortened):
+                    self.assertEqual(fact_evidence_for_version("v8", *args)[1], [])
+                    self.assertEqual(fact_evidence(*args)[1], ["unsupported_measurement_unit: " + sentence])
+
+    def test_distinct_units_do_not_cross_pages_or_use_unavailable_sources(self):
+        anchor = "Проверку проводила группа инженеров."
+        check = audit(anchor, anchor)
+        for claimed, documented in (("35 °С", "95 °F (35 °C)"), ("−40 °C", "−40 °F (−40 °С)"),
+                                    ("15 °C", "15–20 degrees Celsius"), ("35%", "35 процентов при 35 °C"),
+                                    ("35 °C", "35 °F. В другом помещении: 35 °C.")):
+            sentence = "Итог измерения: " + claimed
+            args = anchor + " " + sentence, check
+            first = {**RECORD, "text": anchor + " 15 °F, 35 °F, −40 °F"}
+            second = {**RECORD, "url": "https://example.org/other", "text": documented}
+            with self.subTest(claimed=claimed):
+                self.assertEqual(fact_evidence(*args, [first, second])[1], [])
+                for invalid in ({"status": "unavailable"}, {"url": "not-a-url"}):
+                    self.assertEqual(fact_evidence(*args, [first, {**second, **invalid}])[1],
+                                     ["unsupported_measurement_unit: " + sentence])
+        # Do not apply a trailing unit to a different page's final number.
+        first = {**RECORD, "text": anchor + " 15–"}
+        second = {**RECORD, "url": "https://example.org/other", "text": "20 °F"}
+        self.assertEqual(fact_evidence(anchor + " Температура: 15 °C", check, [first, second])[1], [])
+
     def test_opposite_sign_elsewhere_cannot_rescue_the_cited_excerpt(self):
         claim = "Температура воды −5,8 °C"
         quote = "Температура воды 5,8 °C"
