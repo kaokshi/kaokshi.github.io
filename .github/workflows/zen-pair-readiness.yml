@@ -1,0 +1,35 @@
+name: Private pair readiness
+on:
+  push:
+    branches: [dot/zen-pair-readiness-v1]
+    paths: ['.github/workflows/zen-pair-readiness.yml']
+permissions:
+  contents: read
+concurrency:
+  group: zen-private-pair-host
+  cancel-in-progress: false
+jobs:
+  inspect:
+    if: >-
+      github.repository == 'kaokshi/kaokshi.github.io' &&
+      github.actor == 'kaokshi' && github.triggering_actor == 'kaokshi' &&
+      github.run_attempt == 1 && github.event.forced == false &&
+      github.event.before == '2f13323a7ca83a4bce7c0b0a7a0363316ce9a31c' &&
+      github.event.after == github.sha &&
+      vars.ZEN_CORE_PRODUCTION_ENABLED != 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Validate the private prerequisites without inference
+        env:
+          PAIR_BASE: '2f13323a7ca83a4bce7c0b0a7a0363316ce9a31c'
+          EDITORIAL_PRIVATE_TOKEN: ${{ secrets.EDITORIAL_PRIVATE_TOKEN }}
+          ROUTERAI_API_KEY: ${{ secrets.ROUTERAI_API_KEY }}
+          ZEN_CORE_INTAKE_SECRET: ${{ secrets.ZEN_CORE_INTAKE_SECRET }}
+        run: |
+          set -eu
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          python3 -IB -c 'import sys,os;sys.path.insert(0,os.getcwd());from src.editorial_zen_pair_host import main;main()' > /dev/null 2>&1
