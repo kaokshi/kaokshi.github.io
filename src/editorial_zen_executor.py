@@ -38,7 +38,7 @@ from .editorial_routerai_two_articles import (ARCHIVED_DIAGRAM_ROUND, ARCHIVED_P
                                               SCIENCE_SOURCE_SECOND_OPINION, SEEDREAM_ASSIGNMENT,
                                               SYSTEM, ROUTERAI_LENGTH_RETRY_SUFFIX, Spend, chat_payload, cinema_key, evaluate_channel, json_bytes,
                                               cinema_source_version, money, safe_reason, saved_cinema_evidence, science_plan_options,
-                                              reviewed_layout_rows, science_source_domains, science_source_urls, usage_details)
+                                              reviewed_layout_rows, saved_editorial_selection, science_source_domains, science_source_urls, usage_details)
 from .editorial_performance import measure, timed, profile_execution
 from .editorial_zen_cloud import CloudCore, GitHubStore
 from .editorial_zen_core import CONFIG, SEEDREAM_EDITOR_PLAN, SEEDREAM_EDITOR_ROUND, STAGES, CoreBlocked, image_evidence, image_registration
@@ -813,7 +813,14 @@ class Session:
     def check_request_history(self, *, has_history):
         if not has_history and self.next_stage != "plan":
             raise CoreBlocked("paid_history_snapshot_missing")
+        selection = saved_editorial_selection(self, required_replies=ARTICLE_REPLIES)
+        if selection is not None and not has_history:
+            raise CoreBlocked("paid_history_snapshot_missing")
         present = self._request_inventory()
+        if selection is not None and self.next_stage in {"images", "qa", "package"}:
+            # Approval follows both durable writes. A worker interrupted just
+            # after pinning may still be in visual_plan, without the audit file.
+            self.check_selected_outputs(selection, present)
         if has_history and self.channel == "cinema":
             self.check_cinema_corrections(present)
         required = max((count for name in present if (count := _required_replies(name)) is not None), default=-1)
@@ -821,6 +828,29 @@ class Session:
             raise CoreBlocked("paid_history_snapshot_missing")
         if required > 0 and any("requests/" + step + ".json" not in present for step in ARTICLE_REPLIES[:required]):
             raise CoreBlocked("article_parent_reply_missing")
+
+    def check_selected_outputs(self, selection, present):
+        """Check the approved bytes before a model catalogue lookup, not instead of replay."""
+        def matches(name, expected):
+            raw = self.read(f"{self.channel}/{name}")
+            return raw is not None and digest(raw) == expected
+
+        audit = selection["audit_sha256"]
+        if (not matches("qwen-visual-plan.json", audit)
+                and not matches(f"qwen-visual-plan-{audit}.json", audit)):
+            raise CoreBlocked("editorial_selection_checkpoint_invalid")
+        attempt = selection["attempt"]
+        if attempt:
+            names = [f"deepseek-audit-correction-{attempt}.md"]
+        else:
+            # Attempt zero can already include a structural edit or the
+            # original marker cleanup. Nothing is reconstructed or rewritten.
+            names = ["deepseek-edited.md", "marker-cleanup-edited.md", "marker-cleanup-recovered.md"]
+            for edit in range(2, 6):
+                if f"requests/edit-correction-{edit}.json" in present:
+                    names.extend((f"deepseek-correction-{edit}.md", f"marker-cleanup-correction-{edit}.md"))
+        if not any(matches(name, selection["text_sha256"]) for name in names):
+            raise CoreBlocked("editorial_selection_checkpoint_invalid")
 
     def check_cinema_corrections(self, present=None):
         # A partial restore can leave one of two independent corrections
