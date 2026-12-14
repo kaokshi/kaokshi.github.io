@@ -166,10 +166,7 @@ def description_of(post):
 
 
 def parse_date(s):
-    dt = datetime.fromisoformat(s.replace("Z", "+00:00"))
-    if dt.tzinfo is None:
-        raise ValueError("Publication time must have timezone")
-    return dt
+    return dzen_feed.publication_time(s)
 
 
 def article_assets_match(post):
@@ -238,6 +235,14 @@ def read_posts(now):
         if post.get("channel") not in CHANNELS:
             raise ValueError("Unknown channel in " + str(path))
         if post.get("status") != "approved":
+            continue
+        # A bad schedule belongs to one record, not its siblings. Never
+        # substitute the build time or stage its images on a parse failure.
+        try:
+            date = parse_date(post.get("publish_at"))
+        except dzen_feed.FeedContractError:
+            continue
+        if date > now:
             continue
         # For a machine-approved release validate its original content digest and
         # the locked 20-point triage limit. Legacy manually approved releases are
@@ -315,9 +320,6 @@ def read_posts(now):
             if not validate(post, BASE, settings, policy, now):
                 continue
         if not article_assets_match(post):
-            continue
-        date = parse_date(post["publish_at"])
-        if date > now:
             continue
         if not re.fullmatch("[a-z0-9][a-z0-9-]{1,100}", post.get("slug", "")):
             raise ValueError("Unsafe slug")
