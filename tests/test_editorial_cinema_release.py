@@ -581,6 +581,54 @@ class CinemaEvidenceContextTests(unittest.TestCase):
                 self.assertTrue(complete["spoilers"])
                 self.assertEqual(complete["records"][1:], [a, c])
 
+    def test_wrong_edition_in_an_excerpt_never_counts_as_a_second_publisher(self):
+        from unittest.mock import Mock, patch
+        from src.editorial_routerai_two_articles import CINEMA_SOURCE_BLOCKERS
+
+        self.assertNotIn("cinema_review_title_outside_excerpt", CINEMA_SOURCE_BLOCKERS)
+        a = self.article("https://www.paramount.com/first", "A")
+        b = self.article("https://www.rogerebert.com/reviews/other", "B")
+        c = self.article("https://www.rogerebert.com/reviews/third", "C")
+        name = "Synthetic Fixture"
+        for depth, limit in ((0, 2000), (1, 6000), (2, 6000)):
+            for suffix in (" (2001)", " [ 2001 ]", " II (2024)", " 2 (2024)", ": Part II (2024)"):
+                # The correct mention after the excerpt cannot repair a title
+                # whose explicit edition falls just beyond the boundary.
+                for pad in ("", "Another movie. ".ljust(limit - len(name))):
+                    b["text"] = pad + name + suffix + (" plot." * 1100) + name + " (2024)"
+                    fetch = Mock(return_value=[a, b])
+                    with self.subTest(depth=depth, suffix=suffix, edge=bool(pad)), patch(
+                            "src.editorial_cinema.review_source_urls", return_value=["https://www.bbc.com/extra"]):
+                        if depth == 2:
+                            with self.assertRaisesRegex(Blocked, "cinema_review_title_outside_excerpt"):
+                                self.select([a, b], detailed=True, depth=depth, fetch=fetch)
+                        else:
+                            result = self.select([a, b], detailed=True, depth=depth, fetch=fetch)
+                            self.assertFalse(result["spoilers"])
+                            self.assertEqual(result["records"][1:], [a])
+                        fetch.assert_called_once()
+                        result = self.select([a, b, c], detailed=True, depth=depth)
+                        self.assertTrue(result["spoilers"])
+                        self.assertEqual(result["records"][1:], [a, c])
+
+    def test_registered_review_and_numbered_title_keep_the_correct_occurrence(self):
+        from unittest.mock import patch
+        from src.editorial_cinema import _title_in_window, cinema_search_key
+
+        a = self.article("https://www.paramount.com/first", "A")
+        b = self.article("https://www.rogerebert.com/reviews/other", "B", "Synthetic Fixture (2001)")
+        with patch("src.editorial_cinema.review_source_urls", return_value=[b["url"]]):
+            with self.assertRaisesRegex(Blocked, "cinema_review_title_outside_excerpt"):
+                self.select([a], fetch=lambda urls, _: [r for r in (a, b) if r["url"] in urls])
+        for label in ("Synthetic Fixture (2024)", "Synthetic Fixture © (2001)",
+                      "Synthetic Fixture 3 times", "Synthetic Fixture (2001) vs. Synthetic Fixture (2024)"):
+            with self.subTest(label=label):
+                result = self.select([a, self.article(b["url"], "B", label)], detailed=True)
+                self.assertTrue(result["spoilers"])
+        for title in ("North II", "North 2", "North (2001)", "North 2049"):
+            self.assertTrue(_title_in_window(title + " (2024)", [cinema_search_key(title)], 6000, year=2024))
+            self.assertFalse(_title_in_window(title + " (1998)", [cinema_search_key(title)], 6000, year=2024))
+
     def test_cutoff_cannot_create_a_complete_title_that_only_occurs_later(self):
         a = self.article("https://www.paramount.com/first", "A")
         b = self.article("https://www.rogerebert.com/reviews/other", "B")

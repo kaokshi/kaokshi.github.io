@@ -476,9 +476,40 @@ def _mentions(text, names, minimum=1, *, key=cinema_search_key):
     return any(len(title_key(name)) >= minimum and " " + name + " " in excerpt for name in names)
 
 
-def _title_in_window(text, names, limit, minimum=1):
+_EDITION_YEAR = re.compile(r"\(\s*((?:18|19|20)\d{2})\s*\)|\[\s*((?:18|19|20)\d{2})\s*\]")
+_PART_NUMBER = re.compile(r"[0-9]{1,3}|ii|iii|iv|vi{0,3}|ix|xi{0,3}")
+_PART_LABEL = re.compile(r"part|chapter|episode|vol(?:ume)?|часть|глава|эпизод|том")
+
+
+def _conflicting_editions(text, year):
+    """Word ends belonging to another explicit edition, not an entire review."""
+    text = unicodedata.normalize("NFKC", text)
+    blocked = set()
+    offset = end = 0
+    for marker in _EDITION_YEAR.finditer(text):
+        prefix = text[offset:marker.start()].rstrip()
+        words = cinema_search_key(prefix).split()
+        end += len(words)
+        offset = marker.start()  # Count this year as a word in the next slice.
+        if not words or prefix.endswith(("©", "|", ";")):
+            continue
+        if int(marker[1] or marker[2]) != year:
+            blocked.add(end)
+        # Only an explicit numbered edition adjacent to a year, not ordinary
+        # numbers in the article. A full title ending in "II" still matches.
+        if _PART_NUMBER.fullmatch(words[-1]):
+            blocked.add(end - 1)
+            if len(words) > 1 and _PART_LABEL.fullmatch(words[-2]):
+                blocked.add(end - 2)
+    return blocked
+
+
+def _title_in_window(text, names, limit, minimum=1, *, year):
     """Recheck a full-page match within the unchanged writer excerpt."""
-    if len(text) <= limit:
+    # A year or part just beyond the cutoff may disqualify a title inside.
+    # Never *add* a positive mention from outside the writer's excerpt.
+    blocked = _conflicting_editions(text, year)
+    if len(text) <= limit and not blocked:
         return True
     # A cutoff in "Fixtures" must not create a mention of "Fixture",
     # even if a genuine title appears later in the footer.
@@ -486,12 +517,22 @@ def _title_in_window(text, names, limit, minimum=1):
         return char.isalnum() or unicodedata.category(char).startswith("M")
 
     excerpt = unicodedata.normalize("NFKC", text[:limit])
-    if word_part(unicodedata.normalize("NFKC", text[limit])[0]):
+    if len(text) > limit and word_part(unicodedata.normalize("NFKC", text[limit])[0]):
         end = len(excerpt)
         while end and word_part(excerpt[end - 1]):
             end -= 1
         excerpt = excerpt[:end]
-    return _mentions(excerpt, names, minimum)
+    if not blocked:
+        return _mentions(excerpt, names, minimum)
+    words = cinema_search_key(excerpt).split()
+    for name in names:
+        if len(title_key(name)) < minimum:
+            continue
+        title = name.split()
+        size = len(title)
+        if any(end not in blocked and words[end - size:end] == title for end in range(size, len(words) + 1)):
+            return True
+    return False
 
 
 def _publisher(row):
@@ -602,7 +643,7 @@ def evidence(plan, rights_registry, resolver=_film_metadata, fetch=None, *, requ
     names = [cinema_search_key(identity["title"]), cinema_search_key(identity["original_title"])]
     sources_ok = [row for row in fetched if row["status"] == "accessible" and _mentions(row["text"], names, 4)]
     limit = CINEMA_WRITER_EXCERPT if require_review_sources else WRITER_EXCERPT
-    visible = {row["url"] for row in sources_ok if _title_in_window(row["text"], names, limit, 4)}
+    visible = {row["url"] for row in sources_ok if _title_in_window(row["text"], names, limit, 4, year=year)}
     if archive_source := approved.get("source_page"):
         expected = [row for row in stills if row["source_page"] == archive_source
                     and row["source_type"] in {"commons_film", "internet_archive_film"}]
@@ -630,7 +671,7 @@ def evidence(plan, rights_registry, resolver=_film_metadata, fetch=None, *, requ
         # A newly disqualified plot pair must not cause another lookup or
         # paid film replacement. Downgrade using the existing evidence only.
         editorial = [] if rejected_plot and plan["spoilers"] else review_sources(film, fetch, prefetched=fetched)
-        visible.update(row["url"] for row in editorial if _title_in_window(row["text"], [names[1]], limit))
+        visible.update(row["url"] for row in editorial if _title_in_window(row["text"], [names[1]], limit, year=year))
         seen = {row["url"] for row in editorial}
         editorial.extend(row for row in sources_ok if row["url"] not in seen and _publisher(row))
         if require_review_sources == 2:
