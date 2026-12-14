@@ -2414,11 +2414,11 @@ def apply_editorial_patches(text, reply):
 
 
 def pinned_reader_heading_contract(checkpoints):
-    """Pin reader-facing checks before paid work; preserve v1 findings on replay."""
+    """Pin reader-facing checks before paid work; preserve previous findings on replay."""
     if checkpoints is None or active_policy() != "v3":
         return 0
     key = "inputs/reader-heading-contract.json"
-    contracts = {n: json_bytes({"schema": f"zen-core/reader-heading-v{n}"}) for n in (1, 2)}
+    contracts = {n: json_bytes({"schema": f"zen-core/reader-heading-v{n}"}) for n in (1, 2, 3)}
     saved = checkpoints.read(key)
     if saved is not None:
         for version, contract in contracts.items():
@@ -2429,8 +2429,8 @@ def pinned_reader_heading_contract(checkpoints):
     # or draft must replay with exactly its historical instructions.
     if has_request_marker(checkpoints):
         return 0
-    checkpoints.save(key, contracts[2])
-    return 2
+    checkpoints.save(key, contracts[3])
+    return 3
 
 
 def pinned_title_contract(checkpoints):
@@ -2925,6 +2925,8 @@ def evaluate_channel(channel, spend, save, report, index, path, catalogue, prior
                  "Не вставляй URL и не раскрывай развязку для обзора без спойлеров.\n" + evidence)
     if reader_headings:
         rules += editorial_review.READER_HEADING_RULE
+    if reader_headings == 3:
+        rules += editorial_review.READER_PARAGRAPH_RULE
     if cinema_source_contract >= 2 or marker_cleanup:
         rules += " В тексте оставь только заголовки и абзацы. Не вставляй обозначения будущих иллюстраций."
     report["stage"] = channel + "/draft"

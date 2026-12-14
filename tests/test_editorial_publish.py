@@ -52,7 +52,7 @@ PREFIX = "articles/" + publish.digest(ARTICLE) + "/"
 
 @lru_cache(maxsize=12)
 def packaged(images=7, width=1440, chars=4200, reason=None, *, original_graphics=False,
-             first_heading="Место и порядок", final_paragraph=None):
+             first_heading="Место и порядок", final_paragraph=None, first_paragraph=None):
     """Use the actual private DOCX/RSS assembly and content-addressed paths."""
     headings = [first_heading, "Первая подмена", "Правила, выведенные опытным путём",
                 "Цена любопытства", "Объяснение изнутри мира", "Утренний рейс", "Последняя смена"]
@@ -60,6 +60,8 @@ def packaged(images=7, width=1440, chars=4200, reason=None, *, original_graphics
         {"heading": h, "paragraphs": [f"Тестовый абзац {i}."]}
         for i, h in enumerate(headings[:images - 1])], "length_exception_reason": reason}
     article["sections"][-1]["paragraphs"].append(final_paragraph or "Подпишитесь на «" + CHANNELS["legends"] + "».")
+    if first_paragraph is not None:
+        article["sections"][0]["paragraphs"][0] = first_paragraph
     article["intro"].append("а" * (chars - len("".join(canonical(article).split()))))
     checks = {"text_sha256": publish.digest("raw markdown" + canonical(article)), "issues": [],
               "chars_without_spaces": chars, "editorial_attempts": 1, "length_exception_reason": reason}
@@ -585,6 +587,27 @@ class PublishTest(unittest.TestCase):
                     with self.assertRaisesRegex(publish.PublishBlocked, "working_heading_present"):
                         publish.public_article(Store(data), ARTICLE, owner_approved=True)
                     self.assertEqual(data, original)
+
+    def test_plain_paragraph_marker_blocks_a_pinned_package_with_or_without_rss(self):
+        cta = "Подпишитесь на «" + CHANNELS["legends"] + "»."
+        for inputs in ({"first_paragraph": "[Финал-крючок]"}, {"final_paragraph": "CTA: " + cta}):
+            pinned = dict(packaged(**inputs))
+            for cached in (True, False):
+                data = dict(pinned)
+                if not cached:
+                    del data[PREFIX + "delivery/rss-article.json"]
+                original = dict(data)
+                with self.subTest(inputs=inputs, cached=cached):
+                    with self.assertRaisesRegex(publish.PublishBlocked, "working_paragraph_present"):
+                        publish.public_article(Store(data), ARTICLE, owner_approved=True)
+                    self.assertEqual(data, original)
+
+    def test_reader_paragraphs_across_links_inline_markup_and_encoded_characters(self):
+        for text in ("[<em>CT</em>A]&nbsp;Подпишитесь на <a>канал</a>.", "Финал&minus;крючок",
+                     "Призыв к&nbsp;подписке: <strong>Подпишитесь</strong> на канал."):
+            with self.assertRaisesRegex(publish.PublishBlocked, "working_paragraph_present"):
+                publish.ensure_reader_text(f'<p class="note">{text}</p>')
+        publish.ensure_reader_text("<p>Финал-крючок у режиссёра не удался.</p><p>[CTA] и другие термины.</p>")
 
     def test_visible_working_label_across_inline_markup_and_encoded_characters(self):
         for label in ("[<em>CT</em>A]", "Финал&minus;крючок", "Блок&nbsp;№2: текст", "Служебный&#8203; заголовок"):

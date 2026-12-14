@@ -538,7 +538,7 @@ def is_working_heading(heading, *, version=2):
     """Match the visible label without altering the article or its pinned hashes."""
     if WORKING_HEADING.fullmatch(heading):
         return True
-    if version != 2:
+    if version not in (2, 3):
         return False
     value = re.sub(r"[\u200b-\u200d\u2060\ufeff]", "", heading).strip()
     value = re.sub(r"\b(блок|раздел)\s*[№#]\s*(?=\d)", r"\1 ", value, flags=re.I)
@@ -554,12 +554,43 @@ def is_working_heading(heading, *, version=2):
     return any(WORKING_HEADING.fullmatch(value.replace("\u00ad", char)) for char in ("", "-"))
 
 
+# Paragraphs need a narrower rule than headings: a bare instruction or
+# an explicit CTA prefix plus an actual appeal, not a discussion of the label.
+READER_PARAGRAPH_RULE = (
+    " Не оставляй в абзацах отдельные рабочие метки и не ставь «CTA:» перед призывом подписаться."
+)
+_CTA_LABEL = r"(?:cta|призыв\s+к\s+подписке)"
+_DIRECTIVE = rf"(?:{_CTA_LABEL}|финал\s*[-‐‑–—]\s*крючок)"
+_PARAGRAPH_LABEL = re.compile(rf"(?:\[\s*{_DIRECTIVE}\s*\]|{_DIRECTIVE})\s*:?", re.I)
+_APPEAL_PREFIX = re.compile(rf"(?:\[\s*{_CTA_LABEL}\s*\]\s*:?|{_CTA_LABEL}\s*:)\s*", re.I)
+
+
+def is_working_paragraph(paragraph):
+    """Compare visible text only; never strip a sentence from the article."""
+    value = re.sub(r"[\u200b-\u200d\u2060\ufeff]", "", paragraph).strip()
+    value = unicodedata.normalize("NFKC", value).replace("−", "-").replace("‒", "-")
+    for separator in ("", "-"):
+        text = value.replace("\u00ad", separator)
+        if _PARAGRAPH_LABEL.fullmatch(text):
+            return True
+        prefix = _APPEAL_PREFIX.match(text)
+        if prefix:
+            appeal = CTA.match(text[prefix.end():])
+            if appeal and appeal[0].casefold() not in ("подписаться", "оформить подписку"):
+                return True
+    return False
+
+
 def working_heading_issues(article, *, version=1):
     findings = []
     for section in article["sections"]:
         heading = section["heading"].strip()
         if is_working_heading(heading, version=version):
             findings.append("working_heading: " + heading)
+    if version == 3:
+        paragraphs = (p for section in article["sections"] for p in section["paragraphs"])
+        if any(map(is_working_paragraph, article["intro"])) or any(map(is_working_paragraph, paragraphs)):
+            findings.append("working_paragraph_marker")
     return findings
 
 

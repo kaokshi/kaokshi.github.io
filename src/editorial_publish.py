@@ -40,7 +40,7 @@ from src.editorial_length import check_length
 from src.editorial_image_provenance import image_source, audit as provenance_audit, ProvenanceError
 from src.editorial_memory import digest
 from src.editorial_manifest import delivery_hashes
-from src.editorial_review import canonical, is_working_heading
+from src.editorial_review import canonical, is_working_heading, is_working_paragraph
 from src.editorial_rss_preflight import preflight, PreflightBlocked
 
 
@@ -122,8 +122,7 @@ def verified_package(store, prefix, channel, manifest):
                 or feed.get("source_docx_sha256") != manifest["sha256"]
                 or not isinstance(feed.get("body_html"), str)):
             raise PublishBlocked("feed_body_mismatch")
-        if working_headings(feed["body_html"]):
-            raise PublishBlocked("working_heading_present")
+        ensure_reader_text(feed["body_html"])
         feed = namespaced(feed, manifest["article"], channel)
     for text_pin, _, text in reports(store, prefix, channel, manifest, "text_qa"):
         if (text.get("text_sha256") == source_hash
@@ -203,6 +202,14 @@ def working_headings(body_html):
             if is_working_heading(unescape(re.sub(r"<[^>]*>", "", heading)).strip())]
 
 
+def ensure_reader_text(body_html):
+    if working_headings(body_html):
+        raise PublishBlocked("working_heading_present")
+    for paragraph in re.findall(r"<p\b[^>]*>(.*?)</p>", body_html or "", re.S | re.I):
+        if is_working_paragraph(unescape(re.sub(r"<[^>]*>", "", paragraph))):
+            raise PublishBlocked("working_paragraph_present")
+
+
 def slug_of(article_id):
     """A stable public slug for a private article.
 
@@ -248,8 +255,7 @@ def public_article(store, article_id, *, owner_approved=False, publish_at=None):
     channel = article_id.split("/")[1]
     feed, verified_images, rows, reason, checks, evidence = verified_package(store, prefix, channel, manifest)
     body, images, paths = feed["body_html"], feed["image_files"], feed["image_paths"]
-    if working_headings(body):
-        raise PublishBlocked("working_heading_present")
+    ensure_reader_text(body)
     title = unescape(re.match(r"<h1>(.*?)</h1>", body, re.S)[1])
     if not title.strip() or manifest.get("title_sha256", digest(title)) != digest(title):
         raise PublishBlocked("article_title_mismatch")
