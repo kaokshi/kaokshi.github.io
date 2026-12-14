@@ -14,6 +14,19 @@ from src.editorial_zen_transport import bridge_opener
 from src.editorial_zen_core import CoreBlocked
 
 
+# Match the worker's ASCII cursor alphabet, including its 15 timestamp digits.
+CURSOR = re.compile(r"production:index:[0-9]{15}:[-a-zA-Z0-9:]{1,120}")
+
+
+def _check_cursor(value, prior=None):
+    if value is None:
+        return
+    if not isinstance(value, str) or not CURSOR.fullmatch(value):
+        raise ValueError("invalid_queue_response")
+    if prior is not None and value <= prior:
+        raise ValueError("queue_cursor_not_advancing")
+
+
 def accept(core, envelope, expected_id, *, production=False, enforce_future_models=False):
     if (not isinstance(envelope, dict)
             or envelope.get("schema") != "zen-core/intake-v1"
@@ -133,6 +146,7 @@ def push_receipt(endpoint, secret, receipt):
 
 
 def discover(endpoint, secret, cursor=None):
+    _check_cursor(cursor)
     parsed = urlsplit(endpoint)
     if (parsed.scheme != "https" or not parsed.hostname or parsed.username or parsed.password
             or parsed.query or parsed.fragment or parsed.path != "/internal/zen-core/intake"):
@@ -148,7 +162,7 @@ def discover(endpoint, secret, cursor=None):
         if len(raw) > 8192:
             raise ValueError("queue_response_too_large")
         row = json.loads(raw)
-    if (not isinstance(row, dict) or row.get("schema") != "zen-core/queue-v1"
+    if (not isinstance(row, dict) or row.get("schema") != "zen-core/queue-v1" or "nextCursor" not in row
             or row.get("mode") != "intents_only" or type(row.get("stopped")) is not bool
             or any(row.get(k) is not False for k in ("executionEnabled", "publicationAuthorized", "rssEnabled"))):
         raise ValueError("unsafe_queue_response")
@@ -156,20 +170,25 @@ def discover(endpoint, secret, cursor=None):
     nxt = row.get("nextCursor")
     if (not isinstance(ids, list) or len(ids) > 20
             or any(not isinstance(i, str) or not re.fullmatch(r"[-a-zA-Z0-9:]{1,120}", i) for i in ids)
-            or len(set(ids)) != len(ids) or row["stopped"] and (ids or nxt is not None)
-            or nxt is not None and (not isinstance(nxt, str)
-                or not re.fullmatch(r"production:index:\d{15}:[-a-zA-Z0-9:]{1,120}", nxt))):
+            or len(set(ids)) != len(ids) or row["stopped"] and (ids or nxt is not None)):
         raise ValueError("invalid_queue_response")
+    _check_cursor(nxt, cursor)
     return ids, nxt
 
 
 def drain(core, endpoint, secret, *, max_pages=10, cursor=None, fetch_page=discover,
           fetch_intent=pull, send_receipt=push_receipt, production=False, enforce_future_models=False):
     # One bounded polling cycle. Only durable intent submission and receipt delivery.
+    if type(max_pages) is not int or not 1 <= max_pages <= 10:
+        raise ValueError("invalid_intake_page_limit")
+    _check_cursor(cursor)
     delivered, skipped = 0, 0
     seen = set()
     for _ in range(max_pages):
         ids, nxt = fetch_page(endpoint, secret, cursor)
+        # Reject the entire stale page before fetching, accepting or acknowledging
+        # any of its orders, including when a different page adapter is used.
+        _check_cursor(nxt, cursor)
         for job_id in ids:
             if job_id in seen:
                 continue
@@ -203,8 +222,6 @@ def drain(core, endpoint, secret, *, max_pages=10, cursor=None, fetch_page=disco
             delivered += 1
         if nxt is None:
             return {"delivered": delivered, "skipped": skipped, "nextCursor": None}
-        if cursor is not None and nxt <= cursor:
-            raise ValueError("queue_cursor_not_advancing")
         cursor = nxt
     return {"delivered": delivered, "skipped": skipped, "nextCursor": cursor}
 

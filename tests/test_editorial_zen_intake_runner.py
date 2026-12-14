@@ -1,7 +1,9 @@
 import importlib.util
+import json
 from pathlib import Path
 import sys
 import unittest
+from unittest.mock import Mock, patch
 
 from src.editorial_zen_cloud import CloudCore, STATE
 from src.editorial_zen_core import CoreBlocked
@@ -10,7 +12,7 @@ from tests.test_editorial_zen_executor import Store
 root = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(root / "telegram-control"))
 import intake_runner as runner
-from intake_client import build_receipt, accept
+from intake_client import build_receipt, accept, discover, drain
 from src.editorial_zen_core import settings_canonical
 import hashlib
 
@@ -32,6 +34,68 @@ class RunnerTest(unittest.TestCase):
             return {"delivered": 0, "skipped": 0, "nextCursor": None}
         self.assertFalse(runner.cycle(self.store, "fixture", "fixture", consume=next_cycle)["morePages"])
         self.assertIsNone(runner.validate_checkpoint(self.store.read(runner.CHECKPOINT)[0]))
+
+    def test_stale_page_stops_before_intent_receipt_or_checkpoint(self):
+        cursor = "production:index:000000000000002:fixture"
+        self.store.data[runner.CHECKPOINT] = json.dumps({
+            "schema": "zen-core/intake-runner-v1", "cursor": cursor}).encode()
+        before = self.store.data.copy()
+        for nxt in (cursor, cursor.replace("2:", "1:"), cursor.replace("0", "０"), True, "invalid"):
+            fetch, submit = Mock(), Mock()
+
+            def consume(*args, **kwargs):
+                return drain(*args, **kwargs, fetch_page=lambda *_: (["fixture"], nxt),
+                             fetch_intent=fetch, send_receipt=submit)
+
+            with self.subTest(nxt=nxt), self.assertRaisesRegex(ValueError, "queue_cursor_not_advancing|invalid_queue_response"):
+                runner.cycle(self.store, "fixture", "fixture", consume=consume)
+            fetch.assert_not_called()
+            submit.assert_not_called()
+            self.assertEqual(self.store.data, before)
+
+    def test_bad_second_page_keeps_verified_prefix_without_accepting_its_order(self):
+        cursor = "production:index:000000000000002:fixture"
+        pages = Mock(side_effect=[(["first"], cursor), (["second"], cursor)])
+        envelope = {"schema": "zen-core/intake-v1", "mode": "intents_only",
+                    "executionEnabled": False, "publicationAuthorized": False, "rssEnabled": False,
+                    "intent": {"id": "first", "mode": "manual", "releaseAt": None, "plan": {
+                        "items": [{"channel": "cinema", "count": 1}], "day": None, "instructions": "Fixture"}}}
+        fetch = Mock(return_value=envelope)
+        send = Mock()
+        cloud = CloudCore(self.store)
+        with self.assertRaisesRegex(ValueError, "queue_cursor_not_advancing"):
+            drain(cloud, "fixture", "", fetch_page=pages, fetch_intent=fetch, send_receipt=send)
+        fetch.assert_called_once_with("fixture", "", "first")
+        send.assert_called_once()
+        self.assertEqual([job["id"] for job in cloud.access(lambda c: c.snapshot())["jobs"]], ["first"])
+
+    def test_queue_requires_explicit_end_and_worker_compatible_cursor(self):
+        cursor = "production:index:000000000000002:fixture"
+        body = {"schema": "zen-core/queue-v1", "mode": "intents_only", "executionEnabled": False,
+                "publicationAuthorized": False, "rssEnabled": False, "stopped": False, "ids": ["fixture"]}
+        with patch("intake_client.bridge_opener") as opener:
+            read = opener.return_value.open.return_value.__enter__.return_value.read
+            url = "https://example.invalid/internal/zen-core/intake"
+            for extra in ({}, {"nextCursor": cursor}, {"nextCursor": cursor.replace("0", "０")}):
+                read.return_value = json.dumps({**body, **extra}).encode()
+                with self.subTest(extra=extra), self.assertRaises(ValueError):
+                    discover(url, "a"*64, cursor)
+            read.return_value = json.dumps({**body, "nextCursor": None}).encode()
+            self.assertEqual(discover(url, "a"*64, cursor), (["fixture"], None))
+
+    def test_invalid_page_count_or_cursor_never_reaches_queue(self):
+        page = Mock()
+        for n in (False, True, 0, -1, 11, 1.5):
+            with self.subTest(count=n), self.assertRaisesRegex(ValueError, "invalid_intake_page_limit"):
+                drain(CloudCore(self.store), "", "", max_pages=n, fetch_page=page)
+            with self.assertRaisesRegex(CoreBlocked, "invalid_intake_page_limit"):
+                runner.cycle(self.store, "", "", max_pages=n, consume=page)
+        cursor = "production:index:00000000000000２:fixture"
+        with self.assertRaisesRegex(ValueError, "invalid_queue_response"):
+            drain(CloudCore(self.store), "", "", cursor=cursor, fetch_page=page)
+        with self.assertRaisesRegex(CoreBlocked, "intake_checkpoint_invalid"):
+            runner.validate_checkpoint(json.dumps({"schema": "zen-core/intake-runner-v1", "cursor": cursor}).encode())
+        page.assert_not_called()
 
     def test_released_stage_is_pending_in_telegram_receipt(self):
         def exercise(core):
