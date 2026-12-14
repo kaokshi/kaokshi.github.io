@@ -247,8 +247,9 @@ class Fixture:
         for module in (review, pipeline):
             replace(module, "grammar", return_value={"status": "completed", "issues": []})
 
-    def run(self, channel):
-        execute(self.cloud, f"{JOB}/{channel}/1", "fixture", transport=self.transport, balance=lambda _: 1000,
+    def run(self, channel, target=None):
+        execute(self.cloud, f"{JOB}/{channel}/1", "fixture", target=target,
+                transport=self.transport, balance=lambda _: 1000,
                 guard=lambda *_: 0, account=lambda *a, **k: {}, claudy=Mock(side_effect=AssertionError))
 
     def verify(self, channel):
@@ -328,6 +329,13 @@ if __name__ == "__main__":
         for channel in CHANNELS:
             if channel == "legends":
                 fixture.retry_bad_score()
+            elif channel == "science":
+                fixture.run(channel, target="images")
+                # Losing the photo catalogue now must not stop QA or packaging.
+                with patch.object(pipeline, "commons_photos", side_effect=AssertionError("repeat lookup")) as search:
+                    fixture.run(channel, target="qa")
+                    fixture.run(channel, target="package")
+                    search.assert_not_called()
             else:
                 fixture.run(channel)
             rows.extend(fixture.verify(channel))

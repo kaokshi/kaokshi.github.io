@@ -637,6 +637,25 @@ class TwoArticleTest(unittest.TestCase):
         self.assertEqual(two.science_source_asset_edit(spend, checkpoint, {}, [], [5, 6], [], [], 0), ({}, {}))
 
 
+    def test_only_a_complete_unmodified_photo_plan_can_skip_discovery_after_images(self):
+        state = {}
+        checkpoint = Mock(registered_images=dict.fromkeys(range(7), "registered"))
+        checkpoint.read.side_effect = state.get
+        for stage in ("plan", "visual_plan", "images", "qa", "package"):
+            checkpoint.next_stage = stage
+            self.assertEqual(two.completed_science_photos("science", checkpoint, 7), stage in ("qa", "package"))
+            self.assertFalse(two.completed_science_photos("legends", checkpoint, 7))
+        for key in ("science/qwen-visual-plan-correction.json", "inputs/science-plan-photo-recovery.json",
+                    "requests/image-plan-correction.json", "requests/image-plan-correction-length-retry.generation.json",
+                    "requests/image-plan-correction.claudy-before.json", "requests/science-plan-photo-recovery.json"):
+            with self.subTest(key=key):
+                state[key] = b"existing"
+                self.assertFalse(two.completed_science_photos("science", checkpoint, 7))
+                state.clear()
+        for slots in (range(6), range(1, 8), range(8)):
+            checkpoint.registered_images = dict.fromkeys(slots, "registered")
+            self.assertFalse(two.completed_science_photos("science", checkpoint, 7))
+
     def test_science_brief_names_only_renderable_diagrams_and_allows_photos_alone(self):
         names = sorted(two.TEMPLATES)
         row = {"url": two.CAVE_SOURCE, "status": "accessible", "text": "No matching terms."}
