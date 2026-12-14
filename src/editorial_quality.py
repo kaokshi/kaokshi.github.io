@@ -21,9 +21,11 @@ from urllib.parse import urlparse
 
 if __package__:
     from .editorial_ai_check import extract_text, ROOT, CONTENT
+    from .editorial_dzen_feed import non_reader_element
     from .editorial_length import check_article_length
 else:
     from editorial_ai_check import extract_text, ROOT, CONTENT
+    from editorial_dzen_feed import non_reader_element
     from editorial_length import check_article_length
 
 try:
@@ -130,10 +132,63 @@ def web_link(value, *, factual=False):
                            and not host.endswith(".dzen.ru") and not MEDIA.search(location.path))
 
 
+class _PublicMarkup(HTMLParser):
+    """Exclude hidden body URLs from both source credit and the external link list."""
+
+    VOID = {"area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta",
+            "param", "source", "track", "wbr"}
+
+    def __init__(self, body):
+        super().__init__()
+        self.body, self.start = body, 0
+        self.parts, self.hidden = [], []
+        self.line_offsets = [0] + [m.end() for m in re.finditer("\n", body)]
+
+    def _index(self):
+        line, column = self.getpos()
+        return self.line_offsets[line - 1] + column
+
+    def handle_starttag(self, tag, attrs):
+        if self.hidden:
+            if tag == self.hidden[-1]:
+                self.hidden.append(tag)
+            return
+        if (tag in {"head", "noscript"} or non_reader_element(tag, attrs)
+                or any(name == "aria-hidden" and (value or "").strip().casefold() == "true"
+                       for name, value in attrs)):
+            start = self._index()
+            self.parts.append(self.body[self.start:start])
+            self.start = start + len(self.get_starttag_text())
+            if tag not in self.VOID:
+                self.hidden.append(tag)
+
+    def handle_endtag(self, tag):
+        if self.hidden and tag == self.hidden[-1]:
+            self.hidden.pop()
+            if not self.hidden:
+                self.start = max(self.start, self.body.find(">", self._index()) + 1)
+
+    def handle_comment(self, data):
+        if not self.hidden:
+            start = self._index()
+            self.parts.append(self.body[self.start:start])
+            end = self.body.find(">", start + len(data) + 2)
+            self.start = end + 1 if end != -1 else len(self.body)
+
+    def visible(self):
+        # Slice the original text. Reconstructing entities changes plain query
+        # strings like ?a=1&b=2 into different addresses.
+        self.feed(self.body)
+        self.close()
+        if not self.hidden:
+            self.parts.append(self.body[self.start:])
+        return " ".join(self.parts)
+
+
 class ProseLinks(HTMLParser):
     """Only links in visible prose can supplement the explicit bibliography."""
 
-    SKIP = {"figure", "figcaption", "video", "audio", "script", "style", "template"}
+    SKIP = {"figure", "figcaption", "video", "audio", "svg", "script", "style", "template"}
 
     def __init__(self):
         super().__init__()
@@ -170,16 +225,19 @@ def source_items(article, key):
 
 def article_urls(article, *, factual=False):
     body = article.get("body_html") or ""
+    visible = _PublicMarkup(body).visible()
     images = [row for row in source_items(article, "image_sources") if isinstance(row, dict)]
     if factual:
         photos = {row[k] for row in images for k in ("source_page", "asset_url", "license_url")
                   if isinstance(row.get(k), str)}
         parser = ProseLinks()
-        parser.feed(body)
+        parser.feed(visible)
         parser.close()
         urls = list(parser.urls - photos)
     else:
-        urls = [x.rstrip(".,);") for x in URL_TEXT.findall(body)]
+        # Filtering must not invent a URL or broaden external checks.
+        public = set(URL_TEXT.findall(visible))
+        urls = [x.rstrip(".,);") for x in URL_TEXT.findall(body) if x in public]
         urls.extend(row.get("source_page") for row in images)
     for item in source_items(article, "sources"):
         if isinstance(item, dict):
