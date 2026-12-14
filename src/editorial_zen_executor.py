@@ -250,6 +250,14 @@ class MeteredRouter(Spend):
             if any(self.models[r] not in WRITE_MODELS["/chat/completions"]
                    for r in ("brain", "draft", "edit", "visual_plan") if r not in self.providers):
                 raise CoreBlocked("routerai_model_not_allowlisted")
+        self.package_only = getattr(session, "next_stage", None) == "package"
+        if self.package_only:
+            # No live prices or new reservations are needed after completed QA.
+            # Verify even image replies skipped by the accepted-asset fast path.
+            self.package_proofs = self._package_receipts()
+            self.replay_illustrations = use_seedream
+            self.image_price = 0
+            return
         catalog = transport("/models", token, limit=8_000_000, exact_numbers=True).get("data", [])
         # Only models routed through RouterAI need a RouterAI catalogue price.
         routed = {self.models[r] for r in self.models if r not in self.providers}
@@ -282,6 +290,132 @@ class MeteredRouter(Spend):
         self.image_price = image_bound(self.image_quote, "", self.image_prompt_price) if use_seedream else 0
         if use_seedream and self.image_quote <= 0:
             raise CoreBlocked("seedream_price_unverified")
+
+    def _unused_lost_reply(self, step):
+        # Only the pre-existing owner-closed paths can be skipped, never
+        # evidence used for this package. No such operation enters the replay map.
+        session = self.session
+        correction = re.fullmatch(r"audit-correction-([2-5])(?:-qa)?", step)
+        if correction:
+            selected = saved_editorial_selection(session)
+            return selected is not None and selected["attempt"] != int(correction[1])
+        if step in {"cinema-fresh-gallery-recovery", "cinema-fresh-gallery-recovery-after-waiver"}:
+            return session.channel == "cinema" and any(
+                "requests/" + other + ".json" in session.package_requests and step != other
+                for other in ("cinema-fresh-gallery-recovery-after-waiver", "cinema-unused-gallery-recovery"))
+        if step.startswith("image-") and step.endswith("-qas"):
+            attempt = step.removesuffix("-qas")
+            stage = session.channel + "/" + attempt
+            name = f"{session.channel}/attempts/{attempt}-qa.json"
+            rejected = checkpoint_record(session.read(name), "package_required_reply_missing")
+            original = rejected.get("original_sha256")
+            return (rejected.get("status") == "rejected" and rejected.get("stage") == stage
+                    and rejected.get("reason") == "image_qa_reply_lost_charge_closed"
+                    and isinstance(original, str) and re.fullmatch(r"[a-f0-9]{64}", original)
+                    and all(
+                        checkpoint_record(raw, "image_evidence_invalid").get("original_sha256") not in (None, original)
+                        for raw in session.registered_images.values()))
+        return False
+
+    def _package_receipts(self):
+        session = self.session
+        invalid = "package_receipt_invalid"
+
+        def settled(core):
+            plan, stage = core.article_work(session.article)
+            if stage != "package" or plan != session.plan:
+                raise CoreBlocked("package_article_changed")
+            return list(core.db.execute(
+                "SELECT s.*, b.evidence_sha, b.maximum FROM spend s LEFT JOIN bounded_uncertain_charges b "
+                "ON b.request=s.id WHERE s.article=?", (session.article,)))
+
+        if not isinstance(getattr(session, "package_requests", None), frozenset):
+            raise CoreBlocked(invalid)
+        if (len(session.registered_images) not in (7, 8)
+                or set(session.registered_images) != set(range(len(session.registered_images)))):
+            raise CoreBlocked("image_slots_incomplete")
+        rows = session.core.access(settled)
+        expected = {name.removeprefix("requests/").split(".", 1)[0] for name in session.package_requests
+                    if _required_replies(name) is not None}
+        if not {session.article + "/" + step for step in expected} <= {row["id"] for row in rows}:
+            raise CoreBlocked(invalid)
+        proofs = {}
+        for row in rows:
+            operation = row["id"]
+            step = operation.rsplit("/", 1)[-1]
+            for role in ("brain", "draft", "edit", "image"):
+                try:
+                    phase, reason, slot = classify(step, role)
+                    break
+                except CoreBlocked:
+                    continue
+            else:
+                raise CoreBlocked(invalid)
+            if (operation != session.article + "/" + step or
+                    (phase, reason, slot) != (row["stage"], row["reason"], row["slot"])):
+                raise CoreBlocked(invalid)
+            if role == "brain" and "visual_plan" in self.models and phase != "plan":
+                role = "visual_plan"
+            key = "requests/" + step
+            raw = session.read(key + ".json")
+            if row["actual"] is None:
+                if (raw is not None or not re.fullmatch(r"[a-f0-9]{64}", str(row["evidence_sha"]))
+                        or money(row["maximum"]) > money(row["main"]) + money(row["reserve"])
+                        or not self._unused_lost_reply(step)):
+                    raise CoreBlocked("package_required_reply_missing")
+                continue
+            if step not in expected or raw is None:
+                raise CoreBlocked("package_required_reply_missing")
+            actual = self._package_cost(role, operation, key, raw)
+            if money(row["actual"]) != actual or money(row["main"]) + money(row["reserve"]) != actual:
+                raise CoreBlocked(invalid)
+            proofs[step] = digest(raw)
+        if not {*ARTICLE_REPLIES, "article_visual_review"} <= proofs.keys():
+            raise CoreBlocked("package_required_reply_missing")
+        return proofs
+
+    def _package_cost(self, role, operation, key, raw):
+        session = self.session
+        model = self.models[role]
+        invalid = "package_receipt_invalid"
+        reply = checkpoint_record(raw, invalid)
+        fingerprint = reply.get("fingerprint")
+        if not isinstance(fingerprint, str) or not re.fullmatch("[a-f0-9]{64}", fingerprint):
+            raise CoreBlocked(invalid)
+        if self.providers.get(role) == "claudy":
+            if reply.get("provider") != "claudy" or key + ".generation.json" in session.package_requests:
+                raise CoreBlocked(invalid)
+            before, after = (session.read(key + ".claudy-" + moment + ".json") for moment in ("before", "after"))
+            bound = money(checkpoint_record(before, invalid).get("boundRub"))
+            checkpoint_record(after, invalid)
+            receipt = checkpoint_record(session.read(key + ".claudy-settlement.json"), invalid)
+            native = CLAUDY_RATES[model][0]
+            if receipt != _claudy_settlement(operation, native, fingerprint, bound, reply, before, after):
+                raise CoreBlocked(invalid)
+            actual = money(receipt["costRub"])
+        else:
+            if any(key + ".claudy-" + label + ".json" in session.package_requests
+                   for label in ("before", "after", "settlement")):
+                raise CoreBlocked(invalid)
+            receipt = session.read(key + ".generation.json")
+            if receipt is not None:
+                checkpoint_record(receipt, invalid)
+            if not verified_reply(reply, receipt, operation, model, fingerprint):
+                raise CoreBlocked(invalid)
+            usage = reply["answer"].get("usage")
+            if not isinstance(usage, dict):
+                raise CoreBlocked(invalid)
+            actual = money(usage.get("cost"))
+        return actual
+
+    def _read_response(self, step):
+        raw = self.session.read(f"requests/{step}.json")
+        if self.package_only:
+            if not raw or step not in self.package_proofs:
+                raise CoreBlocked("package_required_reply_missing")
+            if self.package_proofs[step] != digest(raw):
+                raise CoreBlocked("package_receipt_invalid")
+        return raw
 
     def chat_reasoning(self, stage, base_level, short_check):
         if not short_check or base_level == "off":
@@ -362,7 +496,7 @@ class MeteredRouter(Spend):
         name, before_name = f"requests/{stage}.json", f"requests/{stage}.claudy-before.json"
         after_name, settled_name = f"requests/{stage}.claudy-after.json", f"requests/{stage}.claudy-settlement.json"
         needed = bound + money(reserve)
-        response = self.session.read(name)
+        response = self._read_response(stage)
         if response is None:
             if has_request_marker(self.session, stage):
                 # Dispatched without a durable reply: it may have been charged. Never resend.
@@ -418,14 +552,17 @@ class MeteredRouter(Spend):
                                        self.session.read(before_name), self.session.read(after_name))
         prior = self.session.read(settled_name)
         if prior is None:
+            if self.package_only:
+                raise CoreBlocked("package_receipt_invalid")
             self.session.save(settled_name, json_bytes(expected))
         elif _claudy_artifact(prior) != expected:
             # Never close a claim or rewrite a receipt from another request.
             raise CoreBlocked("claudy_settlement_receipt_mismatch")
         actual = money(expected["costRub"])
         answer = record["answer"] if isinstance(record["answer"], dict) else {}
-        self.session.core.access(lambda core: core.settle(operation, actual), change=True)
-        self.session.account_call("close", operation, "settled", lane=EDITORIAL_LANE)
+        if not self.package_only:
+            self.session.core.access(lambda core: core.settle(operation, actual), change=True)
+            self.session.account_call("close", operation, "settled", lane=EDITORIAL_LANE)
         self.report["calls"].append({"operation": operation, "model": self.models[role], "provider": "claudy",
                                      "cost_rub": str(actual), "replayed": response is not None})
         if record.get("httpStatus") != 200:
@@ -439,6 +576,8 @@ class MeteredRouter(Spend):
         return money(row.get("pricing", {}).get(name))
 
     def text_bound(self, role, input_tokens, output_tokens):
+        if self.package_only:
+            return None  # No quote: _read_response refuses every missing or unverified reply.
         row = self.prices[self.models[role]]
         prompt = self.price(role, "prompt", "token")
         for field in ("input_cache_write", "input_cache_write_1h"):
@@ -494,9 +633,10 @@ class MeteredRouter(Spend):
         if role == "image":
             if self.models["image"] == SUNBURST:
                 payload = {**payload, "aspect_ratio": "16:9", "quality": "medium"}
-            if not self.image_price:
+            if not self.image_price and not (self.package_only and self.replay_illustrations):
                 raise CoreBlocked("paid_image_generation_disabled")
-            bound = max(bound, image_bound(self.image_quote, payload["prompt"], self.image_prompt_price))
+            if not self.package_only:
+                bound = max(bound, image_bound(self.image_quote, payload["prompt"], self.image_prompt_price))
         phase, reason, slot = classify(stage, "brain" if role == "visual_plan" else role)
         operation = self.session.article + "/" + stage
         if "model" in payload:
@@ -506,7 +646,7 @@ class MeteredRouter(Spend):
         body = {"model": self.models[role], **payload}
         fingerprint = digest(json_bytes({"path": path, "body": body}))
         name = f"requests/{stage}.json"
-        response = self.session.read(name)
+        response = self._read_response(stage)
         if response is None:
             # Even if the spend ledger was restored from an older snapshot, a
             # generation ID or related receipt forbids a second dispatch.
@@ -609,9 +749,9 @@ class MeteredRouter(Spend):
             except (KeyError, IndexError, TypeError, ValueError):
                 raise CoreBlocked("seedream_invalid_image_response") from None
             retain_image(raw)
-        self.session.core.access(lambda core: core.settle(operation, actual), change=True)
-        # A saved response can be settled and closed again without another provider call.
-        self.session.account_call("close", operation, "settled", lane=self.session.account_lane)
+        if not self.package_only:
+            self.session.core.access(lambda core: core.settle(operation, actual), change=True)
+            self.session.account_call("close", operation, "settled", lane=self.session.account_lane)
         if self.image_batch:
             with self.image_batch.lock:
                 self.image_batch.pending.pop(operation, None)
@@ -818,6 +958,8 @@ class Session:
         if selection is not None and not has_history:
             raise CoreBlocked("paid_history_snapshot_missing")
         present = self._request_inventory()
+        if self.next_stage == "package":
+            self.package_requests = frozenset(present)
         if selection is not None and self.next_stage in {"images", "qa", "package"}:
             # Approval follows both durable writes. A worker interrupted just
             # after pinning may still be in visual_plan, without the audit file.
