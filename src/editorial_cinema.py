@@ -1,7 +1,7 @@
 """Film identity, source sufficiency and source provenance for stills for the cinema channel."""
 from collections import OrderedDict
 from datetime import date, datetime, timedelta
-from functools import lru_cache
+from functools import lru_cache, partial
 import json
 from pathlib import Path
 import re
@@ -12,7 +12,7 @@ from .editorial_commons_images import PlainText, asset_url_ok
 from .editorial_memory import digest, read_json
 from .editorial_no_repeat import cinema_search_key, normalize
 from .editorial_http import Blocked, ProviderError, check_url, request
-from .editorial_review import CINEMA_WRITER_EXCERPT, WRITER_EXCERPT, excerpt_key, sources
+from .editorial_review import CINEMA_WRITER_EXCERPT, WRITER_EXCERPT, excerpt_key, source_reader, sources
 from .movie_autonomous_research import (FILM_CLASSES, WIKIDATA_API, claim_ids, claim_values, fetch_json, label,
                                         linked_labels, matching_entity, movie_sources, release_dates, release_years)
 
@@ -474,6 +474,11 @@ def _independent_pair_first(rows, *, limit):
     return [], duplicate_excerpt
 
 
+def review_source_reader():
+    """Share only host refusals within one plan and its bounded alternatives."""
+    return partial(sources, reader=source_reader((*STUDIO_DOMAINS, DISNEY_PRESS)))
+
+
 def review_sources(film, fetch=sources, *, registry=None, prefetched=()):
     """Fetch editorial sources for the exact film, independent of the still gallery."""
     urls = review_source_urls(film, registry)[:5]
@@ -489,7 +494,7 @@ def review_sources(film, fetch=sources, *, registry=None, prefetched=()):
             and _publisher(row) and _mentions(row["text"], [title])]
 
 
-def evidence(plan, rights_registry, resolver=movie_sources, fetch=sources, *, require_review_sources=0):
+def evidence(plan, rights_registry, resolver=movie_sources, fetch=None, *, require_review_sources=0):
     film_title, year = plan.get("film_title"), plan.get("year")
     if (not isinstance(film_title, str) or not 2 <= len(film_title.strip()) <= 100
             or type(year) != int
@@ -518,6 +523,8 @@ def evidence(plan, rights_registry, resolver=movie_sources, fetch=sources, *, re
     deep_urls = [row["url"] for row in trusted]
     stills = registered_stills({**identity, "year": year}, rights_registry)
     press_urls = [row["source_page"] for row in stills if urlsplit(row["source_page"]).hostname == DISNEY_PRESS]
+    if fetch is None:
+        fetch = review_source_reader()
     fetched = fetch(list(dict.fromkeys([*deep_urls, *public_urls, *press_urls])), (*STUDIO_DOMAINS, DISNEY_PRESS))
     names = [title_key(identity["title"]), title_key(identity["original_title"])]
     sources_ok = [row for row in fetched if row["status"] == "accessible" and _mentions(row["text"], names, 4)]

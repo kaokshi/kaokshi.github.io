@@ -543,6 +543,35 @@ class CinemaEvidenceContextTests(unittest.TestCase):
         self.assertEqual(calls, list(source))
         self.assertEqual(result["records"][1:], [a, b])
 
+    def test_review_fallback_respects_only_explicit_refusals_for_the_current_verification(self):
+        from unittest.mock import patch
+        from src.editorial_http import provider_http_error
+
+        title = "Synthetic Fixture"
+        film = {"title": title, "original_title": title, "qid": "Q81234567", "years": [2024],
+                "cast": ["Actor"], "directors": ["Director"]}
+        identity = {"film": film, "documents": [{"url": "https://www.wikidata.org/wiki/Q81234567",
+                                                 "text": "Catalogue"}]}
+        host = "https://www.paramount.com/"
+        plan = {"film_title": title, "year": 2024, "format": "review", "spoilers": False,
+                "sources": [host + "submitted"]}
+        registered = [host + "registered", "https://www.rogerebert.com/story", "https://www.bbc.com/movie"]
+
+        for code in (401, 402, 403, 429, 404):
+            def request(url, *_args, **_kwargs):
+                if url.startswith(host):
+                    raise provider_http_error(code)
+                return ("<p>" + self.article(url, url)["text"] + "</p>").encode()
+
+            with self.subTest(code=code), patch("src.editorial_review.request", side_effect=request) as get, \
+                    patch("src.editorial_cinema.review_source_urls", return_value=registered):
+                for _ in range(2):
+                    result = evidence(plan, {}, resolver=lambda *_: identity, require_review_sources=2)
+                    self.assertEqual([r["url"] for r in result["records"][1:3]], registered[1:])
+                    self.assertFalse(result["spoilers"])
+                expected = plan["sources"] + (registered if code == 404 else registered[1:])
+                self.assertEqual([call.args[0] for call in get.call_args_list], expected * 2)
+
     def test_registered_urls_keep_the_existing_five_page_limit(self):
         from src.editorial_cinema import review_sources
 
