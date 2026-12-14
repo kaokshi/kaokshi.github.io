@@ -11,8 +11,10 @@ from difflib import SequenceMatcher
 import hashlib
 from html.parser import HTMLParser
 import json
+from os import getpid
 import re
 from pathlib import Path
+from threading import local
 from urllib.parse import urlparse
 
 if __package__:
@@ -43,18 +45,33 @@ def _tokens(text):
         return re.findall(r"[а-яёa-z]+", text.lower())
 
 
+_MORPH = local()
+
+
+def _russian_dictionary():
+    """Reuse only the initialized analyzer on this worker, never article data."""
+    import pymorphy3
+    factory = pymorphy3.MorphAnalyzer
+    pid = getpid()
+    if getattr(_MORPH, "pid", None) != pid or _MORPH.factory is not factory:
+        _MORPH.analyzer = factory()  # A failed load is not cached.
+        _MORPH.factory, _MORPH.pid = factory, pid
+    return _MORPH.analyzer
+
+
 def morphology_repetitions(tokens):
     """Count repeated Russian lemmas; report unavailable if pymorphy3 is absent."""
     try:
-        import pymorphy3
-        morph = pymorphy3.MorphAnalyzer()
+        morph = _russian_dictionary()
     except (ImportError, OSError, ValueError) as exc:
         return {"status": "unavailable", "reason": str(exc)[:150], "repeated_lemmas": []}
     lemmas = Counter()
-    for word in tokens:
+    # Counter preserves first occurrence order, including ties between lemmas.
+    # This frequency table is local to one text and contains no cross-order state.
+    for word, count in Counter(tokens).items():
         if len(word) < 5 or word in STOPWORDS or not re.fullmatch(r"[а-яё]+", word):
             continue
-        lemmas[morph.parse(word)[0].normal_form] += 1
+        lemmas[morph.parse(word)[0].normal_form] += count
     return {"status": "completed",
             "repeated_lemmas": [{"lemma": word, "count": count}
                                 for word, count in lemmas.most_common(12) if count >= 8]}
