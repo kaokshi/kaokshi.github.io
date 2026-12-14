@@ -199,7 +199,7 @@ def landscape(url):
     return region is None or int(region[3]) >= 1.3 * int(region[4])
 
 
-def parse_gallery(html):
+def parse_gallery(html, *, pending_labels=None):
     """Film title, copyright year (if stated) and landscape film stills of a gallery page."""
     html = _visible_markup(html)
     title = film_title(html)
@@ -231,6 +231,9 @@ def parse_gallery(html):
                 or name.lower().endswith(".png")
                 or not landscape(src)):
             continue
+        if year is None and pending_labels is not None:
+            # The displayed scene may truncate or omit the conflicting label.
+            pending_labels[src] = caption, alt
         stills.append({"id": ident, "asset_url": src, "scene": (caption.split(" | ")[0].strip() or alt)[:300]})
     unique = list({row["asset_url"]: row for row in stills}.values())
     if len(unique) < 7:
@@ -298,7 +301,9 @@ def press_films(known, *, fetch=request, decode=None, limit=8):
         if found >= limit:
             break
         try:
-            page = parse_gallery(fetch(url, (DISNEY_PRESS,), timeout=20, limit=3_000_000).decode("utf-8", "replace"))
+            labels = {}
+            page = parse_gallery(fetch(url, (DISNEY_PRESS,), timeout=20, limit=3_000_000).decode("utf-8", "replace"),
+                                 pending_labels=labels)
             if not page or (page["year"] is not None and not eligible_year(page["year"])):
                 continue
         except (Blocked, KeyError, ValueError, OSError) as exc:
@@ -315,6 +320,15 @@ def press_films(known, *, fetch=request, decode=None, limit=8):
                 or page["year"] is not None and page["year"] != match[2]):
             continue
         qid, title, year = match
+        if page["year"] is None:
+            # A gallery without a copyright date was parsed before we knew
+            # which edition it names. Recheck only the surviving candidates.
+            page["stills"] = [row for row in page["stills"] if row["asset_url"] in labels
+                              and all(still_title_consistent(page["original_title"], label, year)
+                                      for label in labels[row["asset_url"]])]
+            if len(page["stills"]) < 7:
+                continue
+        del labels
         page["year"] = year
         stills = []
         seen_hashes = set()

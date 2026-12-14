@@ -1002,6 +1002,42 @@ class PressIdentityTests(unittest.TestCase):
             with self.subTest(rows=malformed):
                 self.assertIsNone(self.resolve(malformed))
 
+    def test_caption_edition_after_identity_lookup_rechecks_unabridged_labels_without_refetch(self):
+        from src import editorial_cinema_press as press
+
+        url = "https://" + press.DISNEY_PRESS + "/gallery/test"
+        conflict = "The North (2001), film still"
+        for bad in ((conflict, "Scene"), ("Scene", conflict), ("Scene " * 52 + conflict, "Scene"),
+                    ("The North (2024)", "Actor (2001)")):
+            for valid in (6, 7):
+                with self.subTest(bad=bad, valid=valid):
+                    labels = [("Scene", "Scene")] * valid + [bad]
+                    assets = [f"https://{press.DISNEY_IMAGE_CDN}/v1/images/{i}.jpg" for i in range(len(labels))]
+                    page = "<h1>The North</h1>" + "".join(
+                        f'<li data-id="{i}" aria-label="Slide: {caption}"><img src="{assets[i]}" alt="{alt}">'
+                        for i, (caption, alt) in enumerate(labels))
+                    calls = []
+
+                    def fetch(address, domains, **kwargs):
+                        calls.append(address)
+                        if address == url:
+                            return page.encode()
+                        if address.startswith(press.QUERY + "?"):
+                            row = {"film": {"value": "http://www.wikidata.org/entity/Q11"}, "y": {"value": "2024"}}
+                            return json.dumps({"results": {"bindings": [row]}}).encode()
+                        self.assertIn(address, assets)
+                        return address.encode()
+
+                    expected = assets[:-1] if any(conflict in label for label in bad) else assets
+                    if len(expected) < 7:
+                        expected = []
+                    with patch.object(press, "gallery_urls", return_value=[url]):
+                        result = list(press.press_films(set(), fetch=fetch, decode=Mock()))
+                    self.assertEqual(calls[0], url)
+                    self.assertTrue(calls[1].startswith(press.QUERY + "?"))
+                    self.assertEqual(calls[2:], expected)
+                    self.assertEqual([s["asset_url"] for _, film in result for s in film["stills"]], expected)
+
     def test_conflicting_release_years_never_start_image_downloads(self):
         from src import editorial_cinema_press as press
 
