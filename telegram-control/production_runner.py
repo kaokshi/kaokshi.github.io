@@ -98,6 +98,23 @@ PILOT_MINUTES = 150
 PILOT_AUTO_PASSES = 40
 
 
+def _dispatch_position(raw, revision, channel):
+    """Only a genuinely absent cursor starts a new rotation."""
+    if raw is None and revision is None:
+        return ""
+    try:
+        # All writers emit a single field. Do not silently use the last of
+        # two conflicting positions or adopt a cursor from another channel.
+        record = json.loads(raw, object_pairs_hook=lambda pairs: dict(pairs) if len(pairs) == 1 else None)
+    except (TypeError, ValueError, RecursionError):
+        raise CoreBlocked("dispatch_cursor_invalid") from None
+    last = record.get("after") if isinstance(record, dict) else None
+    match = isinstance(last, str) and re.fullmatch(r"[-a-zA-Z0-9:]{1,120}/(cinema|legends|science)/[1-9]", last)
+    if revision is None or not match or (channel is not None and match[1] != channel):
+        raise CoreBlocked("dispatch_cursor_invalid")
+    return last
+
+
 def _save_dispatch_position(store, key, article, revision):
     """Continue only from our own confirmed cursor, never another worker's revision."""
     raw = json.dumps({"after": article}).encode()
@@ -120,9 +137,7 @@ def dispatch_cycle(core, endpoint, secret, token, *, guard, account, job_scope=N
         return {"attempted": 0, "receipts": 0}
     cursor = DISPATCH_CURSOR if channel is None else f"dispatch-cursor-{channel}.json"
     raw, rev = core.store.read(cursor)
-    last = json.loads(raw)["after"] if raw else ""
-    if not isinstance(last, str) or last and not re.fullmatch(r"[-a-zA-Z0-9:]{1,120}/(?:cinema|legends|science)/[1-9]", last):
-        raise CoreBlocked("dispatch_cursor_invalid")
+    last = _dispatch_position(raw, rev, channel)
     ordered = [a for a in candidates if a > last] + [a for a in candidates if a <= last]
     attempted = receipts = 0
     last_future = None
