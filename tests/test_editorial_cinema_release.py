@@ -689,12 +689,46 @@ class CinemaEvidenceContextTests(unittest.TestCase):
         self.assertEqual(self.select([a, b], depth=1)["records"][1:], [a])
         for title, wrong, valid in (("Synthetic Fixture", "Synthetic Fixtures", "SYNTHETIC: Fixture"),
                                     ("Белый клён", "Белый кленок", "БЕЛЫЙ КЛЕН"),
-                                    ("映画", "別物", "映画")):
+                                    ("映画", "別物", "映画"), ("कला", "कली", "कला"),
+                                    ("Été", "Té", "E\u0301te\u0301")):
             with self.subTest(title=title):
                 film = {"qid": "Q1", "original_title": title, "year": 2024}
                 registry = {"Q1": {**film, "urls": [a["url"], b["url"]]}}
                 rows = [{**a, "text": f"{wrong} (2024)"}, {**b, "text": f"«{valid}» (2024)"}]
                 self.assertEqual(review_sources(film, fetch=lambda *_: rows, registry=registry), rows[1:])
+
+    def test_distinct_title_marks_do_not_supply_a_second_plot_publisher(self):
+        from unittest.mock import Mock, patch
+
+        name, wrong = "नई कला", "नई कली"
+        urls = ["https://www.paramount.com/fixture", "https://www.rogerebert.com/reviews/fixture"]
+        plan = {"film_title": name, "original_title": name, "qid": "Q1", "year": 2024,
+                "sources": urls, "format": "retelling", "spoilers": True}
+        identity = {"film": {"qid": "Q1", "title": name, "original_title": name, "years": [2024],
+                             "cast": ["Actor"], "directors": ["Director"]},
+                    "documents": [{"url": "https://www.wikidata.org/wiki/Q1", "text": "Metadata"}]}
+        registry = {"Q1": {"plot_sources": [{"url": url, "reviewed": True, "version_year": 2024,
+                                              "kind": "complete_plot"} for url in urls]}}
+        one = self.article(urls[0], "A", name)
+        for title in (name, wrong):
+            fetch = Mock(return_value=[one, self.article(urls[1], "B", title)])
+            result = evidence(plan, registry, resolver=lambda *_: identity, fetch=fetch)
+            self.assertIs(result["spoilers"], title == name)
+            self.assertEqual(len(result["records"]), 3 if title == name else 2)
+            fetch.assert_called_once()
+        with patch("src.editorial_cinema.review_source_urls", return_value=["https://www.paramount.com/other"]):
+            for depth in (1, 2):
+                fetch = Mock(return_value=[one, self.article(urls[1], "B", wrong)])
+                if depth == 2:
+                    with self.assertRaisesRegex(Blocked, "cinema_review_source_depth_missing"):
+                        evidence(plan, registry, resolver=lambda *_: identity, fetch=fetch, require_review_sources=depth)
+                else:
+                    result = evidence(plan, registry, resolver=lambda *_: identity, fetch=fetch, require_review_sources=depth)
+                    self.assertEqual(result["records"][1:], [one])
+                    self.assertFalse(result["spoilers"])
+                fetch.assert_called_once()
+        with self.assertRaisesRegex(Blocked, "movie_original_title_conflict"):
+            evidence({**plan, "original_title": wrong}, registry, resolver=lambda *_: identity, fetch=self.fail)
 
     def test_gallery_and_catalogue_metadata_are_not_independent_editorial_text(self):
         a = self.article("https://www.paramount.com/one", "A")

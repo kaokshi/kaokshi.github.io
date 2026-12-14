@@ -469,9 +469,11 @@ def validate_evidence_binding(plan, result):
         raise Blocked("cinema_evidence_records_invalid")
 
 
-def _mentions(text, names, minimum=1):
-    excerpt = " " + title_key(text) + " "
-    return any(len(name) >= minimum and " " + name + " " in excerpt for name in names)
+def _mentions(text, names, minimum=1, *, key=cinema_search_key):
+    # Keep combining signs during fresh source checks: e.g. कला and कली
+    # are different words. Marks alone must not satisfy the old length gate.
+    excerpt = " " + key(text) + " "
+    return any(len(title_key(name)) >= minimum and " " + name + " " in excerpt for name in names)
 
 
 def _title_in_window(text, names, limit, minimum=1):
@@ -554,7 +556,7 @@ def review_sources(film, fetch=sources, *, registry=None, prefetched=()):
     if missing:
         known.update((row["url"], row) for row in fetch(missing, (*STUDIO_DOMAINS, DISNEY_PRESS))
                      if row["url"] in missing)
-    title = title_key(film["original_title"])
+    title = cinema_search_key(film["original_title"])
     return [row for url in urls if (row := known.get(url)) and row["status"] == "accessible"
             and _publisher(row) and _mentions(row["text"], [title])]
 
@@ -583,7 +585,8 @@ def evidence(plan, rights_registry, resolver=_film_metadata, fetch=None, *, requ
     if plan.get("qid") and plan["qid"] != identity["qid"]:
         raise Blocked("movie_catalog_id_conflict")
     if plan.get("original_title") and (not title_key(plan["original_title"])
-                                       or title_key(plan["original_title"]) != title_key(identity["original_title"])):
+                                       or cinema_search_key(plan["original_title"]) !=
+                                       cinema_search_key(identity["original_title"])):
         raise Blocked("movie_original_title_conflict")
     approved = rights_registry.get(identity["qid"], {})
     submitted = plan.get("sources", [])
@@ -596,7 +599,7 @@ def evidence(plan, rights_registry, resolver=_film_metadata, fetch=None, *, requ
     if fetch is None:
         fetch = review_source_reader()
     fetched = fetch(list(dict.fromkeys([*deep_urls, *public_urls, *press_urls])), (*STUDIO_DOMAINS, DISNEY_PRESS))
-    names = [title_key(identity["title"]), title_key(identity["original_title"])]
+    names = [cinema_search_key(identity["title"]), cinema_search_key(identity["original_title"])]
     sources_ok = [row for row in fetched if row["status"] == "accessible" and _mentions(row["text"], names, 4)]
     limit = CINEMA_WRITER_EXCERPT if require_review_sources else WRITER_EXCERPT
     visible = {row["url"] for row in sources_ok if _title_in_window(row["text"], names, limit, 4)}
@@ -607,6 +610,16 @@ def evidence(plan, rights_registry, resolver=_film_metadata, fetch=None, *, requ
         visible.add(archive_source)  # Verified metadata, never a plot publisher.
     plots = [row for row in sources_ok if row["url"] in deep_urls and len(row["text"]) > 1200 and _publisher(row)]
     deep, rejected_plot = _independent_pair_first(plots, limit=limit, visible=visible)
+    if require_review_sources and plan["spoilers"] and not deep and not rejected_plot:
+        # A title-mark collision used to count as an independent plot. Its
+        # removal must not trigger another fetch. Recheck only the old pair
+        # boundary; never append a rejected row to visible sources.
+        old = [title_key(identity["title"]), title_key(identity["original_title"])]
+        collisions = [r for r in fetched if r["status"] == "accessible" and r["url"] in deep_urls
+                      and r["url"] not in visible and r not in plots and _publisher(r)
+                      and _mentions(r["text"], old, 4, key=title_key) and len(r["text"]) > 1200]
+        if collisions:
+            _, rejected_plot = _independent_pair_first(plots + collisions, limit=limit, visible=visible)
     # Never infer complete event coverage from the length of a trailer or synopsis.
     permitted_detail = bool(deep) and plan["spoilers"]
     output_format = plan["format"] if plan["format"] not in DETAILED or permitted_detail else "review"
