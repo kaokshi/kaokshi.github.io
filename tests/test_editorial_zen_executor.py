@@ -2199,6 +2199,69 @@ class ExecutorTest(unittest.TestCase):
                 self.assertEqual(self.store.data, unchanged)
         self.assertEqual(self.calls, [])
 
+    def test_contact_review_quotes_every_byte_and_preserves_all_findings_on_length(self):
+        from src.editorial_routerai_two_articles import SYSTEM
+
+        router = self.router()
+        stage = "article_visual_review"
+        prompt = "Проверь все сцены. Не должно быть лиц и надписей."
+        sheet = "data:image/jpeg;base64,Zml4dHVyZQ=="
+        result = {"passed": False, "best_cover_slot": 4, "issues": ["0: лицо", "5: надпись"]}
+
+        def answer(channel, op, role, path, payload, bound, *, reserve):
+            router.report["calls"].append({})
+            first = op == stage
+            self.assertIn(op, {stage, stage + "-length-retry"})
+            text, picture = payload["messages"][-1]["content"]
+            self.assertEqual(picture, {"type": "image_url", "image_url": {"url": sheet}})
+            self.assertTrue(text["text"].startswith(prompt + "\n"))
+            self.assertEqual(text["text"].count("Верни один короткий JSON"), 1)
+            self.assertIn("каждый обнаруженный недостаток", text["text"])
+            self.assertEqual(payload["max_tokens"], 1536 if first else 2000)
+            self.assertEqual(bound, (role, len((SYSTEM + text["text"]).encode()) + 3256,
+                                     payload["max_tokens"]))
+            self.assertEqual(reserve, 7)
+            return {"choices": [{"finish_reason": "length" if first else "stop",
+                                 "message": {"content": '{"passed":true' if first else json.dumps(result)}}]}
+
+        with patch.object(router, "text_bound", side_effect=lambda *args: args), \
+                patch.object(router, "request", side_effect=answer) as calls:
+            raw = router.chat("legends", stage, "brain", prompt, 1000, pictures=(sheet,), reserve=7)
+        self.assertEqual(json.loads(raw), result)
+        self.assertEqual(calls.call_count, 2)
+        self.assertEqual(self.calls, [])
+
+    def test_contact_format_is_per_attempt_and_does_not_rewrite_paid_history(self):
+        stage = "article_visual_review"
+        retry = stage + "-length-retry"
+        sheet = ("sheet",)
+        base = dict(self.store.data)
+        for historic_retry in (False, True):
+            self.store.data = dict(base)
+            old = self.router().session
+            old.save("requests/" + stage + ".json", b"historical")
+            if historic_retry:
+                old.save("requests/" + retry + ".generation.json", b"paid")
+            before = dict(self.store.data)
+            router = self.router()
+            self.assertEqual(router.chat_attempt(stage, "visual_plan", "old", 1000, sheet), ("old", 1000))
+            value = router.chat_attempt(retry, "visual_plan", "old", 2000, sheet)
+            self.assertEqual(value == ("old", 2000), historic_retry)
+            self.assertEqual(value[1], 2000)
+            self.assertTrue(all(self.store.data[k] == v for k, v in before.items()))
+            self.assertEqual(len(self.store.data), len(before) + int(not historic_retry))
+            pinned = dict(self.store.data)
+            self.assertEqual(self.router().chat_attempt(retry, "visual_plan", "old", 2000, sheet), value)
+            self.assertEqual(self.store.data, pinned)
+        self.store.data = dict(base)
+        router = self.router()
+        router.session.save("requests/" + stage + ".format.json", b"{}")
+        before = dict(self.store.data)
+        with self.assertRaisesRegex(CoreBlocked, "invalid_visual_review_format"):
+            router.chat("legends", stage, "brain", "fixture", 1000, pictures=sheet)
+        self.assertEqual(self.store.data, before)
+        self.assertEqual(self.calls, [])
+
     def test_short_reasoning_override_persists_without_modifying_historical_payload(self):
         router = self.router()
         stage = "image-05-attempt-3-qas"

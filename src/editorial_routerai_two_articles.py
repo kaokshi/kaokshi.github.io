@@ -278,14 +278,10 @@ class Spend:
     def chat_reasoning(self, stage, base_level, short_check):
         return "off" if short_check else base_level
 
+    def chat_attempt(self, operation, role, prompt, cap, pictures):
+        return prompt, cap
+
     def chat(self, channel, stage, role, prompt, cap, *, pictures=(), reserve=Decimal(0)):
-        content = prompt
-        if pictures:
-            content = [{"type": "text", "text": prompt}] + [
-                {"type": "image_url", "image_url": {"url": image}} for image in pictures
-            ]
-        # UTF-8 byte bound for text, plus framing and a conservative allowance per thumbnail.
-        tokens = len((SYSTEM + prompt).encode()) + 256 + 3000 * len(pictures)
         base_level = self.reasoning.get(role, "off")
         short_check = role in {"brain", "visual_plan"} and (
             stage.endswith(("-qas", "-scene-review", "-retry-check", "-revised-brief", "-revised-brief-check"))
@@ -296,6 +292,15 @@ class Spend:
         for attempt in (1, 2):
             operation = stage if attempt == 1 else stage + ROUTERAI_LENGTH_RETRY_SUFFIX
             current_cap = cap if attempt == 1 else min(16000, max(cap * 2, cap + 512))
+            # Quote exactly the text, thumbnails and output limit of *this* attempt.
+            # A new format must not change the fingerprint of an earlier paid reply.
+            text, current_cap = self.chat_attempt(operation, role, prompt, current_cap, pictures)
+            tokens = len((SYSTEM + text).encode()) + 256 + 3000 * len(pictures)
+            content = text
+            if pictures:
+                content = [{"type": "text", "text": text}] + [
+                    {"type": "image_url", "image_url": {"url": image}} for image in pictures
+                ]
             current_level = level if attempt == 1 else "off" if short_check else base_level
             self.last_call = {"stage": f"{channel}/{operation}", "model": model, "attempt": attempt}
             answer = self.request(channel, operation, role, "/chat/completions",
