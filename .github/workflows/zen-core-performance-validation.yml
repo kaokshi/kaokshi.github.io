@@ -1,39 +1,377 @@
-name: One private optimized Sunburst performance validation
+name: Provider capacity observation only
 on:
   push:
-    branches: [main]
-    paths:
-      - '.github/workflows/zen-core-performance-validation.yml'
-  schedule:
-    - cron: '11,26,41,56 * * * *'
-  workflow_dispatch:
-    inputs:
-      confirm:
-        description: Confirm one separate paid legends article within existing owner budget
-        type: boolean
-        required: true
-        default: false
-permissions:
-  contents: read
-  actions: write
+    branches: ['dot/routerai-capacity-readonly-20261214']
+    paths: ['.github/workflows/zen-core-performance-validation.yml']
+permissions: {}
 concurrency:
-  group: zen-core-scoped-chat-order
+  group: provider-read-only-observation
   cancel-in-progress: false
 jobs:
-  order:
-    if: github.repository == 'kaokshi/kaokshi.github.io' && github.ref == 'refs/heads/main' && github.run_attempt == 1 && ((github.event_name == 'workflow_dispatch' && inputs.confirm) || (github.event_name == 'schedule' && vars.ZEN_CHAT_RESUME_ENABLED == 'true'))
+  observe:
+    if: >-
+      github.repository == 'kaokshi/kaokshi.github.io' &&
+      github.ref == 'refs/heads/dot/routerai-capacity-readonly-20261214' &&
+      github.actor == 'kaokshi' && github.triggering_actor == 'kaokshi' &&
+      github.event_name == 'push' && github.run_attempt == 1 &&
+      github.event.before == '753f764838d9205d67deff86633e08381d798510' &&
+      github.event.after == github.sha && github.event.forced == false &&
+      github.event.created == false && github.event.deleted == false &&
+      github.event.head_commit.message == 'Observe provider capacity against synthetic scenarios once'
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 4
     steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-      - env:
-          EDITORIAL_PRIVATE_TOKEN: ${{ secrets.EDITORIAL_PRIVATE_TOKEN }}
-          ZEN_CORE_INTAKE_SECRET: ${{ secrets.ZEN_CORE_INTAKE_SECRET }}
-          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
-          TELEGRAM_OWNER_ID: ${{ secrets.TELEGRAM_OWNER_ID }}
+      - name: Compare metadata with isolated synthetic estimates
+        env:
           ROUTERAI_API_KEY: ${{ secrets.ROUTERAI_API_KEY }}
-          ZEN_CHAT_DISPATCH_TOKEN: ${{ github.token }}
-          ZEN_PROFILE_SCHEDULED: ${{ github.event_name != 'workflow_dispatch' }}
-        run: python -u telegram-control/performance_validation.py
+        shell: bash
+        run: |
+          set -eu
+          python3 -IB - <<'CHECK'
+          """Observe provider headroom against synthetic scenarios. Never an execution permit."""
+          from time import time
+          import sys, io
+          from contextlib import redirect_stdout, redirect_stderr
+          import json
+          import os
+          import re
+          import urllib.request
+          from decimal import Decimal, localcontext
+
+
+          class Blocked(Exception):
+              pass
+
+
+          def require(ok):
+              if not ok:
+                  raise Blocked
+
+
+          def unique(pairs):
+              obj = dict(pairs)
+              require(len(obj) == len(pairs))
+              return obj
+
+
+          class NoRedirect(urllib.request.HTTPRedirectHandler):
+              def redirect_request(self, *args, **kwargs):
+                  return None
+
+
+          def provider_amount(value):
+              # Both endpoints specify JSON numbers in RUB. Reject booleans, coercions,
+              # NaN, infinity or precision beyond our validated decimal context.
+              require(type(value) is Decimal and value.is_finite() and
+                      -28 <= value.as_tuple().exponent <= 16 and value.adjusted() <= 16)
+              return value
+
+
+          def available(key, opener):
+              require(isinstance(key, str) and not key.startswith("rmcp_")
+                      and re.fullmatch("[!-~]{8,512}", key))
+
+              def read(path):
+                  require(path in ("key", "credits"))
+                  request = urllib.request.Request(
+                      "https://routerai.ru/api/v1/" + path,
+                      headers={"Authorization": "Bearer " + key, "Accept": "application/json",
+                               "Cache-Control": "no-store"}, method="GET")
+                  with opener.open(request, timeout=15) as response:
+                      require(response.status == 200 and
+                              response.headers.get("Content-Type", "").split(";")[0].strip().lower() == "application/json")
+                      raw = response.read(65537)
+                  require(len(raw) <= 65536)
+                  doc = json.loads(raw, parse_float=Decimal, parse_int=Decimal, object_pairs_hook=unique,
+                                   parse_constant=lambda _: require(False))
+                  require(isinstance(doc, dict) and "error" not in doc and isinstance(doc.get("data"), dict))
+                  return doc["data"]
+
+              info=read("key")
+              require(info["disabled"] is False and info["limit_reset"]=="daily")
+              limit,remaining,usage,monthly=(provider_amount(info[k]) for k in ("limit","limit_remaining","usage","usage_monthly"))
+              credits=provider_amount(read("credits")["credits"])
+              with localcontext() as ctx:
+                  ctx.prec=64
+                  require(0<=remaining<=limit and 0<=monthly<=usage)
+                  spent=limit-remaining
+                  require(monthly>=spent or same(monthly,spent))
+                  if "usage_daily" in info:
+                      require(same(provider_amount(info["usage_daily"]),spent))
+                  effective=remaining
+                  flags={}
+                  observed=mcp(key,http.client.HTTPSConnection,flags)
+                  require(flags.get("schema_usage_rub_mentions_total") is True and
+                          flags.get("schema_usage_rub_mentions_day") is False and
+                          flags.get("schema_usage_rub_mentions_period") is False and
+                          same(observed["limit_remaining_rub"],remaining) and same(observed["limit_rub"],limit)
+                          and same(observed["usage_monthly_rub"],monthly) and same(observed["usage_rub"],usage)
+                          and abs(observed["balance_rub"]-credits)<=Decimal("0.01"))
+                  effective=min(effective,observed["limit_remaining_rub"])
+                  credits=min(credits,observed["balance_rub"])
+                  return effective,credits
+
+
+          import http.client
+          DAILY={"usage_daily","usage_today","today_usage","daily_usage","day_usage","current_day_usage",
+                 "spent_today","daily_spend","spend_daily","spent_daily","used_daily","daily_used","daily_spent"}
+          WEEKLY={"usage_weekly","usage_week","weekly_usage","week_usage","spent_weekly","weekly_spent"}
+          MONTHLY={"usage_monthly","usage_month","monthly_usage","month_usage","spent_monthly","monthly_spent"}
+          PERIOD={"spent","spend","usage","used","usage_current","current_usage","period_usage","period_spend",
+                  "usage_period","usage_this_period","spent_this_period","spent_in_period","spent_in_current_period",
+                  "limit_usage","limit_spent","limit_used","spent_period","used_period","spent_current_period","current_period_usage",
+                  "current_period_spent","usage_current_period","usage_in_period","spend_period","spend_current_period",
+                  "spend_this_period","spent_for_period","limit_spend","limit_consumed","consumed","spent_since_reset",
+                  "usage_since_reset","spent_all_time","spent_lifetime","usage_lifetime","used_this_period","usage_total","total_usage","spent_total","total_spent","usage_all_time"}
+          REMAINING={"remaining","limit_remaining","remaining_limit","left","available","balance_remaining"}
+          CAPS={"limit","spending_limit","spend_limit"}
+          def variants(fields):
+              return {prefix+label+suffix for label in fields for prefix in ("","key_","api_key_") for suffix in ("","_rub")}
+          NAMES=variants(DAILY|WEEKLY|MONTHLY|PERIOD|REMAINING|CAPS)|{"balance_rub","balance","credits"}
+          CONTAINERS={"key_limit_rub","key_limit","api_key","key","data","limit","usage","account","period","current_period","result"}
+          def number(x):
+              if type(x) is int:
+                  x=Decimal(x)
+              if type(x) is str:
+                  require(re.fullmatch(r"[0-9]{1,17}(?:\.[0-9]{1,28})?",x))
+                  x=Decimal(x)
+              require(provider_amount(x)>=0)
+              return x
+
+
+          def decode(raw):
+              return json.loads(raw,parse_float=Decimal,object_pairs_hook=unique,parse_constant=lambda _:require(False))
+
+
+          def mcp(token, connect, flags):
+              # Schema must be read first. No tool name, argument, token or URL comes from service text.
+              require(re.fullmatch("[!-~]{8,512}",token) and not token.startswith("rmcp_"))
+              session=None
+              version="2025-03-26"
+              def rpc(method, args, ident=None):
+                  nonlocal session
+                  require(method in ("initialize","notifications/initialized","tools/list","tools/call"))
+                  if method=="tools/call":
+                      require(args=={"name":"get_balance","arguments":{}})
+                  headers={"Authorization":"Bearer "+token, "Content-Type":"application/json",
+                           "Accept":"application/json, text/event-stream","MCP-Protocol-Version":version}
+                  if session:
+                      headers["Mcp-Session-Id"]=session
+                  payload={"jsonrpc":"2.0","method":method,"params":args}
+                  if ident is not None:
+                      payload["id"]=ident
+                  conn=connect("routerai.ru",timeout=15)
+                  try:
+                      conn.request("POST","/api/v1/mcp",body=json.dumps(payload),headers=headers)
+                      resp=conn.getresponse()
+                      require(resp.status in (200,202,204))
+                      sid=resp.getheader("Mcp-Session-Id")
+                      if sid:
+                          require(re.fullmatch("[!-~]{1,180}",sid) and session in (None,sid))
+                          session=sid
+                      if ident is None:
+                          return None
+                      mime=resp.getheader("Content-Type","").split(";")[0].strip().lower()
+                      limit=1048576
+                      if mime=="text/event-stream":
+                          consumed=0
+                          for _ in range(64):
+                              line=resp.readline(limit+1)
+                              consumed+=len(line)
+                              require(line and consumed<=limit)
+                              if line.startswith(b"data:"):
+                                  row=decode(line[5:])
+                                  if row.get("id")==ident:
+                                      break
+                          else:
+                              raise Blocked
+                      else:
+                          require(mime=="application/json")
+                          raw=resp.read(limit+1)
+                          require(len(raw)<=limit)
+                          row=decode(raw)
+                      require(row.get("jsonrpc")=="2.0" and type(row.get("id")) is int and row["id"]==ident and
+                              "error" not in row and isinstance(row["result"],dict))
+                      return row["result"]
+                  finally:
+                      conn.close()
+              start=rpc("initialize", {"protocolVersion":version,"capabilities":{},
+                              "clientInfo":{"name":"editorial-read-only","version":"1"}},1)
+              version=start["protocolVersion"]
+              require(version in ("2025-03-26","2025-06-18","2025-11-25"))
+              rpc("notifications/initialized",{})
+              catalogue=rpc("tools/list",{},2)
+              tools=[t for t in catalogue["tools"] if t.get("name")=="get_balance"]
+              require(len(tools)==1 and not tools[0].get("inputSchema",{}).get("required") and
+                      tools[0].get("annotations",{}).get("readOnlyHint",True) is True)
+              flags["mcp_tools_list"]=True
+              schema=tools[0].get("outputSchema")
+              require(type(schema) is dict)
+              flags["mcp_output_schema"]=True
+              named=set()
+              def collect(node,depth=0):
+                  if depth>6 or not isinstance(node,dict):
+                      return
+                  for key,desc in node.get("properties",{}).items():
+                      if key in NAMES:
+                          named.add(key)
+                          text=str(desc.get("description","")).lower()[:500] if isinstance(desc,dict) else ""
+                          if key in variants(DAILY|PERIOD):
+                              flags["schema_"+key+"_mentions_day"]=bool(re.search(r"daily|today|per.day|сегодн|сутк|день|дневн",text))
+                              flags["schema_"+key+"_mentions_period"]=bool(re.search(r"period|период",text))
+                              flags["schema_"+key+"_mentions_total"]=bool(re.search(r"lifetime|all.time|total|за всё время|за все время|суммар|всего",text))
+                      if key in CONTAINERS:
+                          collect(desc,depth+1)
+                  for k in ("oneOf","anyOf","allOf"):
+                      for sub in node.get(k,[]):
+                          collect(sub,depth+1)
+                  for sub in node.get("$defs",{}).values():
+                      collect(sub,depth+1)
+              collect(schema)
+              flags["mcp_schema_fields"]=sorted(named)
+              # A missing schema or an unrecognized tool never triggers a call.
+              require(named)
+              result=rpc("tools/call",{"name":"get_balance","arguments":{}},3)
+              require(result.get("isError",False) is False)
+              data=result.get("structuredContent")
+              if data is None:
+                  records=[decode(x["text"]) for x in result.get("content",[]) if
+                           isinstance(x,dict) and x.get("type")=="text" and type(x.get("text")) is str]
+                  require(len(records)==1)
+                  data=records[0]
+              require(isinstance(data,dict))
+              found={}
+              def pick(obj,depth=0):
+                  if depth>4:
+                      return
+                  for k,v in obj.items():
+                      if k in CONTAINERS and isinstance(v,dict):
+                          pick(v,depth+1)
+                      elif k in named and k in NAMES and v is not None:
+                          try:
+                              value=number(v)
+                          except (Blocked,ArithmeticError,ValueError):
+                              continue
+                          require(k not in found)
+                          found[k]=value
+              pick(data)
+              flags["mcp_numeric_fields"]=sorted(found)
+              return found
+
+
+          def same(x,y):
+              # Binary64 JSON serialization can trim decimal digits. This is a comparison
+              # label only, never available money, never a budget adjustment or a payment permit.
+              return abs(x-y)<=Decimal("0.0000000001")
+
+
+
+
+          EXPECTED={"plan":"anthropic/claude-sonnet-5.5","draft":"google/gemini-3.5-flash",
+                    "edit":"anthropic/claude-sonnet-5.5","visual_plan":"anthropic/claude-sonnet-5.5"}
+          # Fixed PUBLIC integration fixture with 1,000 four-byte characters of mock instructions.
+          # Each triple: role, conservative input size, output cap. No customer or job data.
+          TRACE = {"cinema":[["plan",6661,2000],["draft",9236,3600],["edit",17345,8000],["visual_plan",15331,7500],["visual_plan",10401,1000],["visual_plan",10331,1000],["visual_plan",10331,1000],["visual_plan",10333,1000],["visual_plan",10321,1000],["visual_plan",10329,1000],["visual_plan",10395,1000],["visual_plan",5033,1536]],"science":[["plan",5459,1200],["draft",7587,3600],["edit",16463,8000],["visual_plan",16058,7500],["visual_plan",10705,1000],["visual_plan",10612,1000],["visual_plan",10622,1000],["visual_plan",10604,1000],["visual_plan",10618,1000],["visual_plan",10608,1000],["visual_plan",10684,1000],["visual_plan",5061,1536]]}
+          CORRECTION = {"cinema":[["plan",6661,2000],["draft",9236,3600],["edit",17345,8000],["visual_plan",15331,7500],["edit",17906,8000],["visual_plan",15327,7500],["visual_plan",10401,1000],["visual_plan",10327,1000],["visual_plan",10331,1000],["visual_plan",10333,1000],["visual_plan",10321,1000],["visual_plan",10329,1000],["visual_plan",10395,1000],["visual_plan",5029,1536]],"science":[["plan",5459,1200],["draft",7587,3600],["edit",16463,8000],["visual_plan",16058,7500],["edit",17024,8000],["visual_plan",16054,7500],["visual_plan",10705,1000],["visual_plan",10608,1000],["visual_plan",10622,1000],["visual_plan",10604,1000],["visual_plan",10618,1000],["visual_plan",10608,1000],["visual_plan",10684,1000],["visual_plan",5057,1536]]}
+          def get_catalogue(token, opener):
+              def read(path):
+                  require(path=="models")
+                  req = urllib.request.Request("https://routerai.ru/api/v1/" + path,
+                              headers={"Authorization":"Bearer "+token,"Accept":"application/json","Cache-Control":"no-store"},
+                              method="GET")
+                  with opener.open(req, timeout=20) as reply:
+                      require(reply.status == 200 and reply.headers.get("Content-Type","").split(";")[0].strip().lower()=="application/json")
+                      raw = reply.read(8000001)
+                  require(len(raw)<=8000000)
+                  obj=json.loads(raw, parse_float=Decimal, object_pairs_hook=unique, parse_constant=lambda _:require(False))
+                  require(isinstance(obj,dict) and "error" not in obj)
+                  return obj
+              catalog = read("models")
+              require(isinstance(catalog["data"],list))
+              return catalog
+
+
+          def rates(catalog):
+              verified = {}
+              for model in sorted(set(EXPECTED.values())):
+                  matches=[r for r in catalog["data"] if r.get("id")==model]
+                  require(len(matches)==1)
+                  row=matches[0]
+                  fields = ["prompt","completion"]
+                  fields += [k for k in ("input_cache_write","input_cache_write_1h") if k in row["pricing"]]
+                  verified[model] = {}
+                  for k in fields:
+                      require(row["pricing_units"][k]=="token")
+                      v=row["pricing"][k]
+                      require(type(v) in (str,int,Decimal) and len(str(v))<60 and
+                              re.fullmatch(r"[0-9]+(?:\.[0-9]+)?(?:[eE][+-]?\d{1,2})?", str(v)))
+                      d=provider_amount(Decimal(str(v)))
+                      require(d>=0 if k.startswith("input_cache_") else d>0)
+                      verified[model][k]=d
+              return verified
+
+
+          def quote(price,rows):
+              total=Decimal(0)
+              for role,n,output in rows:
+                  rate=price[EXPECTED[role]]
+                  inbound=max(rate["prompt"],rate.get("input_cache_write",0),rate.get("input_cache_write_1h",0))
+                  total+=inbound*n+rate["completion"]*output
+              return total.quantize(Decimal("0.01"),rounding="ROUND_CEILING")
+
+          CODE="753f764838d9205d67deff86633e08381d798510"
+          BRANCH="dot/routerai-capacity-readonly-20261214"
+          MESSAGE="Observe provider capacity against synthetic scenarios once"
+          def check_run():
+              require(1797244200 <= time() < 1797247800)
+              for name,expected in (
+                  ("GITHUB_REPOSITORY","kaokshi/kaokshi.github.io"),("GITHUB_ACTOR","kaokshi"),
+                  ("GITHUB_TRIGGERING_ACTOR","kaokshi"),("GITHUB_EVENT_NAME","push"),
+                  ("GITHUB_REF","refs/heads/"+BRANCH),("GITHUB_RUN_ATTEMPT","1"),
+              ):
+                  require(os.environ.get(name)==expected)
+              with open(os.environ["GITHUB_EVENT_PATH"],"rb") as f:
+                  event=json.load(f,object_pairs_hook=unique)
+              require(event["before"]==CODE and event["after"]==os.environ["GITHUB_SHA"] and
+                      event["ref"]=="refs/heads/"+BRANCH and event["head_commit"]["message"]==MESSAGE and
+                      all(event[k] is False for k in ("forced","deleted","created")))
+              require(re.fullmatch("[a-f0-9]{40}",event["after"]))
+
+
+          def observe(token):
+              opener=urllib.request.build_opener(NoRedirect)
+              price=rates(get_catalogue(token,opener))
+              with localcontext() as ctx:
+                  ctx.prec=64
+                  first=quote(price,[steps[0] for steps in TRACE.values()])
+                  base=quote(price,[row for steps in TRACE.values() for row in steps])
+                  corrected=quote(price,[row for steps in CORRECTION.values() for row in steps])
+                  require(0<first<base<corrected)
+                  key,credits=available(token,opener)
+                  gross=min(key,credits)
+                  # Gross comparisons only. A generic 25% stress margin is not a held balance.
+                  # No private budgets, existing bills, unreconciled claims or authorizations are consulted.
+                  return {"key_and_mcp_consistent":True,"credits_cover_fixture":credits>=base,
+                          "daily_key_covers_fixture":key>=base,"gross_covers_initial_plans":gross>=first,
+                          "gross_covers_fixture":gross>=base,"gross_covers_fixture_plus_quarter":gross>=base*Decimal("1.25"),
+                          "gross_covers_two_edits_fixture":gross>=corrected,
+                          "gross_covers_two_edits_plus_quarter":gross>=corrected*Decimal("1.25")}
+
+
+          def entry():
+              with redirect_stdout(io.StringIO()),redirect_stderr(io.StringIO()):
+                  try:
+                      check_run()
+                      status=observe(os.environ["ROUTERAI_API_KEY"])
+                      check_run()
+                      require(all(type(v) is bool for v in status.values()))
+                  except BaseException:
+                      status={}
+              print(json.dumps({"complete":bool(status),"execution_authorized":False,
+                                "local_holds_checked":False,**status},sort_keys=True),flush=True)
+              return bool(status)
+
+
+          if __name__=="__main__":
+              sys.exit(0 if entry() else 1)
+          CHECK
