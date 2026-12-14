@@ -946,6 +946,16 @@ if __name__ == "__main__":
         print("legends pilot verified")
         sys.exit(0)
 
+    if sys.argv[1:] == ["legends-archive-resume"]:
+        from scripts.zen_private_batch_offline import clean_environment
+        from tests.test_editorial_legends_archive_resume import verify_archive_resume
+        if not clean_environment():
+            raise SystemExit(1)
+        verify_archive_resume(Fixture, JOB)
+        assert not forbidden
+        print("legends archive resume verified")
+        sys.exit(0)
+
     if sys.argv[1:] == ["legends-resume-gallery"]:
         from scripts.zen_private_batch_offline import clean_environment
         from tests.test_editorial_legends_resume_gallery import verify_resume_gallery

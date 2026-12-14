@@ -1871,6 +1871,21 @@ class Session:
         self.permit("package")
 
 
+class _DeferredImageIndex:
+    """Open and hash the same archive, only if a candidate actually needs it."""
+    def __init__(self, build):
+        self._build = build
+        self._lock = Lock()
+        self._index = None
+
+    def save(self, *args, **kwargs):
+        with self._lock:
+            if self._index is None:
+                self._index = self._build()
+            index = self._index
+        return index.save(*args, **kwargs)
+
+
 @profile_execution
 def execute(core, article, token, *, target=None, transport=call, balance=credits, pipeline=evaluate_channel, guard=None, account=None, paid_call_cutoff=None, claudy=None, lane=None):
     if target is not None and target not in STAGES:
@@ -1919,8 +1934,16 @@ def execute(core, article, token, *, target=None, transport=call, balance=credit
     report = {"articles": {}}
     with tempfile.TemporaryDirectory() as directory:
         path = Path(directory)
-        with measure("article_archive"):
-            titles, prose, photos = archive(path)
+
+        def read_archive():
+            with measure("article_archive"):
+                return archive(path)
+
+        # Only the no-new-payment package path: the router has checked a
+        # complete registered gallery and has pinned its paid replies.
+        deferred = session.channel == "legends" and raw is not None and router.package_only
+        if not deferred:
+            titles, prose, photos = read_archive()
         if session.channel == "cinema":
             catalog = json.loads((ROOT / "config/movie_reference_index.json").read_bytes())
             titles["cinema"].extend(cinema_key({"original_title": row["film_title"],
@@ -1940,7 +1963,12 @@ def execute(core, article, token, *, target=None, transport=call, balance=credit
                 session.save("inputs/cinema-plan-titles.json", json_bytes(frozen))
             if frozen is not None:
                 history["titles"] = frozen
-        index = ImageIndex(SimpleNamespace(root=path, lock=Lock(), save=lambda: None), photos)
+        memory = SimpleNamespace(root=path, lock=Lock(), save=lambda: None)
+        # Reopening an approved gallery still validates the stored bytes,
+        # ordering, provenance and paid replies. There is no new candidate
+        # to compare with the archive unless the replay reaches save().
+        index = (_DeferredImageIndex(lambda: ImageIndex(memory, read_archive()[2])) if deferred
+                 else ImageIndex(memory, photos))
         try:
             # Orders keep the length policy pinned at submission (legacy orders: v1).
             with length_policy(session.plan.get("lengthPolicy", DEFAULT_POLICY)):
