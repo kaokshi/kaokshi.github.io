@@ -291,7 +291,9 @@ def verify_batches(Fixture, job, channels):
     # fault nor permission to select a replacement, even after a restart.
     from tests.test_editorial_three_channels import CINEMA, SCIENCE
     from src import editorial_review
-    for channel, reason in (("cinema", "cinema_review_title_outside_excerpt"),
+    from src import editorial_routerai_two_articles as pipeline
+    conflict = "movie_original_title_conflict"
+    for channel, reason in (("cinema", conflict), ("cinema", "cinema_review_title_outside_excerpt"),
                             ("science", "science_distinct_sources_unconfirmed"),
                             ("science", "science_primary_sources_unavailable")):
         with ExitStack() as stack:
@@ -307,6 +309,12 @@ def verify_batches(Fixture, job, channels):
                     return b"<html></html>" if reason.endswith("unavailable") else f.source(SCIENCE[0])
                 return raw
 
+            if reason == conflict:
+                # The catalogue and metadata resolver disagree even though the
+                # identifier matches. Exercise the real evidence check.
+                def wrong_title(proposal, registry, **kwargs):
+                    return f.film({**proposal, "original_title": "An unrelated original"}, registry, **kwargs)
+                stack.enter_context(patch.object(pipeline, "film_evidence", side_effect=wrong_title))
             stack.enter_context(patch.object(editorial_review, "request", side_effect=held_source))
             result = p.run()
             key = articles[channel]
@@ -321,6 +329,34 @@ def verify_batches(Fixture, job, channels):
             frozen = dict(f.store.data), list(p.claims), list(pages), p.headroom
             assert p.run() == result
             assert frozen == (f.store.data, p.claims, pages, p.headroom)
+            if reason == conflict:
+                # A stale selector, a missing/changed receipt or an uncertain
+                # charge must not downgrade a shared stop to a local skip.
+                from src.editorial_zen_parallel import _Batch, _Lane, select_stage
+                batch = _Batch(f.cloud, "fixture", p.scope, lambda *_: 0, p.account, p.funds, p.transport)
+                lane = _Lane(batch, next(g for g in p.scope.grants if g.article == key))
+                lane.revision = 0
+                state = f.cloud.access(lambda c: select_stage(c, key))
+                receipt = lane.store.prefix + "requests/plan.generation.json"
+                def expect_stop():
+                    with patch.object(lane, "dispatch", return_value=state):
+                        outcome = lane.run()
+                        assert outcome in ("shared_stop:unverified", "shared_stop:batch_scope_changed"), outcome
+                        assert batch.stop.is_set()
+                    batch.stop.clear()
+                with patch.dict(f.store.data, {receipt: b"{}"}):
+                    expect_stop()
+                for sql in ("DELETE FROM stages WHERE article=?",
+                            "UPDATE stages SET result='{}' WHERE article=?",
+                            "UPDATE spend SET actual=NULL WHERE article=?",
+                            "DELETE FROM spend WHERE article=?"):
+                    with patch.dict(f.store.data):
+                        def change(c):
+                            with c.db:
+                                c.db.execute(sql, (key,))
+                        f.cloud.access(change, change=True)
+                        expect_stop()
+                assert frozen == (f.store.data, p.claims, pages, p.headroom)
     with ExitStack() as stack:
         f, p = setup(stack)
         p.scope = replace(p.scope, grants=tuple(g for g in p.scope.grants if g.article == articles["cinema"]))
@@ -481,8 +517,13 @@ class AtomicLimits(unittest.TestCase):
                           "modeRevision": 5 if change == "revision" else 4}
                 held = {"status": "blocked", "reason": "recovery_review_required", "recovery": record}
                 with self.subTest(reason=reason, change=change), patch.object(lane, "dispatch", return_value=held):
-                    self.assertEqual(lane.run(), reason if change == "none" else "shared_stop:unverified")
-                    self.assertEqual(lane.batch.stop.is_set(), change != "none")
+                    if reason == "movie_original_title_conflict" and change == "none":
+                        # A matching exception and selector alone are not receipts.
+                        self.assertTrue(lane.run().startswith("shared_stop:"))
+                        self.assertTrue(lane.batch.stop.is_set())
+                    else:
+                        self.assertEqual(lane.run(), reason if change == "none" else "shared_stop:unverified")
+                        self.assertEqual(lane.batch.stop.is_set(), change != "none")
 
     def test_foreign_delivery_and_writes_are_rejected(self):
         view = self.lane().store
