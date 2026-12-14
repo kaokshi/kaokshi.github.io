@@ -2170,8 +2170,8 @@ def illustrate(spend, save, report, channel, article, title, visual, scenes, ind
                     'Номер — позиция признака в списке, с нуля. При сомнении visible=false. '
                     f"Признаки: {json.dumps(must_show, ensure_ascii=False)}. "
                 )
-            try:
-                verdict_text = spend.chat(channel, stage + "-qas", "brain", (
+            def review_pixels():
+                return spend.chat(channel, stage + "-qas", "brain", (
                     f"Проверь пиксели редакционной иллюстрации канала {CHANNELS[channel]}. "
                     f"Роль кадра: {'обложка' if not slot else 'иллюстрация раздела'}. "
                     f"Раздел: {section}. Текст раздела:\n{section_text}\n"
@@ -2195,7 +2195,16 @@ def illustrate(spend, save, report, channel, article, title, visual, scenes, ind
                     + "}. При одобрении issues: []. "
                     "Для исправления сохрани раздел, локацию и нужные объекты, не добавляй водяных знаков."
                 ), 1000, pictures=(preview,) if preview else (), reserve=reserve)
-                verdict = image_decision_response(verdict_text)
+
+            # Do not ask a model to inspect a picture we couldn't decode. The
+            # existing correction and compatibility gates still apply. Preserve
+            # historical QA prompts, including the empty list of pictures.
+            local_only = (bool(issues) and preview is None and scene["kind"] == "illustration"
+                          and callable(getattr(type(checkpoints), "skip_empty_pixel_review", None))
+                          and checkpoints.skip_empty_pixel_review(stage + "-qas") is True)
+            try:
+                verdict = ({"passed": False, "issues": [], "evidence": ""} if local_only
+                           else image_decision_response(review_pixels()))
             except UnsafeToTest as exc:
                 if str(exc) not in {"routerai_length_retry_exhausted", "routerai_empty_chat_response",
                                      "routerai_response_content_filtered"} and (
@@ -2206,7 +2215,7 @@ def illustrate(spend, save, report, channel, article, title, visual, scenes, ind
                 verdict = {"passed": False, "issues": [safe_reason(exc)], "evidence": ""}
             if type(verdict.get("passed")) is not bool or not isinstance(verdict.get("issues"), list):
                 verdict = {"passed": False, "issues": ["image_qa_invalid"], "evidence": ""}
-            if must_show:
+            if must_show and not local_only:
                 feature_issues = visible_feature_issues(must_show, verdict.get("required_features"))
                 if (scene.get("feature_review_v2") and feature_issues == ["image_required_features_review_invalid"]
                         and visual_passes(verdict, issues, has_pixels=preview is not None)):
@@ -2259,8 +2268,11 @@ def illustrate(spend, save, report, channel, article, title, visual, scenes, ind
                 if opinion is not None:
                     record["source_second_opinion"] = opinion
                     accepted = opinion["passed"]
-            record.update(status="passed" if accepted else "rejected", local_checks=pixels,
-                          local_issues=issues, qwen=verdict)
+            record.update(status="passed" if accepted else "rejected", local_checks=pixels, local_issues=issues)
+            if local_only:
+                record["review_skipped"] = "no_pixels"
+            else:
+                record["qwen"] = verdict
             committed = False
             if accepted and row is not None:
                 rendered = candidate.read_bytes()
@@ -2275,7 +2287,7 @@ def illustrate(spend, save, report, channel, article, title, visual, scenes, ind
                 else:
                     committed = True
             if not accepted:
-                model = getattr(spend, "last_call", {}).get("model")
+                model = None if local_only else getattr(spend, "last_call", {}).get("model")
                 reply_reason = next((issue for issue in verdict["issues"] if isinstance(issue, str)
                                      and issue.startswith(("routerai_", "editorial_", "image_qa_invalid"))),
                                     "image_semantic_review_rejected")

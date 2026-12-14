@@ -427,6 +427,12 @@ class MeteredRouter(Spend):
         return "off"
 
     def chat_attempt(self, operation, role, prompt, cap, pictures):
+        # An old empty-image verdict may be truncated. Authenticate any saved
+        # retry as usual, but don't buy a new judgement without the picture.
+        if (not pictures and operation.startswith("image-")
+                and operation.endswith("-qas" + ROUTERAI_LENGTH_RETRY_SUFFIX)
+                and self.session.read(f"requests/{operation}.json") is None):
+            raise CoreBlocked("image_review_reply_missing_after_dispatch")
         # Contact sheets are not individual scene reviews. Keep all criteria,
         # the ordered sheet and advisory semantics; only compress the response.
         if (operation.removesuffix(ROUTERAI_LENGTH_RETRY_SUFFIX) == "article_visual_review"
@@ -1095,6 +1101,17 @@ class Session:
         return self.core.access(lambda c: c.db.execute(
             "SELECT 1 FROM spend s JOIN bounded_uncertain_charges b ON b.request = s.id "
             "WHERE s.id=? AND s.article=? AND s.actual IS NULL", (operation, self.article)).fetchone() is not None)
+
+    def skip_empty_pixel_review(self, stage):
+        """A missing picture cannot be reviewed. Never skip a paid replay or orphaned charge."""
+        if self.read(f"requests/{stage}.json") is not None:
+            return False  # Reconstruct and verify the original request and receipt.
+        operation = self.article + "/" + stage
+        if has_request_marker(self, stage) or self.core.access(lambda c: c.db.execute(
+                "SELECT 1 FROM spend WHERE id IN (?, ?)",
+                (operation, operation + ROUTERAI_LENGTH_RETRY_SUFFIX)).fetchone() is not None):
+            raise CoreBlocked("image_review_reply_missing_after_dispatch")
+        return True
 
     @timed("account_control")
     def account_call(self, action, operation, outcome=None, *, lane=None, batch=None):
