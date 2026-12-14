@@ -156,8 +156,8 @@ def verify_seed_route(token, transport=call):
 def seed_rights_verified(store):
     raw, _ = store.read("rights/seedream.json")
     try:
-        attestation = json.loads(raw) if raw else {}
-    except (ValueError, UnicodeError):
+        attestation = decode_evidence(raw) if raw else {}
+    except (ValueError, TypeError, RecursionError):
         return False
     if (not isinstance(attestation, dict) or attestation.get("model") != MODELS["image"] or attestation.get("provider") != "seed"
             or attestation.get("country") != "sg" or attestation.get("via") != "RouterAI"

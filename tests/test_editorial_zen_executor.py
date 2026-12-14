@@ -2451,6 +2451,42 @@ class ExecutorTest(unittest.TestCase):
         with self.assertRaisesRegex(CoreBlocked, "seedream_route_unverified"):
             verify_seed_route("fixture", wrong_route)
 
+    def test_seedream_attestation_must_be_unambiguous_before_commercial_use(self):
+        from hashlib import sha256
+        from unittest.mock import Mock
+        from src.editorial_zen_executor import execute
+
+        proof = b"synthetic evidence"
+        key, body = "rights/seedream.json", "rights/seedream-commercial-evidence"
+        record = {"model": MODELS["image"], "country": "sg", "provider": "seed", "via": "RouterAI",
+                  "commercial_editorial_use": True, "evidence_sha256": sha256(proof).hexdigest()}
+        valid = json.dumps(record).encode()
+        self.store.data.update({key: valid, body: proof})
+        session = Session(self.cloud, self.article)
+        row = {"source": "RouterAI", "model": MODELS["image"], "rights_status": "rights_review_pending"}
+        self.assertEqual(session._image_provenance([row])[0], {"rights": True})
+        self.store.data[body] = b"other"
+        self.assertFalse(seed_rights_verified(self.store))
+        self.store.data[body] = proof
+
+        denied = Mock(side_effect=AssertionError("unexpected provider or account access"))
+        for extra in (b'"commercial_editorial_use":false', b'"evidence_sha256":"other"', b'"model":"other"'):
+            with self.subTest(extra=extra), patch.object(self.store, "read", wraps=self.store.read) as reader:
+                self.store.data[key] = b"{" + extra + b"," + valid[1:]
+                before = self.store.data.copy()
+                session.seedream_private = False
+                self.assertEqual(session._image_provenance([row])[0], {"rights": False})
+                session.seedream_private = True
+                self.assertEqual(session._image_provenance([row])[0], {"generated_image_provenance": True})
+                with patch("src.editorial_zen_executor.CONFIG") as config:
+                    config.read_bytes.return_value = b'{"image_sources":"seedream"}'
+                    with self.assertRaisesRegex(CoreBlocked, "seedream_commercial_terms_unverified"):
+                        execute(self.cloud, self.article, "fixture", transport=denied, balance=denied,
+                                guard=lambda *_: 0, account=denied, claudy=denied)
+                self.assertNotIn(body, [call.args[0] for call in reader.call_args_list])
+                self.assertEqual(self.store.data, before)
+                denied.assert_not_called()
+
     def test_four_models_and_seedream_without_rights_document(self):
         import base64
 
