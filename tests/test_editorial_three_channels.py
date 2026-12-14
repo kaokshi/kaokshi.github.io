@@ -526,6 +526,75 @@ def verify_partial_feature_decisions():
                 frozen = requests, set(f.sent)
 
 
+def verify_legends_feature_supplement():
+    # The first review saw only one of two required features. A second
+    # inconclusive reply must neither approve the last frame nor buy a new one.
+    channel = "legends"
+    prefix = "articles/" + digest(f"{JOB}/{channel}/1") + "/"
+    op = "image-06-attempt-1"
+    yes = {"index": 0, "visible": True, "evidence": "Synthetic observation."}
+    no = {**yes, "visible": False}
+    complete = [yes, {**yes, "index": 1}]
+    missing = [yes, {**no, "index": 1}]
+    for mode, proof in (
+            ("hold", {"passed": False, "required_features": complete}),
+            ("hold", {"passed": True, "required_features": missing}),
+            ("hold", {"passed": 1, "required_features": complete}),
+            ("hold", {"required_features": [yes, no]}),
+            ("hold", {"required_features": [yes]}),
+            ("hold", {"required_features": [no, complete[1]]}),
+            ("hold", "truncated"),
+            ("accept", {"required_features": complete}),
+            ("repair", {"required_features": missing})):
+        f = Fixture()
+        f.bad_score = False
+        original, transmit = f.raw[channel][6], f.transport
+
+        def transport(path, *args, **kwargs):
+            if path == "/images" and f.operation.get() == (channel, "image-06-attempt-2"):
+                replacement = f.raw[channel][6] = jpg(159)
+                f.images[digest(images.decode_candidate(replacement)[0].tobytes())] = (channel, 6)
+            return transmit(path, *args, **kwargs)
+
+        f.transport = transport
+        plan = audit(channel)
+        scene = plan["images"][6]
+        scene["must_show"].append({"feature": "Synthetic feature 2", "anchor": scene["anchor"]})
+        f.replies["editorial_and_image_plan"] = plan
+        first = {"passed": True, "issues": [], "evidence": "Fixture", "required_features": [yes],
+                 "fix": "Synthetic repair."}
+        f.replies[op + "-qas"] = first
+        f.replies[op + "-features-qas"] = proof
+        f.replies[op + "-retry-check"] = {"compatible": True}
+        f.replies["image-06-attempt-2-qas"] = {**first, "required_features": complete}
+        with ExitStack() as stack:
+            f.install(stack)
+            for repeat in (False, True):
+                try:
+                    f.run(channel, target="images")
+                except core.CoreBlocked as exc:
+                    assert mode == "hold" and str(exc) == "image_decision_ambiguous", (mode, str(exc))
+                else:
+                    assert mode != "hold", proof
+                expected = {op, op + "-qas", op + "-features-qas"}
+                if mode == "repair":
+                    expected.update({op + "-retry-check", "image-06-attempt-2", "image-06-attempt-2-qas"})
+                assert {stage for _, stage in f.sent if stage.startswith("image-06-")} == expected
+                assert {i for i in range(7) if prefix + f"accepted/{i}.json" in f.store.data} == set(
+                    range(6 if mode == "hold" else 7))
+                assert f.store.data[prefix + "legends/attempts/" + op + ".jpeg"] == original
+                assert (original != f.raw[channel][6]) == (mode == "repair")
+                for i, raw in enumerate(f.raw[channel][:6 if mode == "hold" else 7]):
+                    assert json.loads(f.store.data[prefix + f"accepted/{i}.json"])["original_sha256"] == digest(raw)
+                assert (prefix + "legends/images/image-06.jpg" in f.store.data) == (mode != "hold")
+                assert prefix + "delivery/manifest.json" not in f.store.data
+                stored = {k: v for k, v in f.store.data.items()
+                          if k.startswith((prefix + "requests/", prefix + "accepted/", prefix + "legends/images/"))}
+                if repeat:
+                    assert frozen == (stored, f.sent)
+                frozen = stored, set(f.sent)
+
+
 def verify_ambiguous_patch():
     channel = "legends"
     prefix = "articles/" + digest(f"{JOB}/{channel}/1") + "/"
@@ -918,6 +987,7 @@ if __name__ == "__main__":
     if sys.argv[1:] == ["ambiguous-image"]:
         verify_ambiguous_image()
         verify_partial_feature_decisions()
+        verify_legends_feature_supplement()
         verify_repeat_unreadable()
         assert not forbidden
         print("ambiguous image stopped")

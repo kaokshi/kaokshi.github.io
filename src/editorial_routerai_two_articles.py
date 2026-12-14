@@ -549,6 +549,20 @@ def _partial_feature_denial(requirements, observations):
         for row in observations)
 
 
+def _check_legends_supplement(first, proof, issues):
+    # This second look fills missing evidence. An incomplete check is not an
+    # observed defect, and disagreement cannot choose approval or a redraw.
+    complete_pass = not issues
+    if (issues == ["image_required_features_review_invalid"]
+            or proof.get("passed", complete_pass) is not complete_pass):
+        raise CoreBlocked("image_decision_ambiguous")
+    if issues and isinstance(first, list):
+        seen = {row["index"] for row in first if isinstance(row, dict)
+                and type(row.get("index")) is int and row.get("visible") is True}
+        if any(not row["visible"] and row["index"] in seen for row in proof["required_features"]):
+            raise CoreBlocked("image_decision_ambiguous")
+
+
 def pinned_legends_shot_requirements(checkpoints):
     key = "inputs/legends-shot-requirements-v1.json"
     saved = checkpoints.read(key)
@@ -2237,6 +2251,8 @@ def illustrate(spend, save, report, channel, article, title, visual, scenes, ind
                         proof = {}
                     record["required_features_review"] = proof
                     feature_issues = visible_feature_issues(must_show, proof.get("required_features"))
+                    if channel in LEGENDS_CHANNELS:
+                        _check_legends_supplement(verdict.get("required_features"), proof, feature_issues)
                 issues.extend(feature_issues)
             accepted = visual_passes(verdict, issues, has_pixels=preview is not None)
             if accepted and (pixels.get("siglip_scene_flag") or pixels.get("clip_scene_flag")):
