@@ -23,7 +23,7 @@ from .editorial_images import ImageIndex, commons_photos, decode_candidate, dupl
 from .editorial_cinema import (CINEMA_GALLERY_ROUNDS, CREATOR_RECOVERY_ARTICLE, CREATOR_STUDIO_GALLERY,
                                MIN_RELEASE_YEAR, PREFERRED_RELEASE_YEARS, eligible_year,
                                creator_studio_registry, evidence as film_evidence, fetch_still, has_usable_stills, registered_stills,
-                               still_candidates, still_routes, validate_evidence_binding)
+                               review_source_reader, still_candidates, still_routes, validate_evidence_binding)
 from .editorial_layout import arrange
 from .editorial_memory import digest
 from .editorial_no_repeat import normalize, topic_duplicate_reason, words
@@ -2867,8 +2867,10 @@ def evaluate_channel(channel, spend, save, report, index, path, catalogue, prior
     if channel in CINEMA_CHANNELS:
         source_verifier = film_evidence
         if cinema_source_contract:
+            fetch_reviews = review_source_reader()
+
             def source_verifier(plan, registry):
-                return film_evidence(plan, registry, require_review_sources=cinema_source_contract)
+                return film_evidence(plan, registry, fetch=fetch_reviews, require_review_sources=cinema_source_contract)
         report["stage"] = channel + "/source_evidence"
         plan, verified = cinema_evidence_with_replacement(
             spend, checkpoints, plan, film_options, film_registry, source_verifier,

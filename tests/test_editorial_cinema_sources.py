@@ -1313,7 +1313,46 @@ class CinemaSourcesTest(unittest.TestCase):
                         plan(session, spend)
                 spend.chat.assert_called_once()
                 verify.assert_called_once()
-                self.assertEqual(verify.call_args.kwargs, {"require_review_sources": required})
+                self.assertEqual(verify.call_args.kwargs["require_review_sources"], required)
+                self.assertTrue(callable(verify.call_args.kwargs["fetch"]))
+
+    def test_alternative_film_does_not_retry_a_refused_review_host(self):
+        from src.editorial_cinema import evidence
+        from src.editorial_http import provider_http_error
+        from src.editorial_routerai_two_articles import CINEMA_SOURCE_REPLACEMENT
+
+        store = Store()
+        library = {}
+        for film in (ONE, TWO):
+            library[film["qid"]], files = private_entry(film)
+            store.data.update(files)
+        store.data["sources/cinema-library.json"] = json.dumps(library).encode()
+        session, spend = executor(store), Mock(image_price=0)
+        base = "https://www.rogerebert.com/"
+        spend.chat.return_value = json.dumps({"source_topic": ONE["title"], "title": "Свет в окне",
+                                              "assignment": "Подготовь обзор синтетического фильма.",
+                                              "sources": [base + "submitted"]})
+
+        def urls(movie, *_):
+            return [base + movie["qid"]]
+
+        def verify(proposal, registry, **kwargs):
+            item = library[proposal["qid"]]
+            identity = {"film": {**item, "years": [item["year"]], "cast": ["Actor"], "directors": ["Director"]},
+                        "documents": [{"url": "https://www.wikidata.org/wiki/" + item["qid"], "text": "Catalogue"}]}
+            return evidence(proposal, registry, resolver=lambda *_: identity, **kwargs)
+
+        with patch("src.editorial_routerai_two_articles.film_evidence", side_effect=verify) as check, \
+                patch("src.editorial_cinema.review_source_urls", side_effect=urls), \
+                patch("src.editorial_routerai_two_articles.review_source_urls", side_effect=urls), \
+                patch("src.editorial_cinema_sources.request", side_effect=AssertionError("other network")), \
+                patch("src.editorial_review.request", side_effect=provider_http_error(429)) as get:
+            with self.assertRaisesRegex(Blocked, "cinema_review_source_depth_missing"):
+                plan(session, spend)
+        self.assertEqual([c.args[0]["qid"] for c in check.call_args_list], [ONE["qid"], TWO["qid"]])
+        self.assertEqual([c.args[0] for c in get.call_args_list], [base + "submitted"])
+        spend.chat.assert_called_once()
+        self.assertIsNone(session.read(CINEMA_SOURCE_REPLACEMENT))
 
     def test_lost_policy_never_changes_a_frozen_request_into_an_older_prompt(self):
         from src.editorial_routerai_two_articles import CINEMA_CONTRACT, CINEMA_REVIEW_OPTIONS, json_bytes
