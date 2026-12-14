@@ -74,82 +74,32 @@ jobs:
           def allowance():
               import http.client
               import json
-              import re
               if not token:
                   return 'missing_binding'
-              session = ''
-              version = '2025-03-26'
-              def rpc(method, args, identity=None):
-                  nonlocal session
-                  row = {'jsonrpc': '2.0', 'method': method, 'params': args}
-                  if identity is not None:
-                      row['id'] = identity
-                  headers = {'Authorization': 'Bearer ' + token, 'Content-Type': 'application/json',
-                             'Accept': 'application/json, text/event-stream', 'MCP-Protocol-Version': version}
-                  if session:
-                      headers['Mcp-Session-Id'] = session
-                  conn = http.client.HTTPSConnection('routerai.ru', timeout=12)
-                  try:
-                      conn.request('POST', '/api/v1/mcp', body=json.dumps(row), headers=headers)
-                      resp = conn.getresponse()
-                      if resp.status not in (200, 202, 204):
-                          raise ValueError('MCP request rejected')
-                      sid = resp.getheader('Mcp-Session-Id')
-                      if sid:
-                          if len(sid) > 180 or not re.fullmatch(r'[!-~]+', sid):
-                              raise ValueError('unexpected MCP session')
-                          session = sid
-                      if identity is None:
-                          return {}
-                      if 'text/event-stream' in resp.getheader('Content-Type', ''):
-                          for _ in range(66):
-                              line = resp.readline(65537)
-                              if not line:
-                                  break
-                              if line.startswith(b'data:'):
-                                  data = json.loads(line[5:])
-                                  if data.get('id') == identity:
-                                      return data.get('result', {})
-                          return {}
-                      data = json.loads(resp.read(65537))
-                      return data.get('result', {}) if data.get('id') == identity else {}
-                  finally:
-                      conn.close()
-              setup = rpc('initialize', {'protocolVersion': version, 'capabilities': {},
-                                        'clientInfo': {'name':'editorial-read-only','version':'1'}}, 1)
-              if not setup:
-                  return 'initialize_unavailable'
-              if setup.get('protocolVersion') in ('2025-03-26','2025-06-18','2025-11-25'):
-                  version = setup['protocolVersion']
-              rpc('notifications/initialized', {})
-              result = rpc('tools/call', {'name': 'get_balance', 'arguments': {}}, 2)
-              if result.get('isError') or not result:
-                  return 'get_balance_unavailable'
-              data = result.get('structuredContent')
-              flags = set()
-              if not isinstance(data, dict):
-                  for row in result.get('content', []):
-                      if not isinstance(row, dict) or row.get('type') != 'text' or not isinstance(row.get('text'),str):
-                          continue
-                      try:
-                          data = json.loads(row['text'])
-                      except ValueError:
-                          if re.search(r'лимит|limit', row['text'], flags=re.I):
-                              flags.add('text_mentions_limit')
-              keymap = {'balance','credits','account_balance','available','limit','key_limit','usage','used',
-                         'spend','spent','key_usage','key_spend','remaining','limit_remaining','key_remaining',
-                         'key','data','account','currency','period','balanceRub','limitRub','remainingRub',
-                         'balance_rub','limit_rub','key_limit_rub','key_usage_rub','remaining_rub'}
-              def inspect(node, depth=0):
-                  if depth > 3 or not isinstance(node, dict):
-                      return
-                  for k,v in node.items():
-                      if k in keymap:
-                          flags.add(k.lower())
-                          if isinstance(v, dict):
-                              inspect(v, depth+1)
-              inspect(data)
-              return 'fields_' + '_'.join(sorted(flags)) if flags else 'unrecognized_schema'
+              conn = http.client.HTTPSConnection('routerai.ru', timeout=12)
+              try:
+                  conn.request('GET', '/api/v1/key', headers={'Authorization': 'Bearer ' + token, 'Accept': 'application/json'})
+                  response = conn.getresponse()
+                  if response.status != 200:
+                      return 'lookup_rejected'
+                  payload = json.loads(response.read(65536), parse_float=Decimal, parse_int=Decimal)
+                  info = payload.get('data')
+                  if not isinstance(info, dict) or 'limit_remaining' not in info:
+                      return 'unknown'
+                  remaining = info['limit_remaining']
+                  if remaining is None:
+                      return 'null_remaining'
+                  if not isinstance(remaining, Decimal) or not remaining.is_finite():
+                      return 'unknown'
+                  if remaining >= 165:
+                      return 'at_least_165'
+                  if remaining >= 15:
+                      return 'at_least_15_below_165'
+                  return 'less_than_15'
+              finally:
+                  conn.close()
+
+          stage('key_allowance_schema', allowance)
 
           def fresh_scope():
               rows = read_data(scope, 'get_jobs', secret)['jobs']
