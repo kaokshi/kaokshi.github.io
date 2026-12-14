@@ -1,0 +1,305 @@
+"""Synthetic real-executor batches. No workflow, network, secret or model."""
+from contextlib import ExitStack
+from dataclasses import replace
+from decimal import Decimal
+import json
+import os
+from threading import Barrier, Lock, get_ident
+import time
+import unittest
+from unittest.mock import patch
+
+from src.editorial_memory import digest
+from src.editorial_zen_cloud import CloudCore, STATE
+from src.editorial_zen_core import CoreBlocked
+from src.editorial_zen_parallel import Approval, Grant, Headroom, plan_hash, run_private_batch
+
+
+class ParallelRegression(unittest.TestCase):
+    def test_private_batch_uses_the_isolated_real_pipeline(self):
+        from tests.test_editorial_three_channels import ThreeChannelRegression
+        self.assertEqual(ThreeChannelRegression.run_fixture(self, "private-batch"), "private batch verified")
+
+
+def now():
+    return int(time.time() * 1000)
+
+
+def approve(cloud, articles):
+    steps = {"plan", "draft", "edit", "editorial_and_image_plan", "article_visual_review"}
+    steps.update(f"image-{i:02d}-attempt-1-qas" for i in range(7))
+
+    def grant(c, article):
+        extra = {f"image-{i:02d}-attempt-1" for i in range(7)} if "/legends/" in article else set()
+        return Grant(article, plan_hash(c.article_work(article)[0]), frozenset(steps | extra))
+
+    return cloud.access(lambda c: Approval(c.day(), Decimal("25"), tuple(grant(c, a) for a in articles)))
+
+
+class Provider:
+    def __init__(self, fixture, scope, channels):
+        self.fixture, self.scope, self.channels = fixture, scope, channels
+        self.lock = Lock()
+        self.readers, self.claims, self.closed = set(), [], []
+        self.barrier = Barrier(len(scope.grants), timeout=15)
+        self.current = self.truncate = self.failure = None
+        self.headroom = self.calls = 0
+
+    def account(self, action, job=None, operation=None, outcome=None):
+        with self.lock:
+            if action == "status":
+                assert self.current is None
+                return {"schema": "zen-core/account-status-v1", "observedAt": now(),
+                        "production": None, "chat": None, "claudyEditorial": None,
+                        "productionLanes": dict.fromkeys(self.channels), "executionEnabled": True}
+            assert operation.startswith(job + "/")
+            row = self.fixture.cloud.access(lambda c: c.checked_spend(operation))
+            assert row and Decimal(row["reserve"]) == 0
+            if action == "claim":
+                assert self.current is None and operation not in self.claims and row["actual"] is None
+                self.current = operation
+                self.claims.append(operation)
+                return {"schema": "zen-core/account-v1", "claimed": True}
+            assert action == "close" and self.current == operation and outcome == "settled"
+            assert Decimal(row["actual"]) == Decimal("0.0001")
+            self.current = None
+            self.closed.append(operation)
+            return {"closed": True}
+
+    def funds(self, token):
+        self.headroom += 1
+        assert token == "fixture"
+        remaining = Decimal("0" if self.failure == "post_claim" and self.current else "500")
+        return Headroom(self.scope.day, now(), Decimal("300"), Decimal("500"), remaining)
+
+    def transport(self, path, token, body=None, **options):
+        if body is None:
+            assert path == "/models" or path.endswith("/endpoints")
+            if path == "/models" and self.barrier:
+                with self.lock:
+                    fresh = get_ident() not in self.readers
+                    self.readers.add(get_ident())
+                if fresh:
+                    self.barrier.wait()
+            return self.fixture.transport(path, token, body, **options)
+        channel, step = self.fixture.operation.get()
+        assert self.current and self.current.endswith(f"/{channel}/1/{step}")
+        self.calls += 1
+        if self.failure == "rate":
+            raise CoreBlocked("routerai_http_429")
+        if self.failure == "unknown":
+            raise CoreBlocked("provider_usage_unavailable")
+        options["on_generation_id"]("rai-" + digest(self.current)[:20])
+        answer = self.fixture.transport(path, token, body, **options)
+        if (channel, step) == self.truncate:
+            answer["choices"][0].update(finish_reason="length", message={"content": '{"passed":'})
+        return answer
+
+    def run(self, **overrides):
+        args = dict(account=self.account, guard=lambda *_: 0, transport=self.transport, funds=self.funds)
+        return run_private_batch(self.fixture.cloud, "fixture", self.scope, **{**args, **overrides})
+
+
+def verify_batches(Fixture, job, channels):
+    articles = {ch: f"{job}/{ch}/1" for ch in channels}
+
+    def setup(stack):
+        f = Fixture()
+        f.bad_score = False
+        f.install(stack)
+        # List a snapshot even while another lane adds a checkpoint.
+        def listing(name, *, require_complete=False):
+            assert require_complete
+            return [p for p in f.store.data.copy() if p.startswith(name) and "/" not in p[len(name):]]
+        stack.enter_context(patch.object(f.store, "list", side_effect=listing))
+        stack.enter_context(patch.dict(os.environ, ZEN_CORE_PRODUCTION_ENABLED="true"))
+        return f, Provider(f, approve(f.cloud, articles.values()), channels)
+
+    with ExitStack() as stack:
+        f, p = setup(stack)
+        p.truncate = ("legends", "article_visual_review")
+        result = p.run()
+        assert result == {a: ("batch_step_not_approved" if ch == "legends" else "sealed")
+                          for ch, a in articles.items()}, (result, p.claims)
+        assert len(p.readers) == 3 and p.claims == p.closed and len(p.claims) == p.calls == 43
+        assert all(not key.endswith("-length-retry") for key in p.claims)
+        assert not any("/delivery/" in key or "telegram" in key for key in f.store.data)
+        for ch, a in articles.items():
+            prefix, root = "articles/" + digest(a) + "/", "private-batches/" + digest(a) + "/"
+            if ch == "legends":
+                assert root + "article.docx" not in f.store.data
+                assert all(prefix + f"accepted/{i}.json" in f.store.data for i in range(7))
+                assert f.cloud.access(lambda c: c.article_work(a)[1]) == "qa"
+                continue
+            # Test-only view for the existing cross-format verifier. Do not
+            # write the working package into any production delivery path.
+            copy = dict(f.store.data)
+            copy.update({prefix + "delivery/" + k[len(root):]: v for k, v in f.store.data.items()
+                         if k.startswith(root) and not k.endswith(".sha256")})
+            with patch.object(f.store, "data", copy):
+                assert len(f.verify(ch)) == 7
+        before = f.store.data.copy(), list(p.claims), p.headroom
+        p.barrier = None
+        assert p.run() == result
+        assert before == (f.store.data, p.claims, p.headroom)
+        # An owner handoff or a second process cannot silently widen the
+        # original scope, nor mistake a changed receipt for a verified replay.
+        with patch.object(p, "scope", replace(p.scope, cap=Decimal("26"))):
+            with unittest.TestCase().assertRaisesRegex(CoreBlocked, "batch_approval_changed"):
+                p.run()
+        root = "private-batches/" + digest(articles["science"]) + "/"
+        original = f.store.data[root + "dzen-upload.zip"]
+        f.store.data[root + "dzen-upload.zip"] = b"changed"
+        assert p.run()[articles["science"]] == "shared_stop:unverified"
+        assert f.store.data[root + "dzen-upload.zip"] == b"changed"
+        f.store.data[root + "dzen-upload.zip"] = original
+        old = next(k for k in f.store.data if k.endswith("/requests/plan.json"))
+        cost = json.loads(f.store.data[old])
+        cost["answer"]["usage"]["cost"] = "0.9"
+        f.store.data[old] = json.dumps(cost).encode()
+        with unittest.TestCase().assertRaisesRegex(CoreBlocked, "batch_receipt_conflict"):
+            p.run()
+        assert before[1:] == (p.claims, p.headroom)
+    with ExitStack() as stack:
+        from src.editorial_zen_parallel import _Lane
+        f, p = setup(stack)
+        retry = "article_visual_review-length-retry"
+        selected = next(g for g in p.scope.grants if g.article == articles["legends"])
+        p.scope = replace(p.scope, grants=(replace(selected, steps=selected.steps | {retry}),))
+        p.truncate, p.barrier = ("legends", "article_visual_review"), None
+        f.replies[retry] = {"passed": True, "issues": [], "best_cover_slot": 0}
+        start = _Lane.attempt
+        def interrupt(lane, *args, **kwargs):
+            start(lane, *args, **kwargs)
+            raise RuntimeError("interrupt after committed stage")
+        with patch.object(_Lane, "attempt", interrupt):
+            assert p.run() == {selected.article: "shared_stop:unverified"}
+        assert p.calls == 1 and p.claims == [selected.article + "/plan"]
+        original = {k: v for k, v in f.store.data.items() if "/requests/" in k}
+        assert p.run() == {selected.article: "sealed"}
+        assert p.calls == len(p.closed) == 20 and p.claims == p.closed
+        assert p.claims[-1] == selected.article + "/" + retry
+        assert all(v == f.store.data[k] for k, v in original.items())
+    for failure, stop in (("unknown", "provider_usage_unavailable"), ("rate", "routerai_http_429"),
+                          ("post_claim", "batch_budget_exhausted")):
+        with ExitStack() as stack:
+            f, p = setup(stack)
+            p.failure = failure
+            result = p.run()
+            assert all(v.startswith("shared_stop:") for v in result.values()), result
+            assert "shared_stop:" + stop in result.values()
+            assert p.current and len(p.claims) == 1 and not p.closed
+            assert p.calls == int(failure != "post_claim")
+            frozen = dict(f.store.data)
+            with unittest.TestCase().assertRaisesRegex(CoreBlocked, "batch_unsettled"):
+                p.run()
+            assert f.store.data == frozen and len(p.claims) == 1
+
+
+class AtomicLimits(unittest.TestCase):
+    def setUp(self):
+        from src.editorial_zen_core import CONFIG, settings_canonical
+        from tests.test_editorial_zen_executor import Store
+        env = patch.dict(os.environ, ZEN_CORE_PRODUCTION_ENABLED="true")
+        env.start()
+        self.addCleanup(env.stop)
+        self.store = Store()
+        self.cloud = CloudCore(self.store)
+        models = json.loads(CONFIG.read_bytes())["future_order_models"]
+        reasoning = dict.fromkeys(models, "off")
+        job = {"id": "agent:12345678-9000-449a-9000-000000000001", "mode": "autonomous",
+               "editorialSettings": {"models": {"value": models, "revision": 1,
+                                                "hash": digest(settings_canonical(models, reasoning))},
+                                     "reasoning": reasoning},
+               "plan": {"day": None, "instructions": "",
+                        "items": [{"channel": ch, "count": 1} for ch in ("legends", "science")]}}
+        self.cloud.access(lambda c: c.submit(job), change=True)
+        self.articles = ("agent:12345678-9000-449a-9000-000000000001/legends/1", "agent:12345678-9000-449a-9000-000000000001/science/1")
+        self.scope = replace(approve(self.cloud, self.articles), cap=Decimal("5"))
+
+    def lane(self, index=0):
+        from src.editorial_zen_parallel import _Batch, _Lane
+        def forbidden(*args):
+            raise AssertionError("external action")
+        batch = _Batch(CloudCore(self.store), "fixture", self.scope, forbidden, forbidden, forbidden, forbidden)
+        lane = _Lane(batch, self.scope.grants[index])
+        lane.quote = Headroom(self.scope.day, now(), Decimal("300"), Decimal("100"), Decimal("100"))
+        lane.owns_payer = True  # separate local processes contending for one shared ledger
+        return lane
+
+    @staticmethod
+    def reserve(lane, price=3, hold=0):
+        a = lane.grant.article
+        return lane.access(lambda c: c.reserve_call(a + "/plan", a, "plan", "new_article",
+                                                    price, hold=hold), change=True)
+
+    def test_concurrent_compare_and_swap_admits_only_one_hold(self):
+        from concurrent.futures import ThreadPoolExecutor
+        barrier, lock = Barrier(2, timeout=10), Lock()
+        original = self.store.write
+        def write(path, raw, previous):
+            assert path == STATE
+            barrier.wait()
+            with lock:
+                return original(path, raw, previous)
+        def compete(index):
+            try:
+                return self.reserve(self.lane(index)).operation
+            except CoreBlocked as exc:
+                return str(exc)
+        with patch.object(self.store, "write", write), ThreadPoolExecutor(2) as pool:
+            results = list(pool.map(compete, (0, 1)))
+        self.assertEqual(results.count("batch_unsettled"), 1)
+        loser = results.index("batch_unsettled")
+        winner = results[1 - loser]
+        self.assertEqual(winner, self.articles[1 - loser] + "/plan")
+        self.cloud.access(lambda c: c.settle(winner, "2.50"), change=True)
+        with self.assertRaisesRegex(CoreBlocked, "batch_budget_exhausted"):
+            self.reserve(self.lane(loser))
+        self.assertEqual(self.reserve(self.lane(loser), "2.50").bound, Decimal("2.50"))
+
+    def test_hold_key_budget_day_and_mode_are_rechecked_before_mutation(self):
+        before = dict(self.store.data)
+        for values in (dict(key_remaining=Decimal("2")), dict(credits=Decimal("NaN")),
+                       dict(observed_ms=now() - 60000), dict(daily_limit=Decimal("310")), dict(day="stale")):
+            lane = self.lane()
+            lane.quote = replace(lane.quote, **values)
+            with self.assertRaises(CoreBlocked):
+                self.reserve(lane)
+        with self.assertRaisesRegex(CoreBlocked, "batch_budget_exhausted"):
+            self.reserve(self.lane(), hold=3)
+        self.assertEqual(self.store.data, before)
+        self.cloud.access(lambda c: c.apply_mode("agent:12345678-9000-449a-9000-000000000001", "manual", 1), change=True)
+        with self.assertRaisesRegex(CoreBlocked, "batch_scope_changed"):
+            self.reserve(self.lane())
+
+    def test_unconfirmed_foreign_spend_blocks_all_and_bounded_risk_still_counts(self):
+        def other(c):
+            c.submit({"id": "other", "mode": "autonomous",
+                      "plan": {"day": None, "instructions": "", "items": [{"channel": "cinema", "count": 1}]}})
+            c.reserve_call("other/cinema/1/plan", "other/cinema/1", "plan", "new_article", "98")
+        self.cloud.access(other, change=True)
+        with self.assertRaisesRegex(CoreBlocked, "batch_unsettled"):
+            self.reserve(self.lane())
+        self.cloud.access(lambda c: c.retain_bounded_uncertain("other/cinema/1/plan", "97", "1"*64), change=True)
+        with self.assertRaisesRegex(CoreBlocked, "batch_budget_exhausted"):
+            self.reserve(self.lane())
+        self.assertEqual(self.reserve(self.lane(), "2").bound, 2)
+
+    def test_remaining_daily_and_rolling_each_limit_the_guard_without_reserve(self):
+        lane = self.lane()
+        def available(c):
+            c.rolling_cap = Decimal("1")
+            self.assertEqual(lane.available(c), 1)
+            c.rolling_cap, c.main = Decimal("9000"), Decimal("2")
+            lane.quote = replace(lane.quote, daily_limit=c.main)
+            self.assertEqual(lane.available(c), 2)
+        self.cloud.access(available)
+
+    def test_foreign_delivery_and_writes_are_rejected(self):
+        view = self.lane().store
+        for path in ("ledger.sqlite", "sources/file", self.lane(1).store.prefix + "article.json",
+                     view.prefix + "delivery/telegram.json", view.prefix + "../wrong"):
+            with self.assertRaises(CoreBlocked):
+                view.immutable(path, b"forbidden")
+        self.assertEqual(set(self.store.data), {STATE})
