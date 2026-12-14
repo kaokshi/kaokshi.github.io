@@ -15,6 +15,7 @@ from .editorial_no_repeat import normalize, words
 from .editorial_http import Blocked, ProviderError, check_url, request
 from .editorial_quality import text_style
 from .editorial_channels import LEGENDS_CHANNELS
+from .editorial_dzen_feed import non_reader_element
 
 HEADING = re.compile(r"\*\*([^*\n]{2,125})\*\*")
 CTA = re.compile(
@@ -158,28 +159,60 @@ def canonical(article):
 
 
 class ExtractSource(HTMLParser):
-    def __init__(self):
+    """Read visible source blocks, optionally inside one balanced publisher region."""
+    VOID = {"area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta",
+            "param", "source", "track", "wbr"}
+
+    def __init__(self, *, within=None):
         super().__init__(convert_charrefs=True)
         self.parts = []
         self.stack = []
-        self.hidden = 0
+        self.hidden = []
+        self.within = within
+        self.region = []
+        self.complete = False
 
     def handle_starttag(self, tag, attrs):
-        if tag in {"script", "style", "nav", "footer", "noscript", "header", "svg"}:
-            self.hidden += 1
+        if self.complete or tag in self.VOID:
+            return
+        if self.hidden:
+            if tag == self.hidden[-1]:
+                self.hidden.append(tag)
+            return
+        if (tag in {"nav", "footer", "noscript", "header", "svg"}
+                or non_reader_element(tag, attrs)
+                or (dict(attrs).get("aria-hidden") or "").strip().casefold() == "true"):
+            self.hidden.append(tag)
+            return
+        if self.within is not None:
+            if not self.region:
+                if self.within(tag, attrs):
+                    self.region.append(tag)
+                return
+            if tag == self.region[-1]:
+                self.region.append(tag)
         if tag in {"p", "li", "h1", "h2", "h3", "article"}:
             self.stack.append(tag)
             self.parts.append(" ")
 
     def handle_endtag(self, tag):
-        if tag in {"script", "style", "nav", "footer", "noscript", "header", "svg"}:
-            self.hidden = max(0, self.hidden - 1)
+        if self.complete:
+            return
+        if self.hidden:
+            if tag == self.hidden[-1]:
+                self.hidden.pop()
+            return
+        if self.region and tag == self.region[-1]:
+            self.region.pop()
+            if not self.region:
+                self.complete = True
+                return
         if self.stack and tag == self.stack[-1]:
             self.stack.pop()
             self.parts.append(" ")
 
     def handle_data(self, value):
-        if self.stack and not self.hidden:
+        if not self.complete and not self.hidden and (self.stack or self.region == ["title"]):
             self.parts.append(value)
 
 

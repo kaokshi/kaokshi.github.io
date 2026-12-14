@@ -114,29 +114,27 @@ def looks_like_navigation(text):
 
 
 def content_region(html):
-    """The text of the page's content element, found by tag balance."""
+    """Select a visible content region without discarding its parent context."""
     for marker in CONTENT_MARKERS:
-        match = re.search(rf"<(\w+)[^>]*class=[^ >]*['\"][^'\"]*\b{re.escape(marker)}\b[^'\"]*['\"][^>]*>",
-                          html, re.I)
-        if not match:
+        selector = re.compile(rf"\b{re.escape(marker)}\b", re.I)
+        if not selector.search(html):
             continue
-        tag, start = match.group(1), match.end()
-        depth = 1
-        for hit in re.finditer(rf"</?{tag}\b", html[start:], re.I):
-            if hit.group(0).startswith("</"):
-                depth -= 1
-                if depth == 0:
-                    parser = ExtractSource()
-                    parser.feed(html[start:start + hit.start()])
-                    return clean_text("".join(parser.parts))
-            else:
-                depth += 1
+        def matches(tag, attrs):
+            return tag != "title" and selector.search(dict(attrs).get("class") or "")
+        parser = ExtractSource(within=matches)
+        parser.feed(html)
+        parser.close()
+        if parser.complete:
+            return clean_text("".join(parser.parts))
     return ""
 
 
 def page_title(html):
-    match = re.search(r"<title[^>]*>(.*?)</title>", html, re.S | re.I)
-    return clean_text(match.group(1)) if match else None
+    parser = ExtractSource(within=lambda tag, attrs: tag == "title")
+    parser.feed(html)
+    parser.close()
+    # HTMLParser already decoded the title's character references once.
+    return " ".join("".join(parser.parts).split()) if parser.complete else None
 
 
 def page_description(html):

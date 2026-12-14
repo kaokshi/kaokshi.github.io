@@ -5,7 +5,7 @@ from unittest.mock import Mock, patch
 from urllib.parse import urlsplit
 
 from src.editorial_science_catalogue import (angle_for, build_candidates, catalogue_digest,
-                                             clean_text, page_description, page_title,
+                                             clean_text, content_region, page_description, page_title,
                                              photo_candidates, refresh_catalogue, store_catalogue)
 from src.editorial_http import Blocked, ProviderError
 from src.editorial_memory import digest
@@ -28,6 +28,42 @@ def records(urls, domains, status="accessible", text="Source body " * 120):
 
 
 class ScienceCatalogueTest(unittest.TestCase):
+    def test_hidden_source_text_cannot_supply_a_new_record_or_a_catalogue_angle(self):
+        entry = {"url": "https://science.nasa.gov/synthetic/a", "confirm": "https://www.nps.gov/other",
+                 "query": "synthetic", "title": "Approved fallback"}
+        for start, end in (("<template>", "</template>"), ("<div hidden>", "</div>"),
+                           ("<div data-private>", "</div>"), ('<section aria-hidden="TRUE">', "</section>"),
+                           ('<div style="display: none !important">', "</div>"),
+                           ('<div style="visibility:hidden">', "</div>")):
+            hidden = start + "<div class='entry-content'><div><p>" + "Unseen claim. " * 80 + "</p></div></div>" + end
+            docs = [hidden.encode(), page("Independent", "Second")]
+            with self.subTest(start=start), patch("src.editorial_review.request", side_effect=docs) as read:
+                photos = Mock(side_effect=AssertionError("unexpected photo lookup"))
+                self.assertEqual(build_candidates(DOMAINS, source_list=[entry], photos=photos), [])
+                self.assertEqual(read.call_count, 2)
+                photos.assert_not_called()
+            self.assertEqual(content_region(hidden), "")
+            with patch("src.editorial_review.request", return_value=docs[0]):
+                result = sources([entry["url"]], DOMAINS)[0]
+            self.assertEqual(result["status"], "unavailable")
+            self.assertEqual(result["reason"], "source_text_missing")
+
+    def test_visible_source_and_angle_keep_neighbours_but_not_hidden_title_or_descendants(self):
+        body = "Accessible finding. " * 30
+        html = ("<template><title>Hidden title</title><div class='entry-content'><p>Decoy.</p></div></template>"
+                "<title>Visible &amp; verified</title><div class='entry-content'><p>Before. "
+                "<span hidden><span>Not a fact.</span>Still hidden.</span><img hidden><input hidden>"
+                "<strong aria-hidden='false'>After.</strong></p><div><p>" + body + "</p></div></div>"
+                "<p>Outside region.</p>")
+        self.assertEqual(page_title(html), "Visible & verified")
+        expected = "Before. After. " + body.strip()
+        self.assertEqual(content_region(html), expected)
+        with patch("src.editorial_review.request", return_value=html.encode()) as read:
+            record = sources(["https://science.nasa.gov/synthetic/a"], DOMAINS)[0]
+        read.assert_called_once()
+        self.assertEqual(record["text"], expected + " Outside region.")
+        self.assertEqual(record["body_sha256"], digest(html.encode()))
+
     def test_byte_identical_pages_stop_before_photo_search_storage_or_model_calls(self):
         entry = {"url": "https://science.nasa.gov/synthetic/a", "confirm": "https://www.nps.gov/other",
                  "query": "synthetic"}
