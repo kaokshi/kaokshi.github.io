@@ -2083,6 +2083,40 @@ class CinemaSourcesTest(unittest.TestCase):
         self.assertTrue(still_title_consistent("The North", "Film still from the 2024 film The North", 2024))
         self.assertTrue(still_title_consistent("The North", "The North (2024), film still", 2024))
 
+    def test_incomplete_slides_never_borrow_a_neighboring_image_or_label(self):
+        root = "https://lumiere-a.akamaihd.net/v1/images/"
+
+        def slide(n, label="Scene", image=True, close=True):
+            media = f'<img src="{root}{n}.jpg" alt="Scene">' if image else ""
+            return f'<li data-id="{n}" aria-label="Slide: {label} © 2024">' + media + ("</li>" if close else "")
+
+        valid = "<h1>Test fixture Alpha</h1>" + "".join(slide(i) for i in range(7))
+        expected = parse_gallery(valid)
+        for broken in (slide(7, image=False), slide(7, image=False, close=False),
+                       slide(7).replace(' alt="Scene"', ""), slide(7).replace(" src=", " data-src="),
+                       slide(7).replace(" alt=", " data-alt=")):
+            with self.subTest(broken=broken):
+                self.assertEqual(parse_gallery(valid + broken + slide(8, "Trailer")), expected)
+                self.assertEqual(parse_gallery(valid + broken + slide(8)), parse_gallery(valid + slide(8)))
+        self.assertIsNone(parse_gallery(valid + slide(8, image=False).replace("2024", "2023")))
+
+    def test_press_missing_caption_does_not_authorize_the_wrong_download(self):
+        source = "https://press.searchlightpictures.com/test-film"
+        root = "https://cdn.craft.cloud" + SEARCHLIGHT_MEDIA_ROOT + "test-film/"
+        caption = '<div class="caption swiper-no-swiping">Person in Test fixture Alpha. © 2024</div>'
+
+        def media(n):
+            return f'<img src="{root}{n}.jpg"><div class="swiper-lazy-preloader"></div></div>'
+
+        for broken in (media(0), media(0) + caption.removesuffix("</div>"),
+                       media(0).replace(" src=", " data-src=") + caption):
+            with self.subTest(broken=broken), patch("src.editorial_cinema_press.review_source_urls",
+                                                     return_value=[source]):
+                fetch = Mock(side_effect=[(broken + media(1) + caption).encode(), b"synthetic"])
+                rows = searchlight_stills(ONE, fetch=fetch, decode=lambda raw: None)
+                self.assertEqual([call.args[0] for call in fetch.call_args_list], [source, root + "1.jpg"])
+                self.assertEqual([row["asset_url"] for row in rows], [root + "1.jpg"])
+
     def test_press_gallery_rejects_mixed_years_and_non_scenes(self):
         html = "<h1>Test fixture Alpha</h1>" + "".join(
             f'<li data-id="{i}" aria-label="Slide: Scene © 2024"><img src="https://lumiere-a.akamaihd.net/v1/images/{i}.jpg" alt="Scene">'
