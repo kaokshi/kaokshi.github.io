@@ -1692,7 +1692,7 @@ class ExecutorTest(unittest.TestCase):
         self.assertEqual(Session(other, self.article).next_stage, "qa")
         self.assertEqual(self.calls, [])
 
-    def _concurrent_image(self):
+    def _concurrent_image(self, **metadata):
         from src.editorial_memory import digest
 
         writer = Session(self.cloud, self.article)
@@ -1702,6 +1702,7 @@ class ExecutorTest(unittest.TestCase):
         raw = b"synthetic retained asset"
         row = {"file": "image-00.jpg", "sha256": digest(raw), "original_sha256": digest(b"synthetic source"),
                "perceptual_hash": "1" * 16, "match_model": "fixture", "image_embedding": [1.0, 0.0]}
+        row.update(metadata)
         writer.save("legends/images/image-00.jpg", raw)
         writer.save("legends/images/image-00.json", json.dumps(row).encode())
         writer.accept_image(0, row, raw)
@@ -1738,15 +1739,49 @@ class ExecutorTest(unittest.TestCase):
             for _ in range(2):
                 self.assertEqual(reader.image(0, Path(directory)), (row, raw))
             refresh.assert_called_once()
-        expected = json.dumps({k: v for k, v in row.items() if k != "file"}, sort_keys=True)
-        self.assertEqual(reader.registered_images[0], expected)
+        from hashlib import sha256
+
+        manifest = json.dumps(row, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode()
+        expected = {k: v for k, v in row.items() if k != "file"}
+        expected.update(schema="zen-core/image-registration-v2", manifest_sha256=sha256(manifest).hexdigest())
+        self.assertEqual(reader.registered_images[0], json.dumps(expected, sort_keys=True))
         self.assertEqual(self.store.data, before)
+        self.assertEqual(self.calls, [])
+
+    def test_same_pixels_cannot_hide_changed_or_ambiguous_provenance_during_restore(self):
+        _, row, _ = self._concurrent_image(creator="Автор", license="Fixture", attribution="A",
+                                           source_page="https://example.invalid/one", rights_status="not_checked")
+        original = dict(self.store.data)
+        cases = [json.dumps({**row, field: "changed"}) for field in
+                 ("creator", "license", "source_page", "rights_status")]
+        cases.append(json.dumps({k: v for k, v in row.items() if k != "attribution"}))
+        cases.append('{"license":"other",' + json.dumps(row)[1:])
+        for recovering in (False, True):
+            for index, data in enumerate(cases):
+                self.store.data = dict(original)
+                reader = Session(CloudCore(self.store), self.article)
+                name = reader.prefix + "accepted/0.json"
+                if recovering:
+                    del self.store.data[name]
+                    name = reader.prefix + "legends/images/image-00.json"
+                self.store.data[name] = data.encode()
+                before = dict(self.store.data)
+                with self.subTest(recovering=recovering, index=index), tempfile.TemporaryDirectory() as folder:
+                    with self.assertRaisesRegex(CoreBlocked, "accepted_image_immutable"):
+                        reader.image(0, Path(folder))
+                    self.assertFalse(list(Path(folder).iterdir()))
+                    self.assertEqual(self.store.data, before)
         self.assertEqual(self.calls, [])
 
     def test_partial_or_mistyped_image_registrations_cannot_restore_either_copy(self):
         _, row, _ = self._concurrent_image()
         complete = {k: v for k, v in row.items() if k != "file"}
         broken = [json.dumps({k: v for k, v in complete.items() if k != missing}) for missing in complete]
+        version = {"schema": "zen-core/image-registration-v2", "manifest_sha256": "1" * 64}
+        broken.extend(json.dumps({**complete, **extra}) for extra in (
+            {"schema": version["schema"]}, {"manifest_sha256": "1" * 64}, version,
+            {**version, "schema": "unknown"}, {**version, "manifest_sha256": "a" * 63}))
+        broken.append('{"match_model":"other",' + json.dumps(complete)[1:])
         broken.extend([json.dumps({**complete, "image_embedding": [True, False]}),
                        json.dumps({**complete, "file": row["file"]}), "null", "[]", "{"])
         for recovering in (False, True):

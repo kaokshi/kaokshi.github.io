@@ -92,11 +92,32 @@ def _validate_image_evidence(row):
         raise ValueError("image_embedding_invalid")
 
 
-def image_evidence(row):
-    """The full, immutable registration shared by admission and recovery."""
+IMAGE_FIELDS = frozenset(("sha256", "original_sha256", "perceptual_hash", "match_model", "image_embedding"))
+IMAGE_REGISTRATION = "zen-core/image-registration-v2"
+
+
+def image_evidence(row, *, legacy=False):
+    """Bind all accepted file metadata for new registrations, not just the pixels."""
     _validate_image_evidence(row)
-    fields = ("sha256", "original_sha256", "perceptual_hash", "match_model", "image_embedding")
-    return json.dumps({key: row[key] for key in fields}, sort_keys=True)
+    record = {key: row[key] for key in IMAGE_FIELDS}
+    if not legacy and "file" in row:
+        manifest = json.dumps(row, sort_keys=True, allow_nan=False, separators=(",", ":"), ensure_ascii=False)
+        record.update(schema=IMAGE_REGISTRATION, manifest_sha256=hashlib.sha256(manifest.encode()).hexdigest())
+    return json.dumps(record, sort_keys=True)
+
+
+def image_registration(raw):
+    from .editorial_plan_contract import checkpoint_record
+
+    saved = checkpoint_record(raw, "image_evidence_invalid")
+    _validate_image_evidence(saved)
+    if set(saved) != IMAGE_FIELDS:
+        if (set(saved) != IMAGE_FIELDS | {"schema", "manifest_sha256"}
+                or saved.get("schema") != IMAGE_REGISTRATION
+                or not isinstance(saved.get("manifest_sha256"), str)
+                or not re.fullmatch(r"[a-f0-9]{64}", saved["manifest_sha256"])):
+            raise ValueError("image_evidence_invalid")
+    return saved
 
 
 def validate_providers(providers, models):
@@ -444,7 +465,8 @@ class Core:
             previous = self.db.execute("SELECT evidence FROM images WHERE article=? AND slot=?",
                                        (article, slot)).fetchone()
             if previous:
-                if previous[0] != encoded:
+                # Never backfill provenance from a later copy of a legacy file.
+                if previous[0] != encoded and previous[0] != image_evidence(row, legacy=True):
                     raise CoreBlocked("accepted_image_immutable")
                 return
             if json.loads(stages.get("images", "{}")).get("status") == "passed":
@@ -454,8 +476,7 @@ class Core:
                 # A damaged older entry is not permission to skip that image
                 # or silently rebuild its evidence during a new registration.
                 for (raw,) in self.db.execute("SELECT evidence FROM images"):
-                    saved = json.loads(raw)
-                    _validate_image_evidence(saved)
+                    saved = image_registration(raw)
                     # Compare hex values case-insensitively without rewriting
                     # the original spelling of a frozen checkpoint.
                     hashes.extend((saved[key].lower(), saved["perceptual_hash"])

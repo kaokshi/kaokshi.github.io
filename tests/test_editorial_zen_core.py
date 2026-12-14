@@ -227,6 +227,30 @@ class CoreTest(unittest.TestCase):
             self.core.register_prose(second, "Я и ты.")
         self.core.register_prose(second, "Летняя прогулка по аллее.")
 
+    def test_new_image_metadata_is_immutable_without_persisting_the_source_in_the_index(self):
+        article = self.started()
+        row = {"sha256": "a" * 64, "original_sha256": "b" * 64,
+               "perceptual_hash": "1" * 16, "match_model": "fixture", "image_embedding": [],
+               "file": "image-00.jpg", "source_page": "https://example.invalid/one", "license": "Fixture"}
+        self.core.register_image(article, 0, row)
+        original = self.core.db.execute("SELECT evidence FROM images").fetchone()[0]
+        self.assertNotIn(row["source_page"], original)
+        self.core.register_image(article, 0, dict(reversed(list(row.items()))))
+        for changed in ({**row, "license": "Other"}, {**row, "source_page": "https://example.invalid/two"},
+                        {k: v for k, v in row.items() if k != "file"}):
+            with self.assertRaisesRegex(CoreBlocked, "accepted_image_immutable"):
+                self.core.register_image(article, 0, changed)
+        self.assertEqual(self.core.db.execute("SELECT evidence FROM images").fetchone()[0], original)
+
+    def test_legacy_pixel_registration_is_not_backfilled_from_a_later_file(self):
+        article = self.started()
+        row = {"sha256": "a" * 64, "original_sha256": "b" * 64,
+               "perceptual_hash": "1" * 16, "match_model": "fixture", "image_embedding": []}
+        self.core.register_image(article, 0, row)
+        self.core.register_image(article, 0, {**row, "file": "image-00.jpg", "license": "Fixture"})
+        self.assertEqual(self.core.db.execute("SELECT evidence FROM images").fetchone()[0],
+                         json.dumps(row, sort_keys=True))
+
     def test_bad_historical_vector_cannot_disable_comparison_with_the_next_image(self):
         article = self.started()
         row = {"sha256": "a" * 64, "original_sha256": "b" * 64,
