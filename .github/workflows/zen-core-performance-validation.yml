@@ -1,27 +1,20 @@
-name: Private-test safety preflight (no inference)
+name: Create one private ZEN chat proposal
 on:
   push:
     branches: ['dot/routerai-readonly-preflight-20261214']
     paths: ['.github/workflows/zen-core-performance-validation.yml']
-  workflow_dispatch:
-    inputs:
-      confirm:
-        description: Run read-only safety checks (zero model calls)
-        type: boolean
-        required: true
-        default: false
 permissions:
   contents: read
 jobs:
   verify:
-    if: github.repository == 'kaokshi/kaokshi.github.io' && github.ref == 'refs/heads/dot/routerai-readonly-preflight-20261214' && github.run_attempt == 1 && ((github.event_name == 'workflow_dispatch' && inputs.confirm) || (github.event_name == 'push' && github.event.head_commit.message == 'Read-only ZEN owner chat spend guard 2026-12-14'))
+    if: github.repository == 'kaokshi/kaokshi.github.io' && github.ref == 'refs/heads/dot/routerai-readonly-preflight-20261214' && github.run_attempt == 1 && github.event_name == 'push' && github.event.head_commit.message == 'Create single approved private ZEN chat proposal 2026-12-14'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - name: Check provider and editorial guards without charges
+      - name: Verify budgets and submit the approved single proposal
         env:
           EDITORIAL_PRIVATE_TOKEN: ${{ secrets.EDITORIAL_PRIVATE_TOKEN }}
           ZEN_CORE_INTAKE_SECRET: ${{ secrets.ZEN_CORE_INTAKE_SECRET }}
@@ -141,18 +134,44 @@ jobs:
                   return 'models_not_aligned'
               return 'shared_routerai_key_and_chat_cap_verified'
 
-          stage('key_allowance_schema', allowance)
-          stage('owner_chat_readiness', chat_readiness)
-          def fresh_scope():
-              rows = read_data(scope, 'get_jobs', secret)['jobs']
-              return 'candidate_present' if any(
-                  j['mode'] == 'autonomous' and j['day'] is None and any(
-                      a['id'].endswith('/legends/1') and
-                      a['acceptedImageSlots'] == [] and
-                      Decimal(a['meteredRub']) == 0 and a['stages'] and
-                      all(s['status'] == 'not_started' for s in a['stages'])
-                      for a in j['articles']) for j in rows) else 'no_recent_blank_candidate'
-
-          stage('recent_blank_scope', fresh_scope)
-          print('scope=read_only_no_inference_no_ledger_write_no_delivery', flush=True)
+          from datetime import datetime, timezone
+          from decimal import Decimal
+          import os
+          import sys
+          import urllib.error
+          sys.path.insert(0, 'telegram-control')
+          from chat_order import QUESTIONS, exact_plan, owner_request
+          from src.editorial_routerai import credits
+          request_id = 'e4ecfc46-cf44-4970-9659-03d92f4abae8'
+          def run():
+              if not datetime(2026,12,14,6,43,tzinfo=timezone.utc) <= datetime.now(timezone.utc) < datetime(2026,12,14,7,3,tzinfo=timezone.utc):
+                  return 'authorization_window_closed'
+              if status() != 'clear' or budget() != 'positive' or route() != 'matches':
+                  return 'blocked_by_editorial_preflight'
+              if allowance() != 'at_least_165' or credits(token) < Decimal('15'):
+                  return 'blocked_by_routerai'
+              if chat_readiness() != 'shared_routerai_key_and_chat_cap_verified':
+                  return 'blocked_by_chat_preflight'
+              call = owner_request(os.environ.get('TELEGRAM_BOT_TOKEN'), os.environ.get('TELEGRAM_OWNER_ID'))
+              prior = call('/api/core/agent', {})
+              cap = prior.get('perCall')
+              if prior.get('provider') != 'routerai' or prior.get('independentBalance') is not False or type(cap) not in (int,float) or not 0 < cap <= 15:
+                  return 'blocked_by_chat_route'
+              if any(m.get('id') == request_id for m in prior.get('messages', []) if isinstance(m,dict)):
+                  return 'prior_attempt_do_not_repeat'
+              text = QUESTIONS['legends'].format(count=1, articles='одну новую оригинальную статью')
+              try:
+                  msg = call('/api/core/agent/chat', {'id': request_id, 'text': text, 'consent': True}).get('message')
+              except urllib.error.HTTPError as error:
+                  return 'request_rejected_check_receipt_no_retry_' + str(error.code)
+              if not isinstance(msg,dict) or msg.get('id') != request_id:
+                  return 'unverified_check_receipt_no_retry'
+              cost = msg.get('cost')
+              if msg.get('costVerified') is not True or type(cost) not in (int,float) or not 0 <= cost <= cap:
+                  return 'unverified_check_receipt_no_retry'
+              if msg.get('status') != 'complete' or msg.get('proposal') is not None or not exact_plan(msg.get('job'), {'channel':'legends','count':1}):
+                  return 'verified_cost_but_no_valid_proposal_no_retry'
+              return 'proposal_verified_within_cap_not_applied'
+          stage('chat_proposal_outcome', run)
+          print('scope=one_owner_approved_chat_call_no_apply_no_delivery', flush=True)
           PY
