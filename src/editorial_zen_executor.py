@@ -300,15 +300,18 @@ class MeteredRouter(Spend):
         if step.startswith("image-") and step.endswith("-qas"):
             attempt = step.removesuffix("-qas")
             stage = session.channel + "/" + attempt
-            name = f"{session.channel}/attempts/{attempt}-qa.json"
-            rejected = checkpoint_record(session.read(name), "package_required_reply_missing")
+            rejected = session.closed_review_evidence(step)
             original = rejected.get("original_sha256")
+
+            def different(raw):
+                row = checkpoint_record(raw, "image_evidence_invalid")
+                return all(isinstance(row.get(field), str) and re.fullmatch("[a-fA-F0-9]{64}", row[field])
+                           and row[field].lower() != original for field in ("original_sha256", "sha256"))
+
             return (rejected.get("status") == "rejected" and rejected.get("stage") == stage
                     and rejected.get("reason") == "image_qa_reply_lost_charge_closed"
                     and isinstance(original, str) and re.fullmatch(r"[a-f0-9]{64}", original)
-                    and all(
-                        checkpoint_record(raw, "image_evidence_invalid").get("original_sha256") not in (None, original)
-                        for raw in session.registered_images.values()))
+                    and all(different(raw) for raw in session.registered_images.values()))
         return False
 
     def _package_receipts(self):
@@ -1052,11 +1055,56 @@ class Session:
             self._checkpoint_reads[name] = data
         self._remember_media(name, data)
 
+    def closed_review_evidence(self, step):
+        """Resolve the exact rejection, never scan report directories or infer approval."""
+        reason = "package_required_reply_missing"
+        attempt = step.removesuffix("-qas")
+        path = f"{self.channel}/attempts/{attempt}"
+        legacy = self.read(path + "-qa.json")
+        pin = self.read(f"inputs/closed-review-{step}.json")
+        if pin is None:
+            return checkpoint_record(legacy, reason)
+        ref = checkpoint_record(pin, reason)
+        sha = ref.get("sha256")
+        if (not isinstance(sha, str) or not re.fullmatch("[a-f0-9]{64}", sha)
+                or ref != {"schema": "closed-review-v1", "operation": self.article + "/" + step, "sha256": sha}):
+            raise CoreBlocked(reason)
+        raw = self.read(f"reports/{sha}/{path}-qa.json")
+        if (not isinstance(raw, bytes) or digest(raw) != sha
+                or legacy is not None and legacy != raw):
+            raise CoreBlocked(reason)
+        result = checkpoint_record(raw, reason)
+        original = checkpoint_record(self.read(path + ".json"), reason)
+        slot, number = result.get("slot"), result.get("attempt")
+        if (type(slot) is not int or type(number) is not int or not attempt.startswith(f"image-{slot:02d}-")
+                or not attempt.endswith(f"-attempt-{number}") or original.get("status") != "pending"
+                or type(original.get("slot")) is not int or type(original.get("attempt")) is not int
+                or not isinstance(original.get("asset"), dict) or not isinstance(original.get("prompt"), str)
+                or any(original.get(field) != result.get(field)
+                       for field in ("original_sha256", "attempt", "slot", "asset", "prompt"))):
+            raise CoreBlocked(reason)
+        extension = {"illustration": "jpeg", "photo": "source", "diagram": "png"}.get(
+            str(original["asset"].get("kind")))
+        retained = self.read(path + "." + extension) if extension else None
+        if not isinstance(retained, bytes) or not retained or digest(retained) != original.get("original_sha256"):
+            raise CoreBlocked(reason)
+        return result
+
     def evidence(self, filename, data):
         # Stage artifacts are immutable. Diagnostic records can contain nondeterministic metadata.
+        logical = filename
         if filename.endswith("-qa.json"):
             filename = "reports/" + digest(data) + "/" + filename
         self.save(filename, data)
+        if (logical.startswith(f"{self.channel}/attempts/image-") and logical.endswith("-qa.json")
+                and b"image_qa_reply_lost_charge_closed" in data):
+            # A closed charge is not a successful QA. Bind only its rejected
+            # attempt to a versioned report so packaging can exclude those bytes.
+            row = checkpoint_record(data, "image_attempt_artifact_integrity_failed")
+            if row.get("reason") == "image_qa_reply_lost_charge_closed" and row.get("status") == "rejected":
+                step = logical.rsplit("/", 1)[1].removesuffix("-qa.json") + "-qas"
+                self.save(f"inputs/closed-review-{step}.json", json_bytes({
+                    "schema": "closed-review-v1", "operation": self.article + "/" + step, "sha256": digest(data)}))
         if filename.endswith("/image-qa.json"):
             self.contact_sheet = json.loads(data)
         if filename.endswith("/qwen-plan.json") and self.channel in LEGENDS_CHANNELS:
