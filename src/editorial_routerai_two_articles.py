@@ -2087,11 +2087,12 @@ def illustrate(spend, save, report, channel, article, title, visual, scenes, ind
             record = {"slot": slot, "attempt": attempt, "prompt": prompt, "asset": metadata,
                       "original_sha256": digest(raw), "status": "pending"}
             save(f"{channel}/attempts/{stage}.json", json_bytes(record))
-            issues, pixels, captions, preview = [], {}, "", None
+            issues, pixels, preview = [], {}, None
             candidate = path / channel / "images" / f"image-{slot:02d}.jpg"
             candidate.parent.mkdir(parents=True, exist_ok=True)
-            try:
-                image, _ = decode_candidate(raw)
+
+            def inspect_pixels(image):
+                nonlocal preview
                 preview = thumbnail(image)
                 with PIXEL_MODEL_LOCK:
                     try:
@@ -2101,10 +2102,13 @@ def illustrate(spend, save, report, channel, article, title, visual, scenes, ind
                     scores, _ = compare_pixels("siglip", image, [
                         scene["subject"], "an unrelated image with no connection to the scene",
                     ])
-                pixels = {"florence_caption": captions, "siglip_scores": scores}
+                pixels.update(florence_caption=captions, siglip_scores=scores)
                 if scores[0] <= scores[1]:
                     pixels["siglip_scene_flag"] = True
-                row = index.save(raw, metadata, scene, title, candidate, require_scene_score=False)
+
+            try:
+                row = index.save(raw, metadata, scene, title, candidate, require_scene_score=False,
+                                 inspect_pixels=inspect_pixels)
                 reason = duplicate_reason(row["sha256"], row["original_sha256"], row["perceptual_hash"],
                                           row["image_embedding"],
                                           [(prior["original_sha256"], prior["perceptual_hash"]) for prior in previous_images],

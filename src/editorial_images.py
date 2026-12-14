@@ -252,9 +252,13 @@ class ImageIndex:
             except (OSError, ValueError):
                 continue
 
-    def save(self, raw, metadata, scene, subject, path, *, require_scene_score=True):
+    def save(self, raw, metadata, scene, subject, path, *, require_scene_score=True, inspect_pixels=None):
         import imagehash
         image, contrast = decode_candidate(raw)
+        if inspect_pixels is not None:
+            # One decode per candidate. A third-party pixel processor must
+            # never change what we score, hash or write to the final file.
+            inspect_pixels(image.copy())
         model, scores, embedding = similarity(image, [scene["subject"], subject,
                                             "an unrelated image with no connection with this topic"])
         scene_score_flags = scores[0] < .19 or scores[0] <= scores[2] + .015
