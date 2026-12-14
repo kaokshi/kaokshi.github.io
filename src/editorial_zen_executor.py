@@ -417,8 +417,9 @@ class MeteredRouter(Spend):
         policy = f"requests/{stage}.reasoning.json"
         saved = self.session.read(policy)
         if saved is not None:
-            if json.loads(saved) != {"reasoning": "off"}:
-                raise CoreBlocked("invalid_saved_reasoning_policy")
+            reason = "invalid_saved_reasoning_policy"
+            if checkpoint_record(saved, reason) != {"reasoning": "off"}:
+                raise CoreBlocked(reason)
             return "off"
         if has_request_marker(self.session, stage):
             return base_level
@@ -1518,9 +1519,10 @@ class Session:
         key = "inputs/legends-seedream-contract.json"
         saved = self.read(key)
         if saved is not None:
-            policy = json.loads(saved)
-            if policy not in ({"legacyPhotoPlan": True}, {"legacyPhotoPlan": False}):
-                raise CoreBlocked("invalid_legends_seedream_contract")
+            reason = "invalid_legends_seedream_contract"
+            policy = checkpoint_record(saved, reason)
+            if set(policy) != {"legacyPhotoPlan"} or type(policy["legacyPhotoPlan"]) is not bool:
+                raise CoreBlocked(reason)
             return policy["legacyPhotoPlan"]
         legacy = has_request_marker(self, "plan")
         self.save(key, json_bytes({"legacyPhotoPlan": legacy}))

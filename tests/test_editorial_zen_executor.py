@@ -2170,6 +2170,35 @@ class ExecutorTest(unittest.TestCase):
         self.assertEqual(self.store.data, saved)
         self.assertEqual(self.calls, [])
 
+    def test_ambiguous_policy_pins_never_select_a_request_format_or_overwrite_history(self):
+        stage = "article_visual_review"
+        base = dict(self.store.data)
+        for value in (b"true", b"false", b"1", b"0", b'false,"legacyPhotoPlan":true', b"null"):
+            with self.subTest(images=value):
+                self.store.data = dict(base)
+                session = Session(self.cloud, self.article)
+                session.save("inputs/legends-seedream-contract.json", b'{"legacyPhotoPlan":' + value + b"}")
+                unchanged = dict(self.store.data)
+                if value in (b"true", b"false"):
+                    self.assertIs(session.pin_legacy_legends_images(), value == b"true")
+                else:
+                    with self.assertRaisesRegex(CoreBlocked, "invalid_legends_seedream_contract"):
+                        session.pin_legacy_legends_images()
+                self.assertEqual(self.store.data, unchanged)
+        for raw in (b'{"reasoning":"medium","reasoning":"off"}', b'{"reasoning":"off","other":0}', b"{"):
+            with self.subTest(reasoning=raw):
+                self.store.data = dict(base)
+                router = self.router()
+                router.reasoning.update(brain="medium", visual_plan="medium")
+                router.session.save(f"requests/{stage}.reasoning.json", raw)
+                unchanged = dict(self.store.data)
+                with patch.object(router, "request") as request, self.assertRaisesRegex(
+                        CoreBlocked, "invalid_saved_reasoning_policy"):
+                    router.chat("legends", stage, "brain", "fixture", 200)
+                request.assert_not_called()
+                self.assertEqual(self.store.data, unchanged)
+        self.assertEqual(self.calls, [])
+
     def test_short_reasoning_override_persists_without_modifying_historical_payload(self):
         router = self.router()
         stage = "image-05-attempt-3-qas"
