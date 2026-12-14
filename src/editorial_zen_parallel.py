@@ -414,7 +414,12 @@ class _Lane:
                         self.store.check_seal(article)
                         return "sealed"
                     if step["status"] == "blocked":
+                        require(step.get("reason") == "recovery_review_required", "batch_recovery_required")
                         reason = step.get("recovery", {}).get("reason")
+                        if reason in SHARED_REASONS:
+                            # Surface the same allowlisted stop as the first run.
+                            # Never convert a shared hold to an article-local skip.
+                            raise CoreBlocked(reason)
                         require(reason in LOCAL_FAILURES, "batch_recovery_required")
                         return reason
                     require(step["status"] == "attempt_finished")

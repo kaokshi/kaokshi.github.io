@@ -201,10 +201,7 @@ def verify_storyboards(Fixture, Store, job, channels, paragraph, channel_title):
             resume = provider.run()
             assert count == provider.calls
             assert all(f.store.data[p] == data for p, data in frozen.items() if "/requests/" in p)
-            if mode == "shortfall":
-                assert resume[key].startswith("shared_stop:")
-            else:
-                assert resume == result
+            assert resume == result
             if expected == "sealed":
                 assert frozen == f.store.data
             prefix = "articles/" + digest(key) + "/legends/images/"
