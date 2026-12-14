@@ -1221,9 +1221,10 @@ class TwoArticleTest(unittest.TestCase):
                 spend.generate.side_effect = lambda *args: args[-1](b"fixture")
                 checkpoints.image.return_value = None
                 checkpoints.closed_without_response.return_value = False
-                with patch.object(two, "decode_candidate", side_effect=OSError("fixture")), self.assertRaisesRegex(
-                        CoreBlocked, "image_decision_ambiguous"):
-                    two.illustrate(spend, Mock(), {}, "legends", article, "Title", "Style", [scene], Mock(),
+                index = Mock()
+                index.save.side_effect = OSError("fixture")
+                with self.assertRaisesRegex(CoreBlocked, "image_decision_ambiguous"):
+                    two.illustrate(spend, Mock(), {}, "legends", article, "Title", "Style", [scene], index,
                                    Path(directory), 0, [], checkpoints=checkpoints)
                 self.assertEqual(spend.chat.call_args.args[1], "image-00-attempt-1-" + conflict)
                 spend.generate.assert_called_once()
@@ -1251,7 +1252,8 @@ class TwoArticleTest(unittest.TestCase):
                     return '{"compatible": true}'
                 raise AssertionError(stage)
         class Index:
-            def save(self, raw, metadata, scene, title, target, require_scene_score=False):
+            def save(self, raw, metadata, scene, title, target, *, require_scene_score=False, inspect_pixels):
+                inspect_pixels(two.decode_candidate(raw)[0])
                 target.parent.mkdir(parents=True, exist_ok=True)
                 target.write_bytes(raw)
                 return {"file": target.name, "sha256": "a" * 64, "original_sha256": "a" * 64,

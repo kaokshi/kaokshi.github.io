@@ -78,7 +78,8 @@ class DiagramIllustrationTest(unittest.TestCase):
                 return '{"passed": true, "issues": [], "evidence": "Visible labelled schematic"}'
 
         class Index:
-            def save(self, raw, metadata, scene, title, target, require_scene_score=False):
+            def save(self, raw, metadata, scene, title, target, *, require_scene_score=False, inspect_pixels):
+                inspect_pixels(two.decode_candidate(raw)[0])
                 target.parent.mkdir(parents=True, exist_ok=True)
                 target.write_bytes(raw)
                 return {"file": target.name, "sha256": "b" * 64, "original_sha256": "b" * 64,
@@ -111,6 +112,35 @@ class DiagramIllustrationTest(unittest.TestCase):
         self.assertIn("science/attempts/image-00-attempt-1-qa.json", saved)
         self.assertIn("science/attempts/image-00-attempt-2-qa.json", saved)
 
+    def test_candidate_is_decoded_once_and_an_inspector_cannot_change_the_saved_pixels(self):
+        from threading import Lock
+        from types import SimpleNamespace
+        from unittest.mock import Mock
+        from src import editorial_images as images
+        from tests.test_editorial_cinema_sources import jpg
+
+        raw = jpg(101)
+        scene = {"subject": "Fixture", "section": 1}
+        with (tempfile.TemporaryDirectory() as directory,
+              patch.object(images, "similarity", return_value=("fixture", [.9, .8, .1], [.3])) as score,
+              patch.object(images, "decode_candidate", wraps=images.decode_candidate) as decode):
+            target = Path(directory) / "candidate.jpg"
+            index = images.ImageIndex(SimpleNamespace(root=Path(directory), lock=Lock(), save=Mock()), [])
+            direct = index.save(raw, {}, scene, "Fixture", target)
+            expected = target.read_bytes()
+            decode.reset_mock()
+            inspect = Mock(side_effect=lambda image: image.paste(0, (0, 0, *image.size)))
+            row = index.save(raw, {}, scene, "Fixture", target, inspect_pixels=inspect)
+            decode.assert_called_once_with(raw)
+            inspect.assert_called_once()
+            self.assertEqual(row, direct)
+            self.assertEqual(target.read_bytes(), expected)
+            with self.assertRaises(OSError):
+                index.save(b"broken", {}, scene, "Fixture", target, inspect_pixels=inspect)
+            inspect.assert_called_once()
+            self.assertEqual(score.call_count, 2)
+            self.assertEqual(target.read_bytes(), expected)
+
     def test_locally_rejected_photo_does_not_call_paid_qa(self):
         from types import SimpleNamespace
         from unittest.mock import Mock
@@ -123,10 +153,10 @@ class DiagramIllustrationTest(unittest.TestCase):
         article = {"intro": ["Synthetic fixture."], "sections": []}
         with tempfile.TemporaryDirectory() as directory, \
                 patch.object(two, "science_asset", return_value=(b"corrupt", {})), \
-                patch.object(two, "decode_candidate", side_effect=ValueError("corrupt")):
+                patch("src.editorial_images.decode_candidate", side_effect=ValueError("corrupt")):
             rows, _, failed = two.illustrate(spend, lambda name, data: records.append((name, data)),
                                              {}, "legends", article, "Fixture", "Fixture", [scene],
-                                             None, Path(directory), 0, [], checkpoints=checkpoints)
+                                             two.ImageIndex(None, []), Path(directory), 0, [], checkpoints=checkpoints)
         self.assertEqual((rows, failed), ([], [0]))
         spend.chat.assert_not_called()
         qa_rows = [data for name, data in records if name.endswith("-qa.json")]
