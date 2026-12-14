@@ -40,7 +40,7 @@ from .editorial_routerai_two_articles import (ARCHIVED_DIAGRAM_ROUND, ARCHIVED_P
                                               science_source_domains, science_source_urls, usage_details)
 from .editorial_performance import measure, timed, profile_execution
 from .editorial_zen_cloud import CloudCore, GitHubStore
-from .editorial_zen_core import CONFIG, SEEDREAM_EDITOR_PLAN, SEEDREAM_EDITOR_ROUND, STAGES, CoreBlocked, image_evidence
+from .editorial_zen_core import CONFIG, SEEDREAM_EDITOR_PLAN, SEEDREAM_EDITOR_ROUND, STAGES, CoreBlocked, image_evidence, image_registration
 from .editorial_zen_recovery import release_blocked_stage
 from .editorial_zen_control import configured_guard, configured_account
 from .editorial_seedream_billing import image_bound
@@ -1347,11 +1347,11 @@ class Session:
 
     def _verify_image_row(self, slot, row, evidence):
         try:
-            # Compare all five fields, including their types. A partial ledger
-            # entry must never define its own, weaker set of checks.
-            recorded = json.dumps(json.loads(evidence), sort_keys=True, allow_nan=False)
-            expected = image_evidence(row)
-        except (ValueError, KeyError, TypeError):
+            # Only the exact historical five-field format predates the manifest digest.
+            saved = image_registration(evidence)
+            recorded = json.dumps(saved, sort_keys=True, allow_nan=False)
+            expected = image_evidence(row, legacy="schema" not in saved)
+        except (ValueError, KeyError, TypeError, RecursionError, OverflowError):
             raise CoreBlocked("accepted_image_immutable") from None
         if recorded != expected:
             raise CoreBlocked("accepted_image_immutable")
@@ -1381,10 +1381,7 @@ class Session:
             self.registered_images[slot] = fresh[0]
         if prior is None:
             raise CoreBlocked("accepted_image_manifest_missing")
-        try:
-            row = json.loads(prior)
-        except (ValueError, TypeError):
-            raise CoreBlocked("accepted_image_immutable") from None
+        row = checkpoint_record(prior, "accepted_image_immutable")
         self._verify_image_row(slot, row, self.registered_images[slot])
         raw = self.read(f"{self.channel}/images/{row['file']}")
         if raw is None or digest(raw) != row["sha256"]:

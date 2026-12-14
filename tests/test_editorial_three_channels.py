@@ -335,6 +335,14 @@ class Fixture:
         store.data[record] = pipeline.json_bytes(row)
         before = set(self.sent)
         with patch.object(self, "cloud", CloudCore(store)):
+            # Model a bad status present at initial admission, so that a matching
+            # digest alone cannot satisfy the independent rights gate.
+            def register_fixture(c):
+                with c.db:
+                    c.db.execute("UPDATE images SET evidence=? WHERE article=? AND slot=3",
+                                 (core.image_evidence(row), key))
+
+            self.cloud.access(register_fixture, change=True)
             try:
                 self.run("science", target="qa")
             except core.CoreBlocked as exc:
