@@ -8,6 +8,7 @@ is downloaded, decoded and pinned by SHA-256; rights stay "not_checked" in the
 private package exactly as for the existing press stills.
 """
 from html import unescape
+from itertools import chain, islice
 from html.parser import HTMLParser
 import json
 import re
@@ -98,6 +99,102 @@ class IdentityStopped(Blocked):
     """Press and archive discovery share the Wikidata identity endpoint."""
 
 
+MAX_PRESS_SLIDES = 70
+SEARCHLIGHT_PREVIEW = re.compile(
+    r'<div class="bgimg-outer mediaOverlay-hook" data-meta-id="([0-9]{1,12})" data-index="([0-9]{1,2})">'
+    r'\s*<div class="bgimg" style="background-image:\s*url\(\x27([^\x27<>]+)\x27\)')
+SEARCHLIGHT_SLIDE = re.compile(r'<div class="swiper-slide">')
+SEARCHLIGHT_POPUP = re.compile(r'swiper-popup-meta-([0-9]{1,12})$')
+
+
+class _SearchlightPopupMarkup(_PressMarkup):
+    """Collect only public, thumbnail-linked dialogs without un-hiding other content."""
+
+    def __init__(self, ids):
+        super().__init__()
+        self.ids = ids
+        self.dialogs = {}
+        self.active = None
+        self.depth = 0
+
+    def handle_starttag(self, tag, attrs):
+        if tag == "div":
+            if self.active is not None:
+                self.depth += 1
+            elif not self.hidden and len(attrs) == 2:
+                values = dict(attrs)
+                match = SEARCHLIGHT_POPUP.fullmatch(values.get("id") or "")
+                if (match and match[1] in self.ids
+                        and re.fullmatch(r"display:\s*none\s*;?", values.get("style") or "", re.I)):
+                    self.active = (match[1], self.parts)
+                    self.depth = 1
+                    self.parts = []
+                    return
+        super().handle_starttag(tag, attrs)
+
+    def handle_startendtag(self, tag, attrs):
+        if tag == "div":
+            self.handle_starttag(tag, attrs)
+            self.handle_endtag(tag)
+        else:
+            super().handle_startendtag(tag, attrs)
+
+    def handle_endtag(self, tag):
+        if tag == "div" and self.active is not None:
+            self.depth -= 1
+            if self.depth == 0:
+                ident, outer = self.active
+                self.dialogs[ident] = ("".join(self.parts) if ident not in self.dialogs and not self.hidden
+                                       else None)
+                self.parts, self.active = outer, None
+                return
+        super().handle_endtag(tag)
+
+
+def _searchlight_pairs(markup):
+    for block in re.split(_PressMarkup.BREAK + r"|(?=<img\b)", markup, flags=re.I):
+        if match := PRESS_IMAGE.match(block):
+            yield match.groups()
+
+
+def _linked_searchlight_pairs(body, visible, source_page):
+    previews = {}
+    for ident, index, image in SEARCHLIGHT_PREVIEW.findall(visible):
+        group = previews.setdefault(ident, {})
+        index = int(index)
+        try:
+            # The public grid uses thumbnail transforms. Compare origins and
+            # paths only; no thumbnail URL or composed URL is ever fetched.
+            preview = urlsplit(unescape(image))._replace(query="").geturl()
+            searchlight_still_asset(source_page, preview)
+        except (Blocked, TypeError, ValueError):
+            preview = None
+        group[index] = preview if index not in group else None
+    previews = {ident: group for ident, group in previews.items()
+                if len(group) <= MAX_PRESS_SLIDES and set(group) == set(range(len(group))) and all(group.values())}
+    if not previews:
+        return
+    modal = _SearchlightPopupMarkup(previews)
+    modal.feed(body)
+    modal.close()
+    if modal.active is not None:
+        return  # Do not use a partial or unclosed gallery.
+    for ident, fragment in modal.dialogs.items():
+        if not fragment:
+            continue
+        cards = SEARCHLIGHT_SLIDE.split(fragment)[1:]
+        if len(cards) != len(previews[ident]):
+            continue
+        pairs = []
+        for i, card in enumerate(cards):
+            images = list(_searchlight_pairs(card))
+            if len(images) != 1 or unescape(images[0][0]) != previews[ident][i]:
+                break  # Cover, neighbor, hidden markup or a conflicting rendition.
+            pairs.append(images[0])
+        else:
+            yield from pairs
+
+
 def searchlight_stills(film, fetch=request, decode=None, *, capture=None, limit=None):
     """Captioned in-film photos from the registered title's official press kit."""
     title = cinema_search_key(film.get("original_title"))
@@ -111,12 +208,9 @@ def searchlight_stills(film, fetch=request, decode=None, *, capture=None, limit=
     body = fetch(url, (SEARCHLIGHT_PRESS,), timeout=15, limit=2_500_000).decode("utf-8", "replace")
     # A missing caption must never attach the next image's caption to
     # this asset. Only an explicit src is a candidate, never data-src.
-    slides = []
-    for block in re.split(_PressMarkup.BREAK + r"|(?=<img\b)", _visible_markup(body), flags=re.I):
-        if match := PRESS_IMAGE.match(block):
-            slides.append(match.groups())
-            if len(slides) == 70:
-                break
+    visible = _visible_markup(body)
+    slides = islice(chain(_searchlight_pairs(visible), _linked_searchlight_pairs(body, visible, url)),
+                    MAX_PRESS_SLIDES)
     # Inspect the same bounded slide window before the first download. A
     # second caption for the same URL can contradict the first in either order.
     candidates, disputed = [], set()

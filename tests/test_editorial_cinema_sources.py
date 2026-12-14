@@ -2305,3 +2305,106 @@ class CinemaSourcesTest(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "image_too_narrow"):
                 decode_candidate(jpg(4, *size))
         self.assertEqual(decode_candidate(jpg(4, 700, 500))[0].size, (700, 500))
+
+
+class SearchlightPublicModalTests(unittest.TestCase):
+    source = "https://press.searchlightpictures.com/test-film"
+    root = "https://cdn.craft.cloud" + SEARCHLIGHT_MEDIA_ROOT + "test-film/"
+    caption = "Person in Test fixture Alpha. &copy; 2024"
+
+    def body(self, names, labels=()):
+        images = [self.root + name + ".jpg" for name in names]
+        grid = "".join(
+            f'<div class="bgimg-outer mediaOverlay-hook" data-meta-id="123" data-index="{i}">'
+            f'<div class="bgimg" style="background-image: url(\x27{asset}?fit=contain&amp;width=800\x27);"></div></div>'
+            for i, asset in enumerate(images))
+        slides = "".join(
+            f'<div class="swiper-slide"><div class="wrapper"><div class="inner"><img src="{asset}">'
+            '<div class="swiper-lazy-preloader"></div></div><div class="caption swiper-no-swiping">'
+            f'{labels[i] if i < len(labels) else self.caption}</div></div></div>'
+            for i, asset in enumerate(images))
+        popup = ('<div id="swiper-popup-meta-123" style="display: none"><div class="swiper">'
+                 '<div class="swiper-wrapper">' + slides + '</div></div></div>')
+        return grid, popup
+
+    def test_only_the_matching_public_searchlight_grid_can_bind_modal_captions(self):
+        grid, popup = self.body(["one", "two"])
+        cases = {
+            "public": (grid, popup, ["one", "two"]),
+            "plain_hidden": (grid, popup.replace(' id="swiper-popup-meta-123"', ""), []),
+            "different_dialog": (grid, popup.replace("meta-123", "meta-456"), []),
+            "no_grid": ("", popup, []),
+            "hidden_grid": ("<div hidden>" + grid + "</div>", popup, []),
+            "hidden_parent": (grid, "<div aria-hidden=\"true\">" + popup + "</div>", []),
+            "template_popup": (grid, "<template>" + popup + "</template>", []),
+            "private_dialog": (grid, popup.replace("<div id=", "<div data-private id=", 1), []),
+            "extra_css": (grid, popup.replace("display: none", "display: none; visibility: hidden"), []),
+            "ambiguous_dialog": (grid, popup * 2, []),
+            "unclosed_dialog": (grid, popup.removesuffix("</div>"), []),
+            "wrong_preview_index": (grid.replace('data-index="1"', 'data-index="2"'), popup, []),
+            "duplicate_preview_index": (grid.replace('data-index="1"', 'data-index="0"'), popup, []),
+            "wrong_path": (grid, popup.replace("two.jpg", "three.jpg"), []),
+            "wrong_order": (grid, popup.replace("one.jpg", "tmp.jpg").replace("two.jpg", "one.jpg")
+                            .replace("tmp.jpg", "two.jpg"), []),
+            "foreign_thumb": (grid.replace("cdn.craft.cloud", "unlisted.invalid"), popup, []),
+            "temporary_asset": (grid, popup.replace("one.jpg", "one.jpg?token=short"), []),
+            "src_missing": (grid, popup.replace(" src=", " data-src=", 1), []),
+            "hidden_caption": (grid, popup.replace('<div class="caption', '<div hidden class="caption', 1), []),
+            "other_release": (grid, popup.replace("2024", "2023", 1), ["two"]),
+            "other_edition": (grid, popup.replace("Alpha. &copy;", "Alpha (1999 film). &copy;", 1), ["two"]),
+            "sequel": (grid, popup.replace("Alpha. &copy;", "Alpha 2. &copy;", 1), ["two"]),
+            "on_the_set": (grid, popup.replace(" in Test", " on the set of Test", 1), ["two"]),
+            "poster": (grid, popup.replace("Person in Test", "Poster: Person in Test", 1), ["two"]),
+        }
+        for kind, (grid_html, dialog_html, names) in cases.items():
+            body = (grid_html + dialog_html).encode()
+            fetch = Mock(side_effect=lambda url, *args, **kwargs: body if url == self.source else url.encode())
+            with self.subTest(kind=kind), patch("src.editorial_cinema_press.review_source_urls",
+                                                return_value=[self.source]):
+                rows = searchlight_stills(ONE, fetch=fetch, decode=lambda raw: None)
+                expected = [self.root + name + ".jpg" for name in names]
+                self.assertEqual([row["asset_url"] for row in rows], expected)
+                self.assertEqual([c.args[0] for c in fetch.call_args_list], [self.source, *expected])
+                self.assertTrue(all(row["license_url"] == self.source and "license" not in row for row in rows))
+
+    def test_real_preplan_entry_still_requires_seven_distinct_same_film_photos(self):
+        for mode, needed in (("matching", 7), ("wrong_year", 6), ("duplicate_bytes", 7), ("wrong_title", 6)):
+            grid, popup = self.body([str(i) for i in range(7)])
+            if mode == "wrong_year":
+                popup = popup.replace("2024", "2023", 1)
+            if mode == "wrong_title":
+                popup = popup.replace("Alpha", "Alpha II", 1)
+            store = Store()
+            store.data["sources/cinema.json"] = json.dumps({ONE["qid"]: ONE}).encode()
+            session = executor(store, ONE["qid"])
+            spend = Mock(image_price=0)
+            spend.chat.side_effect = ReachedPlan()
+            downloads = []
+
+            def transport(url, *args, **kwargs):
+                if url == self.source:
+                    return (grid + popup).encode()
+                if url.startswith(self.root):
+                    downloads.append(url)
+                    n = int(url.removeprefix(self.root).removesuffix(".jpg"))
+                    return jpg(0 if mode == "duplicate_bytes" else n)
+                if urlsplit(url).hostname == "commons.wikimedia.org":
+                    return b'{"query":{"pages":[]}}'
+                raise AssertionError("unexpected upstream: " + url)
+
+            with (self.subTest(mode=mode),
+                  patch("src.editorial_cinema_sources.request", side_effect=transport),
+                  patch("src.editorial_cinema_press.review_source_urls", return_value=[self.source])):
+                if mode == "matching":
+                    with self.assertRaises(ReachedPlan):
+                        plan(session, spend)
+                    spend.chat.assert_called_once()
+                    chosen = json.loads(session.read("inputs/cinema-sources.json"))[ONE["qid"]]
+                    self.assertEqual(len(chosen["stills"]), 7)
+                    self.assertEqual(len({row["sha256"] for row in chosen["stills"]}), 7)
+                else:
+                    with self.assertRaisesRegex(UnsafeToTest, "cinema_verified_stills_unavailable"):
+                        plan(session, spend)
+                    spend.chat.assert_not_called()
+                    self.assertIsNone(session.read("inputs/cinema-sources.json"))
+                self.assertEqual(len(downloads), needed)
