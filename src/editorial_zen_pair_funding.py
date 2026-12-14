@@ -108,7 +108,9 @@ def benchmark_exposure(records, expected_pin, external_cap):
 
 
 def _fields(data):
-    mirror = _success(_success(data).get("key_limit_rub"))
+    _success(data)
+    _check(("key" in data) != ("key_limit_rub" in data))
+    mirror = _success(data["key"] if "key" in data else data["key_limit_rub"])
     return tuple(_rub(x) for x in (data.get("balance_rub"), mirror.get("limit_rub"),
                                     mirror.get("limit_remaining_rub"), mirror.get("usage_rub"),
                                     mirror.get("usage_monthly_rub")))
@@ -160,7 +162,15 @@ def verified_observation(key_raw, credits_raw, mcp_raw, *, day, observed_ms, dai
         if "usage_daily" in raw_key:
             _check(type(raw_key["usage_daily"]) in (int, Decimal) and _rub(raw_key["usage_daily"]) == spent)
         confirmed = _rub(known_other_today) + exposure.settled
-        _check(month >= spent and confirmed <= spent <= confirmed + exposure.held)
+        # A JSON key remainder can be serialized as the shortest binary64
+        # round trip. Only accept that exact representation, with a hard
+        # sub-picoruble bound, and withhold the difference on both balances.
+        # Never round receipts or allow a debit above the documented maximum.
+        adjustment = max(Decimal(0), confirmed - spent)
+        if adjustment:
+            _check("usage_daily" not in raw_key and confirmed <= limit and adjustment < Decimal("1e-12")
+                   and Decimal(str(float(limit - confirmed))) == left)
+        _check(month >= max(confirmed, spent) and spent <= confirmed + exposure.held)
         wallet = Headroom(day, observed_ms, _rub(daily_limit), money, left)
         return Observation(wallet, mirrored[0], mirrored[2], _rub(prior_room),
-                           exposure.held, exposure.evidence_sha256)
+                           exposure.held, exposure.evidence_sha256, adjustment)
