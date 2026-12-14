@@ -265,6 +265,20 @@ class GitHubStore:
             raise CoreBlocked("cloud_immutable_artifact_conflict")
         return True
 
+    @timed("github_replay_immutable")
+    def replay_immutable(self, name, data):
+        """Expect an earlier stage's file, not authority to skip checking it."""
+        if not self._profile_storage or name == STATE:
+            return self.immutable(name, data)
+        token, branch = self.token, self.branch
+        existing, _ = self.read(name)  # Current privacy, metadata, size, Git SHA and bytes.
+        if token is not self.token or branch != self.branch:
+            raise CoreBlocked("cloud_read_scope_changed")
+        if existing is None:
+            return self.immutable(name, data)  # Full create-only CAS including conflict reconciliation.
+        if existing != data:
+            raise CoreBlocked("cloud_immutable_artifact_conflict")
+
     @timed("github_immutable")
     def immutable(self, name, data, *, attempts=6, sleep=time.sleep):
         # Parallel channel jobs commit to the same branch; GitHub then rejects a
