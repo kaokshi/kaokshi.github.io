@@ -461,6 +461,63 @@ class CinemaEvidenceContextTests(unittest.TestCase):
                 self.assertFalse(result["spoilers"])
                 self.assertFalse(result["detailed_plot_evidence"])
 
+    def test_syndicated_text_with_different_markup_does_not_authorize_spoilers_or_two_reviews(self):
+        from src.editorial_memory import digest
+
+        a = self.article("https://www.paramount.com/first", "A")
+        b = self.article("https://www.rogerebert.com/reviews/other", "A")
+        b.update(body_sha256=digest("other page template"), text=b["text"].replace(" ", "   "))
+        with self.assertRaisesRegex(Blocked, "cinema_review_excerpt_duplicate"):
+            self.select([a, b])
+        with self.assertRaisesRegex(Blocked, "cinema_review_excerpt_duplicate"):
+            self.select([a, b], detailed=True)
+        for depth in (0, 1):
+            result = self.select([a, b], detailed=True, depth=depth)
+            self.assertEqual(result["format"], "review")
+            self.assertFalse(result["spoilers"])
+        c = self.article("https://www.rogerebert.com/reviews/third", "B")
+        for detailed in (False, True):
+            result = self.select([a, b, c], detailed=detailed)
+            self.assertEqual(result["records"][1:3], [a, c])
+            self.assertIs(result["spoilers"], detailed)
+
+    def test_newly_held_pair_never_starts_an_extra_lookup_or_a_paid_replacement(self):
+        from unittest.mock import Mock, patch
+        from src.editorial_routerai_two_articles import cinema_evidence_with_replacement
+
+        a = self.article("https://www.paramount.com/first", "A")
+        b = self.article("https://www.rogerebert.com/reviews/other", "B")
+        b["text"] = a["text"]
+        rows = [a, b]
+        fetch = Mock(return_value=rows)
+        checkpoints = Mock(mode="autonomous", next_stage="plan")
+        checkpoints.read.return_value = None
+        checkpoints.cinema_evidence.side_effect = lambda *_: self.select(rows, detailed=True, fetch=fetch)
+        spend = Mock()
+        with (patch("src.editorial_cinema.review_source_urls", side_effect=AssertionError("extra lookup")),
+              self.assertRaisesRegex(Blocked, "cinema_review_excerpt_duplicate")):
+            cinema_evidence_with_replacement(spend, checkpoints, {"qid": "Q1"}, [{"qid": "Q2"}], {},
+                                             Mock(), [], 0, enabled=True)
+        fetch.assert_called_once()
+        checkpoints.cinema_unused_options.assert_not_called()
+        checkpoints.save.assert_not_called()
+        spend.chat.assert_not_called()
+
+    def test_a_difference_just_outside_the_writer_window_does_not_confirm_a_second_plot_source(self):
+        for depth, limit in ((0, 2000), (1, 6000), (2, 6000)):
+            for length in (limit - 1, limit):
+                a = self.article("https://www.paramount.com/first", "A")
+                b = self.article("https://www.rogerebert.com/reviews/other", "B")
+                shared = "Synthetic Fixture. ".ljust(length, "x")
+                a["text"], b["text"] = shared + "A", shared + "B"
+                with self.subTest(depth=depth, length=length):
+                    if depth == 2 and length == limit:
+                        with self.assertRaisesRegex(Blocked, "cinema_review_excerpt_duplicate"):
+                            self.select([a, b], detailed=True, depth=depth)
+                    else:
+                        result = self.select([a, b], detailed=True, depth=depth)
+                        self.assertIs(result["spoilers"], length < limit)
+
     def test_a_valid_pair_survives_an_earlier_syndicated_copy(self):
         first = self.article("https://www.paramount.com/one", "A")
         second = self.article("https://paramount.com/two", "B")
@@ -608,7 +665,8 @@ class CinemaReleaseTests(unittest.TestCase):
         with self.assertRaisesRegex(Blocked, "cinema_review_source_depth_missing"):
             evidence(plan, {}, resolver=lambda *_: identity,
                      fetch=lambda *_: [gallery_record, review_record, duplicate_publisher], require_review_sources=2)
-        studio_record = {**review_record, "url": "https://www.paramount.com/fixture"}
+        studio_record = {**review_record, "url": "https://www.paramount.com/fixture",
+                         "text": "Synthetic fixture production notes"}
         result = evidence(plan, {}, resolver=lambda *_: identity,
                           fetch=lambda *_: [review_record, studio_record], require_review_sources=2)
         self.assertEqual(result["records"][1:], [review_record, studio_record])

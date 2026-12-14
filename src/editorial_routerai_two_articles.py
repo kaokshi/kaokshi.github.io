@@ -2912,8 +2912,8 @@ def evaluate_channel(channel, spend, save, report, index, path, catalogue, prior
             raise UnsafeToTest("science_distinct_sources_unconfirmed")
     if checkpoints:
         checkpoints.pass_stage("plan")
-    evidence = ("\n\n".join(f"S{i} {row['url']}\n{row['text'][:6000]}"
-                            for i, row in enumerate(records[:3], 1))
+    evidence = ("\n\n".join(f"S{i} {row['url']}\n{row['text'][:editorial_review.CINEMA_WRITER_EXCERPT]}"
+                            for i, row in enumerate(records[:editorial_review.WRITER_SOURCES], 1))
                 if cinema_source_contract else source_context(records))
     rules = f"{policy_strict_rules() if checkpoints else policy_rules()} Ровно шесть разделов. Упомяни «{name}» в финальном призыве. {mode}"
     facts = ("Подтверждай утверждения только предоставленными первичными материалами. "

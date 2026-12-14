@@ -262,6 +262,12 @@ def sources(urls, domains, *, text_limit=15_000, reader=None):
 
 WRITER_SOURCES = 3
 WRITER_EXCERPT = 2000
+CINEMA_WRITER_EXCERPT = 6000
+
+
+def excerpt_key(text, limit):
+    """Compare only what reaches the author, retaining case, signs and units."""
+    return " ".join(text[:limit].split()) if isinstance(text, str) else ""
 
 
 def distinct_science_bodies(records):
@@ -275,10 +281,9 @@ def distinct_science_bodies(records):
         if not isinstance(row, dict) or row.get("status") != "accessible":
             continue
         sha, text = row.get("body_sha256"), row.get("text")
-        if not isinstance(sha, str) or not re.fullmatch(r"[a-fA-F0-9]{64}", sha) or not isinstance(text, str):
+        if not isinstance(sha, str) or not re.fullmatch(r"[a-fA-F0-9]{64}", sha):
             continue
-        # Keep case, signs and units intact; only whitespace is incidental.
-        excerpt = " ".join(text[:WRITER_EXCERPT].split())
+        excerpt = excerpt_key(text, WRITER_EXCERPT)
         if excerpt:
             hashes.add(sha.lower())
             excerpts.add(excerpt)
