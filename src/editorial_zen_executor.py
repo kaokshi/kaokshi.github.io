@@ -31,7 +31,7 @@ from .editorial_review import distinct_science_bodies, qa, sources
 from .editorial_no_repeat import topic_duplicate_reason
 from .editorial_plan_contract import checkpoint_record, has_request_marker, request_artifact_names
 from .editorial_routerai import SUNBURST, WRITE_MODELS, UnsafeToTest, call, credits
-from .editorial_routerai_receipts import reply_proof, verified_reply
+from .editorial_routerai_receipts import decode_evidence, recorded_cost, reply_proof, verified_reply
 from .editorial_routerai_two_articles import (ARCHIVED_DIAGRAM_ROUND, ARCHIVED_PHOTO_ROUND, CINEMA_SOURCE_REPLACEMENT, MODELS, ROOT,
                                               SCIENCE_ORDERED_VISUAL_REVIEW, SCIENCE_SOURCE_EDITOR, SCIENCE_SOURCE_EDITOR_FINAL,
                                               SCIENCE_SOURCE_REVIEW, SCIENCE_SOURCE_REVIEW_FINAL,
@@ -405,7 +405,7 @@ class MeteredRouter(Spend):
             usage = reply["answer"].get("usage")
             if not isinstance(usage, dict):
                 raise CoreBlocked(invalid)
-            actual = money(usage.get("cost"))
+            actual = money(recorded_cost(raw, usage))
         return actual
 
     def _read_response(self, step):
@@ -723,7 +723,7 @@ class MeteredRouter(Spend):
                                                ensure_ascii=False, default=str).encode())
         else:
             try:
-                saved = json.loads(response)
+                saved = decode_evidence(response)
             except (TypeError, ValueError, RecursionError):
                 raise CoreBlocked("routerai_checkpoint_evidence_invalid") from None
             if not isinstance(saved, dict) or saved.get("fingerprint") != fingerprint:
@@ -736,7 +736,7 @@ class MeteredRouter(Spend):
         usage = answer.get("usage")
         if not isinstance(usage, dict):
             raise CoreBlocked("provider_usage_unavailable")
-        actual = money(usage.get("cost"))
+        actual = money(recorded_cost(response, usage))
         if retain_image:
             import base64
             try:
