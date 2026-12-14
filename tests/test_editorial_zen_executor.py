@@ -273,6 +273,63 @@ class HistorySnapshotTests(unittest.TestCase):
         transport.assert_not_called()
         self.assertEqual(session.core.store.data, before)
 
+    def test_orphaned_film_correction_never_starts_another_step_or_rebuilds_an_input(self):
+        from unittest.mock import Mock
+        from src.editorial_zen_executor import execute
+
+        stages = {"film-plan-correction": "inputs/cinema-correction-options.json",
+                  "film-source-plan-correction": "inputs/cinema-source-replacement.json"}
+        for step, key in stages.items():
+            for suffix in (".json", ".generation.json", ".claudy-before.json", ".claudy-after.json",
+                           ".claudy-settlement.json", "-length-retry.generation.json"):
+                with self.subTest(step=step, suffix=suffix):
+                    session = self.article("cinema")
+                    session.save("requests/" + step + suffix, b"partial")
+                    other = next(path for path in stages.values() if path != key)
+                    session.save(other, b"unrelated input")
+                    for missing, reason in (("history", "paid_history_snapshot_missing"),
+                                            ("snapshot", "cinema_paid_correction_snapshot_missing"),
+                                            ("parent", "cinema_correction_parent_reply_missing")):
+                        if missing == "snapshot":
+                            session.save("inputs/history.json", b'{"titles":[],"prose":[]}')
+                        if missing == "parent":
+                            session.save(key, b"input")
+                        before = dict(session.core.store.data)
+                        transport = Mock(side_effect=AssertionError("provider"))
+                        with self.assertRaisesRegex(CoreBlocked, reason):
+                            execute(session.core, session.article, "fixture", transport=transport,
+                                    guard=lambda *_: 0, account=lambda *_: {}, claudy=Mock())
+                        transport.assert_not_called()
+                        self.assertEqual(session.core.store.data, before)
+                    # Evidence is present, not yet approved: individual receipts
+                    # and the frozen choices still have to pass their own gates.
+                    session.save("requests/plan.json", b"parent")
+                    session.check_cinema_corrections()
+
+    def test_cinema_correction_inventory_checks_both_stages_in_one_fresh_listing(self):
+        from src.editorial_zen_cloud import REPO, ROOT
+
+        session = self.article("cinema")
+        store = GitHubStore("fixture")
+        private = {"full_name": REPO, "visibility": "private", "private": True}
+        directory = ROOT + "/" + session.prefix + "requests/"
+
+        def item(name):
+            return {"type": "file", "name": name, "path": directory + name}
+
+        other = item("film-plan-correction-extra.json")
+        marker = item("film-source-plan-correction.claudy-after.json")
+        with (patch.object(session.core, "store", store),
+              patch.object(store, "api", side_effect=[private, [other], private, [other, marker]]) as api,
+              patch.object(store, "read", return_value=(None, None)) as read):
+            session.check_cinema_corrections()
+            read.assert_not_called()
+            self.assertEqual(api.call_count, 2)
+            with self.assertRaisesRegex(CoreBlocked, "cinema_paid_correction_snapshot_missing"):
+                session.check_cinema_corrections()
+            self.assertEqual(api.call_count, 4)
+            read.assert_called_once_with(session.prefix + "inputs/cinema-source-replacement.json")
+
     def test_invalid_film_titles_never_override_history_or_allow_discovery(self):
         from unittest.mock import Mock
         from src.editorial_zen_executor import execute
