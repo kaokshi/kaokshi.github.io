@@ -1,39 +1,83 @@
-name: One private optimized Sunburst performance validation
+name: Price-check exactly three illustration models without inference
 on:
   push:
-    branches: [main]
-    paths:
-      - '.github/workflows/zen-core-performance-validation.yml'
-  schedule:
-    - cron: '11,26,41,56 * * * *'
-  workflow_dispatch:
-    inputs:
-      confirm:
-        description: Confirm one separate paid legends article within existing owner budget
-        type: boolean
-        required: true
-        default: false
+    branches: ['dot/routerai-legend-images-ab-20261214']
+    paths: ['.github/workflows/zen-core-performance-validation.yml']
 permissions:
   contents: read
-  actions: write
-concurrency:
-  group: zen-core-scoped-chat-order
-  cancel-in-progress: false
 jobs:
-  order:
-    if: github.repository == 'kaokshi/kaokshi.github.io' && github.ref == 'refs/heads/main' && github.run_attempt == 1 && ((github.event_name == 'workflow_dispatch' && inputs.confirm) || (github.event_name == 'schedule' && vars.ZEN_CHAT_RESUME_ENABLED == 'true'))
+  verify:
+    if: github.repository == 'kaokshi/kaokshi.github.io' && github.ref == 'refs/heads/dot/routerai-legend-images-ab-20261214' && github.actor == 'kaokshi' && github.run_attempt == 1 && github.event.before == '60b58989fa665088b2f255a82b5ad243d7895dca' && github.event.head_commit.message == 'Read three private illustration benchmark quotes only' && vars.ZEN_CORE_PRODUCTION_ENABLED != 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 4
     steps:
       - uses: actions/checkout@v4
         with:
+          ref: 60b58989fa665088b2f255a82b5ad243d7895dca
           persist-credentials: false
-      - env:
+      - name: Read provider catalogue and compare budget thresholds
+        env:
+          ROUTERAI_API_KEY: ${{ secrets.ROUTERAI_API_KEY }}
           EDITORIAL_PRIVATE_TOKEN: ${{ secrets.EDITORIAL_PRIVATE_TOKEN }}
           ZEN_CORE_INTAKE_SECRET: ${{ secrets.ZEN_CORE_INTAKE_SECRET }}
-          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
-          TELEGRAM_OWNER_ID: ${{ secrets.TELEGRAM_OWNER_ID }}
-          ROUTERAI_API_KEY: ${{ secrets.ROUTERAI_API_KEY }}
-          ZEN_CHAT_DISPATCH_TOKEN: ${{ github.token }}
-          ZEN_PROFILE_SCHEDULED: ${{ github.event_name != 'workflow_dispatch' }}
-        run: python -u telegram-control/performance_validation.py
+        run: |
+          python -B - <<'PY'
+          import json, os, re, urllib.request, urllib.error
+          from decimal import Decimal
+          from src.editorial_zen_chat_mailbox import read_data, bridge_read
+          from src.editorial_zen_cloud import GitHubStore, CloudCore, STATE
+          from src.editorial_zen_core import amount
+          class NoRedirect(urllib.request.HTTPRedirectHandler):
+              def redirect_request(self, *a, **k):
+                  return None
+          MODELS = ('openai/gpt-image-2.5-sunburst','openai/gpt-image-2.6-sunburst','google/gemini-nano-banana-3')
+          token = os.environ['ROUTERAI_API_KEY']
+          secret = os.environ['ZEN_CORE_INTAKE_SECRET']
+          store = GitHubStore(os.environ['EDITORIAL_PRIVATE_TOKEN'])
+          net = urllib.request.build_opener(NoRedirect)
+          def req(path, size=1_000_000):
+              q = urllib.request.Request('https://routerai.ru/api/v1'+path,headers={'Authorization':'Bearer '+token,'Accept':'application/json','Cache-Control':'no-store'})
+              with net.open(q,timeout=18) as fd:
+                  x=fd.read(size+1)
+              if len(x)>size:
+                  raise ValueError()
+              return json.loads(x)
+          def price_fields(row):
+              fields=('prompt','completion','image','image_input','image_output','request','input_audio','input_cache_read','input_cache_write','input_cache_write_1h')
+              out={}
+              for key in fields:
+                  val=row.get('pricing',{}).get(key)
+                  unit=row.get('pricing_units',{}).get(key)
+                  if val is not None and re.fullmatch(r'\d{1,8}(?:\.\d{1,20})?',str(val)) and (unit is None or re.fullmatch(r'[a-z_]{1,24}',str(unit))):
+                      out[key]=[str(val),unit]
+              return out
+          try:
+              bview=read_data(store,'get_budget',secret)
+              b=bview['budget']
+              a=bridge_read(secret,'account')
+              key=req('/key')['data']
+              credits=amount(req('/credits')['data']['credits'])
+              holds=CloudCore(store).access(lambda c:sum((amount(x[0])+amount(x[1]) for x in c.db.execute('SELECT main,reserve FROM spend WHERE actual IS NULL')), Decimal(0)),expected_revision=bview['ledgerRevision'])
+              status={'editorial':all(b[k] is False for k in ('unsettledRequest','overrun','rollingOverrun')) and min(amount(b['mainRemainingRub']),amount(b['rollingRemainingRub']))>=60,
+                      'private_account_clear':a.get('schema')=='zen-core/account-status-v1' and all(a.get(k) is None for k in ('production','chat','claudyEditorial')) and a['productionLanes']==dict.fromkeys(('legends','science','cinema')),
+                      'key_headroom':key.get('disabled') is False and key.get('limit_reset')=='daily' and amount(key['limit_remaining'])-holds>=60,
+                      'account_headroom':credits-holds>=60}
+              print('screen='+json.dumps(status,sort_keys=True),flush=True)
+              cat={x.get('id'):x for x in req('/models',8_000_000)['data'] if isinstance(x,dict) and x.get('id') in MODELS}
+              for mid in MODELS:
+                  raw=req('/models/'+mid+'/endpoints')
+                  endpoints=raw['data']['endpoints'] if isinstance(raw.get('data'),dict) else raw.get('data',[])
+                  rows=[]
+                  for x in endpoints:
+                      tag=x.get('tag',x.get('provider_tag',''))
+                      if re.fullmatch(r'[a-z0-9_-]{1,50}',tag):
+                          rows.append({'tag':tag,'prices':price_fields(x)})
+                  price=cat[mid]
+                  print('quote='+json.dumps({'model':mid,'modalities':price.get('architecture',{}).get('output_modalities',[]),'prices':price_fields(price),'endpoints':rows},sort_keys=True),flush=True)
+          except urllib.error.HTTPError as e:
+              print('screen_error=http_'+str(e.code),flush=True)
+              raise SystemExit(1)
+          except Exception as e:
+              print('screen_error='+type(e).__name__,flush=True)
+              raise SystemExit(1)
+          PY
