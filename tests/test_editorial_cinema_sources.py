@@ -2408,3 +2408,111 @@ class SearchlightPublicModalTests(unittest.TestCase):
                     spend.chat.assert_not_called()
                     self.assertIsNone(session.read("inputs/cinema-sources.json"))
                 self.assertEqual(len(downloads), needed)
+
+
+class DisneyPublicCarouselTests(unittest.TestCase):
+    root = "https://lumiere-a.akamaihd.net/v1/images/"
+    base = "https://press.disney.co.uk/gallery/"
+
+    def body(self, title="Test fixture Alpha", loc="alpha", count=7, *, names=None, labels=(), years=()):
+        images = names if names is not None else [f"{loc}-{i}" for i in range(count)]
+        links, parts = [], []
+        for i, ident in enumerate(images):
+            src = self.root + ident + f".jpeg?region={i}%2C0%2C1600%2C900"
+            cast, alt = labels[i] if i < len(labels) else (f"Person in {title}", f"Film still from {title}")
+            year = years[i] if i < len(years) else 2024
+            links.append(f'<link rel="preload" as="image" href="{src}">')
+            parts.append(
+                f'<li class="content-container item- image-{i} image" data-id="{ident}" data-index="{i}" '
+                f'aria-roledescription="slide" aria-label="Slide: {cast}. Photo by Studio. &copy; {year} '
+                f'| {i + 1} of {len(images)}" style="display:block;position:absolute;visibility:hidden;'
+                f'transform:translate3d({100 * i}%, 0px, 0px)">'
+                '<div class="image-container " aria-hidden="true" style="display:flex;align-items:center;height:702px">'
+                f'<img class="gallery-image fixed-height" src="{src}" alt="{alt}"/></div></li>')
+        return ('<head>' + "".join(links) + '</head><h1>' + title + ' Images</h1>'
+                '<div class="gallery-content"><ul class="inline-gallery-slides current" aria-live="on">'
+                + "".join(parts) + '</ul></div>')
+
+    def test_only_confirmed_published_carousel_records_extend_disney_coverage(self):
+        page = self.body()
+        found = parse_gallery(page)
+        self.assertIsNotNone(found)
+        self.assertEqual(found["year"], 2024)
+        self.assertEqual([row["id"] for row in found["stills"]], [f"alpha-{i}" for i in range(7)])
+        cases = {
+            "no_preload": page.replace('rel="preload"', 'rel="other"'),
+            "different_preload": page.replace("alpha-1.jpeg", "beta-1.jpeg", 1),
+            "different_linked_original": page.replace(
+                'class="gallery-image fixed-height" src="' + self.root + "alpha-1.jpeg",
+                'class="gallery-image fixed-height" src="' + self.root + "beta-1.jpeg"),
+            "missing_source": page.replace(" src=", " data-src=", 1),
+            "wrong_index": page.replace('data-index="1"', 'data-index="8"'),
+            "wrong_total": page.replace("2 of 7", "2 of 8", 1),
+            "extra_image": page.replace('</div></li>', '<img class="gallery-image" src="" alt=""></div></li>', 1),
+            "over_nested": "<div>" * 100 + page + "</div>" * 100,
+            "hidden_album": page.replace('<div class="gallery-content">', '<div class="gallery-content" hidden>'),
+            "hidden_preview": page.replace("<head>", "<head><template>").replace("</head>", "</template></head>"),
+            "private_slide": page.replace('<li class="content-container', '<li data-private class="content-container', 1),
+            "not_a_normal_carousel": page.replace('aria-live="on"', 'aria-live="off"'),
+            "display_none_slide": page.replace("display:block", "display:none", 1),
+            "display_none_image_wrapper": page.replace("display:flex", "display:none", 1),
+            "disputed_image_wrapper": page.replace('class="image-container "', 'data-private class="image-container "', 1),
+            "wrong_year_in_one": self.body(years=(2023,)),
+            "wrong_title_in_caption": self.body(labels=(("Person in Synthetic Beta", "Film still from Test fixture Alpha"),)),
+            "wrong_title_in_alt": self.body(labels=(("Person in Test fixture Alpha", "Film still from Synthetic Beta"),)),
+            "wrong_part": self.body(labels=(("Person in Test fixture Alpha", "Film still from Test fixture Alpha II"),)),
+            "BTS": self.body(labels=(("Person on the set of Test fixture Alpha", "Film still from Test fixture Alpha"),)),
+            "empty_alts": page.replace("Film still from Test fixture Alpha", ""),
+            "neutral_promotional_alt": page.replace("Film still from Test fixture Alpha", "Person as Yelena", 1),
+            "only_six_ids": self.body(names=["alpha-0"] * 2 + [f"alpha-{i}" for i in range(1, 6)]),
+            "different_film_in_repeat_crop": self.body(names=["alpha-0"] * 2 + [f"alpha-{i}" for i in range(1, 7)],
+                labels=(("Person in Test fixture Alpha", "Film still from Test fixture Alpha"),
+                        ("Person in Synthetic Beta", "Film still from Test fixture Alpha"))),
+        }
+        for kind, body in cases.items():
+            with self.subTest(kind=kind):
+                self.assertIsNone(parse_gallery(body))
+
+    def test_public_catalogue_cannot_use_another_films_frame_to_make_the_seventh(self):
+        from src import editorial_cinema_press as press
+
+        first_title, second_title = ONE["title"], "Synthetic Beta"
+        allowed_names = [f"beta-{i}" for i in range(7)]
+        second_body = self.body(second_title, "beta")
+        for foreign in ("label", "asset-pointer"):
+            if foreign == "label":
+                labels = [(f"Person in {first_title}", f"Film still from {first_title}")] * 6 + [
+                     (f"Person in {second_title}", f"Film still from {second_title}")]
+                first_body = self.body(first_title, labels=labels, names=[f"alpha-{i}" for i in range(6)] + ["beta-6"])
+            else:
+                first_body = self.body(first_title).replace(
+                    'class="gallery-image fixed-height" src="' + self.root + "alpha-6.jpeg",
+                    'class="gallery-image fixed-height" src="' + self.root + "beta-6.jpeg")
+            calls = []
+            expected_assets = [self.root + name + f".jpeg?region={i}%2C0%2C1600%2C900"
+                               for i, name in enumerate(allowed_names)]
+
+            def fetch(url, hosts, **kwargs):
+                if url == self.base + "a":
+                    return first_body.encode()
+                if url == self.base + "b":
+                    return second_body.encode()
+                if url.startswith(press.QUERY + "?"):
+                    calls.append("identity")
+                    q = parse_qs(urlsplit(url).query)["query"][0]
+                    self.assertIn(second_title, q)
+                    return json.dumps({"results": {"bindings": [
+                        {"film": {"value": "https://www.wikidata.org/entity/" + TWO["qid"]},
+                         "y": {"value": "2024"}}]}}).encode()
+                self.assertIn(url, expected_assets)
+                calls.append(url)
+                return url.encode()
+
+            with self.subTest(foreign=foreign), patch.object(press, "gallery_urls", return_value=[
+                    self.base + "a", self.base + "b"]):
+                result = list(press.press_films(set(), fetch=fetch, decode=lambda _: None))
+                self.assertEqual([qid for qid, row in result], [TWO["qid"]])
+                self.assertEqual(calls, ["identity", *expected_assets])
+                stills = result[0][1]["stills"]
+                self.assertEqual([row["asset_url"] for row in stills], expected_assets)
+                self.assertTrue(all(row["license"] == "Editorial use only" for row in stills))
