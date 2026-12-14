@@ -35,7 +35,7 @@ if not __package__:  # Also support python src/editorial_publish.py
 
 from src.editorial_ai_check import ROOT
 from src.editorial_channels import CHANNEL_KEYS
-from src.editorial_dzen_feed import MIN_IMAGE_WIDTH, jpeg_size
+from src.editorial_dzen_feed import MIN_IMAGE_WIDTH, jpeg_size, publication_time, FeedContractError
 from src.editorial_length import check_length
 from src.editorial_image_provenance import image_source, image_record, audit as provenance_audit, ProvenanceError
 from src.editorial_memory import digest, install_new_file
@@ -229,6 +229,13 @@ def slug_of(article_id):
     return f"{channel}-{int(number):02d}-{digest(article_id)[:12]}"
 
 
+def checked_time(value, reason="publish_at_invalid"):
+    try:
+        return publication_time(value)
+    except FeedContractError:
+        raise PublishBlocked(reason) from None
+
+
 def public_article(store, article_id, *, owner_approved=False, publish_at=None):
     """The public article record of one private article.
 
@@ -241,11 +248,7 @@ def public_article(store, article_id, *, owner_approved=False, publish_at=None):
     slug = slug_of(article_id)
     if publish_at is None:
         publish_at = datetime.now(timezone.utc).isoformat()
-    try:
-        if datetime.fromisoformat(publish_at).tzinfo is None:
-            raise ValueError
-    except (TypeError, ValueError) as exc:
-        raise PublishBlocked("publish_at_invalid") from exc
+    release_time = checked_time(publish_at)
     prefix = "articles/" + digest(article_id) + "/"
     manifest_raw, _ = store.read(prefix + "delivery/manifest.json")
     if not manifest_raw:
@@ -285,7 +288,7 @@ def public_article(store, article_id, *, owner_approved=False, publish_at=None):
                 from datetime import date
                 expires = date.fromisoformat(row["valid_through"])
                 if (row.get("permitted_use") != "dzen_editorial"
-                        or expires < max(date.today(), datetime.fromisoformat(publish_at).date())):
+                        or expires < max(date.today(), release_time.date())):
                     raise ValueError
             except (TypeError, KeyError, ValueError) as exc:
                 raise PublishBlocked("film_still_grant_invalid") from exc
@@ -357,6 +360,19 @@ def require_release_permission(owner_approved):
         raise PublishBlocked("publication_disabled")
 
 
+def existing_release(path):
+    """A replay keeps the original time; a broken clock cannot authorize repair."""
+    try:
+        raw = path.read_bytes()
+    except FileNotFoundError:
+        return None
+    except OSError:
+        raise PublishBlocked("existing_release_conflict") from None
+    current = object_from(raw, "existing_release_conflict")
+    checked_time(current.get("publish_at"), "existing_release_conflict")
+    return current
+
+
 def publish(store, article_id, *, owner_approved=False, dry_run=False, publish_at=None):
     """Publish one private article to the public repository.
 
@@ -364,8 +380,12 @@ def publish(store, article_id, *, owner_approved=False, dry_run=False, publish_a
     must be on: a single article decision never opens the site by itself.
     """
     require_release_permission(owner_approved)
+    path = ARTICLES / (slug_of(article_id) + ".json")
+    current = existing_release(path)
     record = public_article(store, article_id, owner_approved=owner_approved,
                             publish_at=publish_at)
+    if current is not None and current != {**record, "publish_at": current["publish_at"]}:
+        raise PublishBlocked("existing_release_conflict")
     images = []
     for source in record["image_sources"]:
         raw, _ = store.read("articles/" + digest(article_id) + "/" +
@@ -373,14 +393,10 @@ def publish(store, article_id, *, owner_approved=False, dry_run=False, publish_a
         if not raw or digest(raw) != source["sha256"]:
             raise PublishBlocked("image_provenance_bytes_mismatch")
         images.append((source["file"], raw))
-    path = ARTICLES / (record["slug"] + ".json")
     result = {"article": article_id, "slug": record["slug"], "images": len(images)}
-    existing = path.is_file()
-    if existing:
-        current = object_from(path.read_bytes(), "existing_release_conflict")
-        # Never renew a publication timestamp merely because a job was replayed.
-        if current != {**record, "publish_at": current.get("publish_at")}:
-            raise PublishBlocked("existing_release_conflict")
+    # Recheck the local snapshot after slow private reads, before restoring files.
+    if existing_release(path) != current:
+        raise PublishBlocked("existing_release_conflict")
     for name, raw in images:
         target = ROOT / name
         if target.exists() and target.read_bytes() != raw:
@@ -390,7 +406,7 @@ def publish(store, article_id, *, owner_approved=False, dry_run=False, publish_a
     for name, raw in images:
         if not (ROOT / name).is_file():
             write_once(ROOT / name, raw)
-    if existing:
+    if current is not None:
         return {**result, "unchanged": True}
     # Writing the article LAST makes interrupted uploads safely resumable.
     write_once(path, (json.dumps(record, ensure_ascii=False, indent=1) + "\n").encode())
@@ -454,6 +470,10 @@ def publish_all(store, *, owner_approved=False, dry_run=False, publish_at=None):
     A malformed package does not stop unrelated articles. Only verified
     identities are included in the report, never untrusted names or paths.
     """
+    if publish_at is not None:
+        # The requested time applies to every article, even with an empty inventory.
+        require_release_permission(owner_approved)
+        checked_time(publish_at)
     published, refused = [], []
     for article in finished_articles(store, owner_approved=owner_approved, refused=refused):
         try:

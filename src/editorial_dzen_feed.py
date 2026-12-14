@@ -49,6 +49,22 @@ class FeedContractError(ValueError):
     """The item does not satisfy the Dzen feed contract."""
 
 
+def publication_time(value):
+    """Parse the dated release contract before replay or rendering an RSS item.
+
+    fromisoformat alone also accepts naive times and normalizes offsets
+    such as +03:60, silently moving the intended publication by an hour.
+    """
+    if not isinstance(value, str) or not re.fullmatch(
+            r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?"
+            r"(?:Z|[+-](?:[01]\d|2[0-3]):[0-5]\d)", value, re.ASCII):
+        raise FeedContractError("publish_at_invalid")
+    try:
+        return datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError:
+        raise FeedContractError("publish_at_invalid") from None
+
+
 def _escape(value):
     return (value.replace("&", "&amp;").replace("<", "&lt;")
             .replace(">", "&gt;").replace('"', "&quot;"))

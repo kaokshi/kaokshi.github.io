@@ -472,10 +472,106 @@ class PublishTest(unittest.TestCase):
 
     def test_publish_requires_a_timezone_before_any_private_reads(self):
         store = Store({})
-        for invalid in ("not-a-date", "2026-12-01", "2026-12-01T10:00:00"):
+        for invalid in ("not-a-date", "2026-12-01", "2026-12-01T10:00:00",
+                        "2026-12-01T10:00:00+03:60", "2026-12-01T10:00:00+03:00:01"):
             with self.assertRaisesRegex(publish.PublishBlocked, "publish_at_invalid"):
                 publish.public_article(store, ARTICLE, owner_approved=True, publish_at=invalid)
         self.assertEqual(store.reads, [])
+
+    def test_invalid_batch_time_fails_before_inventory_instead_of_returning_success(self):
+        from contextlib import redirect_stdout
+        from unittest.mock import Mock
+        store = Mock()
+        store.folders.return_value = []
+        args = ["editorial_publish.py", "--owner-approved", "--all", "--dry-run",
+                "--publish-at", "2026-12-08T10:00:00+03:60"]
+        with tempfile.TemporaryDirectory() as directory, patch.object(sys, "argv", args), \
+                patch.object(publish, "SITE_CONFIG", Path(directory) / "site.json"), \
+                patch("src.editorial_zen_cloud.GitHubStore", return_value=store), \
+                redirect_stdout(io.StringIO()) as output:
+            publish.SITE_CONFIG.write_text('{"publication_enabled":true}')
+            self.assertEqual(publish.main(), 1)
+            self.assertEqual(json.loads(output.getvalue()), {"blocked": "publish_at_invalid"})
+        store.folders.assert_not_called()
+        store.read.assert_not_called()
+
+    def test_broken_saved_time_is_not_a_replay_or_permission_to_restore_files(self):
+        store = Store(artifacts())
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            config = root / "site.json"
+            config.write_text('{"publication_enabled":true}')
+            with patch.multiple(publish, ROOT=root, SITE_CONFIG=config, ARTICLES=root / "content/articles"):
+                def issue(**kwargs):
+                    return publish.publish(store, ARTICLE, owner_approved=True, **kwargs)
+                path = root / issue(publish_at="2026-12-08T10:00:00.123456+03:00")["written"]
+                original = path.read_bytes()
+                record = json.loads(original)
+                image = root / record["image_files"][0]
+                image.unlink()
+                store.reads.clear()
+                without_time = {k: v for k, v in record.items() if k != "publish_at"}
+                invalid = (None, 0, False, [], "bad", "2026-12-08T10:00:00", "2026-12-08T10:00:00+03:60")
+                for update in [{}, *({"publish_at": v} for v in invalid)]:
+                    damaged = json_bytes({**without_time, **update})
+                    path.write_bytes(damaged)
+                    for dry in (True, False):
+                        with self.subTest(update=update, dry=dry), self.assertRaisesRegex(
+                                publish.PublishBlocked, "^existing_release_conflict$"):
+                            issue(dry_run=dry)
+                        self.assertFalse(image.exists())
+                        self.assertEqual(path.read_bytes(), damaged)
+                        self.assertEqual(store.reads, [])
+                # The local record may change while the private package is being verified.
+                path.write_bytes(original)
+                changed = json_bytes({**record, "publish_at": "2026-12-09T10:00:00Z"})
+                read = store.read
+                def race(name):
+                    if not store.reads:
+                        path.write_bytes(changed)
+                    return read(name)
+                with patch.object(store, "read", side_effect=race), self.assertRaisesRegex(
+                        publish.PublishBlocked, "^existing_release_conflict$"):
+                    issue()
+                self.assertEqual(path.read_bytes(), changed)
+                self.assertFalse(image.exists())
+
+                path.write_bytes(original)
+                self.assertTrue(issue(publish_at="2026-12-09T10:00:00Z")["unchanged"])
+                self.assertEqual(path.read_bytes(), original)
+                self.assertTrue(image.is_file())
+
+    def test_bad_dates_do_not_reach_the_site_or_hide_a_valid_sibling(self):
+        from datetime import datetime, timezone
+        from xml.etree import ElementTree as ET
+        from src import build, rss_verify
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            config = root / "config/site.json"
+            config.parent.mkdir()
+            config.write_text('{"publication_enabled":true,"site_url":"https://example.invalid"}')
+            articles, site = root / "content/articles", root / "site"
+            with patch.multiple(publish, ROOT=root, SITE_CONFIG=config, ARTICLES=articles), \
+                    patch.multiple(build, BASE=root, ARTICLES=articles, OUT=site), \
+                    patch.object(rss_verify, "SITE", site):
+                result = publish.publish(Store(artifacts()), ARTICLE, owner_approved=True,
+                                         publish_at="2026-12-08T10:00:00+03:00")
+                record = json.loads((root / result["written"]).read_bytes())
+                del record["publish_at"]
+                invalid = [{}, *({"publish_at": v} for v in (
+                    None, 0, False, [], "bad", "2026-12-08T10:00:00", "2026-12-08T10:00:00+03:60",
+                    "2026-02-31T00:00:00Z", "2026-12-09T00:00:00Z"))]
+                for i, update in enumerate(invalid):
+                    (articles / f"bad-{i}.json").write_bytes(json_bytes({**record, "slug": f"bad-{i}", **update}))
+                build.build(now=datetime(2026, 12, 8, 7, tzinfo=timezone.utc))
+                feeds = rss_verify.validate()
+                self.assertTrue(all(row["valid"] for row in feeds.values()))
+                for channel in ("legends", "all"):
+                    self.assertEqual(feeds[channel]["item_count"], 1)
+                    item = ET.parse(site / "feeds" / (channel + ".xml")).find("channel/item")
+                    self.assertTrue(item.findtext("link").endswith("/" + result["slug"] + "/"))
+                    self.assertEqual(item.findtext("pubDate"), "Tue, 08 Dec 2026 10:00:00 +0300")
+                self.assertFalse(list((site / "legends").glob("bad-*")))
 
     def test_cta_links_the_same_occurrence_in_word_transfer_and_rss_not_just_the_same_label(self):
         from src.editorial_dzen_transfer import single_article_html
