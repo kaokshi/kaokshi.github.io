@@ -2776,7 +2776,11 @@ def title_contract_instruction(title, enabled):
 
 CINEMA_CONTRACT = "inputs/cinema-review-source-contract.json"
 CINEMA_REVIEW_OPTIONS = "inputs/cinema-review-options.json"
-CINEMA_VERSIONS = {json_bytes({"schema": f"zen-core/cinema-review-source-v{v}"}): v for v in (1, 2, 3)}
+# v4 is understood only for an explicitly pinned test/compatibility order.
+# The ordinary production pinner below still writes v3.
+CINEMA_MODE_IN_AUDIT = 4
+CINEMA_VERSIONS = {json_bytes({"schema": f"zen-core/cinema-review-source-v{v}"}): v
+                   for v in (1, 2, 3, CINEMA_MODE_IN_AUDIT)}
 
 
 def cinema_source_version(checkpoints):
@@ -3497,6 +3501,18 @@ def evaluate_channel(channel, spend, save, report, index, path, catalogue, prior
     if cinema_source_contract:
         verify = verify.replace("англоязычного ПЕРВИЧНОГО ИСТОЧНИКА", "предоставленного англоязычного ИСТОЧНИКА")
         verify += " Не выдавай авторскую оценку другого критика за факт или за наблюдение автора статьи."
+        if cinema_version == CINEMA_MODE_IN_AUDIT:
+            verify += f" Допустимый формат: {verified['format']}. "
+            if verified["spoilers"]:
+                verify += "Спойлеры разрешены только в пределах подтверждённого сюжета. "
+            else:
+                verify += ("Спойлеры запрещены: укажи в issues раскрытие развязки или ключевого позднего поворота "
+                           "в заголовке или тексте, даже если его описывает источник. Не раскрывай их в визуальных заданиях. ")
+            verify += ("Проверь явные утверждения о том, что было раньше или позже. "
+                       "Наличие двух событий в источнике ещё не подтверждает их порядок. "
+                       "Не путай порядок показа сцен и хронологию событий. "
+                       "Укажи в issues неподтверждённую или перепутанную последовательность; "
+                       "сам по себе флешбэк или тематический порядок обзора не являются ошибкой. ")
     audit_sources = ("\n\n".join(f"S{i} {row['url']}\n{row['text'][:6500]}"
                                   for i, row in enumerate(records, 1)) if records else facts)
     image_rule = (science_visual_rule(records, licensed_photos, science_templates)
