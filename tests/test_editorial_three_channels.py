@@ -946,6 +946,16 @@ if __name__ == "__main__":
         print("legends pilot verified")
         sys.exit(0)
 
+    if len(sys.argv) == 3 and sys.argv[1] == "legends-exact-sibling":
+        from scripts.zen_private_batch_offline import clean_environment
+        from tests.test_editorial_legends_exact_sibling import verify_exact_sibling
+        if not clean_environment():
+            raise SystemExit(1)
+        verify_exact_sibling(Fixture, JOB, sys.argv[2])
+        assert not forbidden
+        print("legends exact sibling verified")
+        sys.exit(0)
+
     if sys.argv[1:] in (["legends-accepted-placement"], ["legends-accepted-placement", "terminal"]):
         from scripts.zen_private_batch_offline import clean_environment
         from tests.test_editorial_legends_accepted_placement import verify_restored_gallery, verify_terminal

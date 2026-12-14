@@ -1250,23 +1250,65 @@ class Session:
             raise CoreBlocked("image_review_reply_missing_after_dispatch")
         return True
 
+    @staticmethod
+    def _frame_review_steps(prefix, attempt, last, *, include_draw=False):
+        for number in range(attempt, last + 1):
+            stage = f"{prefix}-attempt-{number}"
+            if include_draw or number != attempt:
+                yield stage
+            yield from (f"{stage}-{check}" for check in IMAGE_CHECKS)
+
+    def _has_frame_request_history(self, steps):
+        steps = tuple(steps)
+        if has_request_marker(self, *steps):
+            return True
+        operations = tuple(f"{self.article}/{step}{suffix}" for step in steps
+                           for suffix in ("", ROUTERAI_LENGTH_RETRY_SUFFIX))
+        markers = ",".join("?" for _ in operations)
+        return self.core.access(lambda c: c.db.execute(
+            f"SELECT 1 FROM spend WHERE id IN ({markers})", operations).fetchone() is not None)
+
     def require_untouched_frame_review(self, prefix, attempt, last):
         # A local duplicate hold is only safe if nothing after this image
         # was sent. Historical content or spend isn't a local quality result.
-        following = []
-        for n in range(attempt, last + 1):
-            stage = f"{prefix}-attempt-{n}"
-            if n != attempt:
-                following.append(stage)
-            following.extend(f"{stage}-{check}" for check in IMAGE_CHECKS)
-        if has_request_marker(self, *following):
+        if self._has_frame_request_history(self._frame_review_steps(prefix, attempt, last)):
             raise CoreBlocked("image_repeated_frame_request_history")
-        operations = tuple(f"{self.article}/{step}{suffix}" for step in following
-                           for suffix in ("", ROUTERAI_LENGTH_RETRY_SUFFIX))
-        markers = ",".join("?" for _ in operations)
-        if self.core.access(lambda c: c.db.execute(
-                f"SELECT 1 FROM spend WHERE id IN ({markers})", operations).fetchone() is not None):
-            raise CoreBlocked("image_repeated_frame_request_history")
+
+    def skip_exact_sibling_review(self, prefix, attempt, last, sibling_slot, sibling):
+        """Keep an offline v3 duplicate decision stable across an interrupted correction."""
+        stage = f"{prefix}-attempt-{attempt}"
+        qas = f"{stage}-qas"
+        name = f"inputs/legends-exact-sibling-{stage}.json"
+        proof = json_bytes({
+            "schema": "zen-core/legends-exact-sibling-v1",
+            "operation": f"{self.article}/{qas}",
+            "siblingSlot": sibling_slot,
+            "originalSha256": sibling["original_sha256"],
+            "acceptedSha256": sibling["sha256"],
+        })
+        saved = self.read(name)
+        if saved is None:
+            if self.read(f"requests/{qas}.json") is not None or self.closed_without_response(qas):
+                return False  # Authenticate the old paid reply or use its existing loss handling.
+            self.require_untouched_frame_review(prefix, attempt, last)
+            self.save(name, proof)
+        else:
+            conflict = "image_repeated_frame_request_history"
+            if saved != proof:
+                raise CoreBlocked(conflict)
+            # A local rejection never had any visual verdict. A missing
+            # correction/compatibility reply cannot be bought to bridge a
+            # damaged restore that still has subsequent requests.
+            forbidden = [qas, stage + "-features-qas", stage + "-scene-review"]
+            no_correction = self.read(f"requests/{stage}-correction.json") is None
+            if no_correction:
+                forbidden.append(stage + "-retry-check")
+            if no_correction or self.read(f"requests/{stage}-retry-check.json") is None:
+                forbidden.extend((stage + "-revised-brief", stage + "-revised-brief-check"))
+                forbidden.extend(self._frame_review_steps(prefix, attempt + 1, last, include_draw=True))
+            if self._has_frame_request_history(forbidden):
+                raise CoreBlocked(conflict)
+        return True
 
     def stop_repeated_unreadable(self, stage, prefix, attempt):
         # Historical attempts with a complete downstream chain still replay
