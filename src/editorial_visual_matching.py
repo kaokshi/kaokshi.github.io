@@ -158,6 +158,21 @@ def load_model(kind):
 PIXEL_MODEL_LOCK = RLock()
 
 
+def validate_visual_result(scores, embedding, count):
+    """Only fresh model outputs: a finite score per prompt and a usable vector."""
+    def valid(values):
+        return (isinstance(values, list) and bool(values)
+                and all(type(x) in (float, int) and math.isfinite(x) for x in values))
+
+    try:
+        if valid(scores) and len(scores) == count and valid(embedding) and any(embedding):
+            return
+    except OverflowError:
+        pass
+    # Invalid model output is not evidence that the image needs replacement.
+    raise Blocked("visual_matcher_invalid_result")
+
+
 @timed("pixel_compare")
 def compare_pixels(kind, image, captions):
     import torch
@@ -171,11 +186,16 @@ def compare_pixels(kind, image, captions):
                           max_length=64, return_tensors="pt")
     with torch.inference_mode():
         result = model(**batch)
-        scores = result.logits_per_image[0]
-        if kind == "clip":
-            scores = scores / model.logit_scale.exp()
-        embedding = torch.nn.functional.normalize(result.image_embeds[0], dim=0).tolist()
-        return ([float(value) for value in scores.tolist()], embedding)
+        try:
+            scores = result.logits_per_image[0]
+            if kind == "clip":
+                scores = scores / model.logit_scale.exp()
+            scores = scores.tolist()
+            embedding = torch.nn.functional.normalize(result.image_embeds[0], dim=0).tolist()
+        except (ArithmeticError, AttributeError, IndexError, TypeError, ValueError):
+            raise Blocked("visual_matcher_invalid_result") from None
+        validate_visual_result(scores, embedding, len(captions))
+        return ([float(value) for value in scores], embedding)
 
 
 @timed("pixel_caption")
