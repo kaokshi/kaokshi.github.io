@@ -6,6 +6,7 @@ from decimal import Decimal, InvalidOperation
 from functools import partial
 import hashlib
 import io
+from itertools import product
 import json
 import math
 import os
@@ -3317,6 +3318,7 @@ def evaluate_channel(channel, spend, save, report, index, path, catalogue, prior
         replay_state = getattr(checkpoints, "editorial_replay_state", None)
         historical, prose_locked = replay_state() if replay_state else (set(), False)
         passing_replay = None
+        rejected_base = None
         latest_issues = issues
         pinned_replay = (0, revised, article, checks, audit) if selection and selection["attempt"] == 0 else None
         for attempt in range(edit_attempts + 1, 6):
@@ -3339,15 +3341,27 @@ def evaluate_channel(channel, spend, save, report, index, path, catalogue, prior
                 versions = editorial_review.LEGACY_FACT_CHECKERS
             else:
                 versions = (editorial_review.CURRENT_FACT_CHECKER,)
+            # Older edits could start from the last accepted base, newer ones
+            # from the rejected six-section draft plus its structural findings.
+            # Choose only by the next saved request, never by trying a model.
+            bases = ((revised, article, checks, issues),)
+            if rejected_base is not None:
+                bases = (*bases, rejected_base) if paid else (rejected_base,)
+                rejected_base = None
             matches = getattr(spend, "matches_saved_chat", None)
-            for version in versions:
+            if len(bases) > 1 and matches is None:
+                raise UnsafeToTest("paid_checkpoint_input_changed")
+            verify_base = len(bases) > 1 or (len(versions) > 1 and matches is not None)
+            for base, version in product(bases, versions):
+                text, story, _, findings = base
                 _, replay_facts = (editorial_review.fact_evidence_for_version(
-                    version, canonical(article), audit, records) if records else ([], []))
+                    version, canonical(story), audit, records) if records else ([], []))
                 prompt = ("Исправь только обнаруженные проблемы. Сохрани подтверждённые факты. "
                           + (EDITORIAL_PATCH_INSTRUCTION if patch_contract else "Верни всю статью. ")
                           + f"{correction_rules}\n{facts}\n"
-                          f"Проблемы: {issues + replay_facts}\nВерсия:\n{revised}" + title_requirement)
-                if len(versions) == 1 or matches is None or matches(operation, "edit", prompt, 8000):
+                          f"Проблемы: {findings + replay_facts}\nВерсия:\n{text}" + title_requirement)
+                if not verify_base or matches(operation, "edit", prompt, 8000):
+                    revised, article, checks, issues = base
                     break
             else:
                 raise UnsafeToTest("paid_checkpoint_input_changed")
@@ -3374,14 +3388,13 @@ def evaluate_channel(channel, spend, save, report, index, path, catalogue, prior
                                                      standard_cinema=cinema_review_contract, reader_headings=reader_headings)
             if digest(reviewed) == digest(revised) or len(candidate["sections"]) != 6 or candidate_checks["issues"]:
                 save(f"{channel}/audit-correction-{edit_attempts}-qa.json", json_bytes(candidate_checks))
-                # A rejected correction is still progress: it shows what the
-                # editor changed and which problems remain. Without it the next
-                # attempt receives the same text and the same remark, and the
-                # editor spends every attempt on the same mistake. An already
-                # paid attempt is left alone, so its exact replay is preserved.
-                if not paid and len(candidate["sections"]) == 6 and digest(reviewed) != digest(revised):
-                    revised, article, checks, issues = carry_correction(
-                        revised, article, checks, issues, reviewed, candidate, candidate_checks)
+                # A rejected draft can inform the next correction, not final approval.
+                if len(candidate["sections"]) == 6 and digest(reviewed) != digest(revised):
+                    carried = carry_correction(revised, article, checks, issues, reviewed, candidate, candidate_checks)
+                    if paid:
+                        rejected_base = carried
+                    else:
+                        revised, article, checks, issues = carried
                 continue
             require_review_input(findings, operation + "-qa" if paid else None)
             require_subscription(candidate, operation + "-qa")

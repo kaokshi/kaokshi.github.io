@@ -41,6 +41,9 @@ class ThreeChannelRegression(unittest.TestCase):
     def test_conflicting_patch_keys_stop_both_edit_paths_without_a_new_request(self):
         self.assertEqual(self.run_fixture("ambiguous-patch"), "ambiguous patches stopped")
 
+    def test_accepted_third_edit_replays_from_its_exact_original_or_rejected_base(self):
+        self.assertEqual(self.run_fixture("correction-base"), "correction bases verified")
+
     def test_ambiguous_image_verdict_never_confirms_or_rebuys_the_candidate(self):
         self.assertEqual(self.run_fixture("ambiguous-image"), "ambiguous image stopped")
 
@@ -467,6 +470,51 @@ def verify_ambiguous_patch():
                     assert frozen == (records, f.sent)
 
 
+def verify_correction_base():
+    from src.editorial_zen_executor import Pause, Session
+
+    def legacy(text, story, checks, issues, *unused):
+        return text, story, checks, issues
+
+    for channel, mode in (("cinema", "carried"), ("legends", "legacy"), ("science", "mismatch")):
+        f = Fixture()
+        original = "**" + NOUNS[channel].split()[1].title() + " на рассвете**"
+        rejected = "**Финал-крючок**"
+        corrected = original.replace("рассвете", "закате")
+        f.replies["editorial_and_image_plan"] = {**audit(channel), "issues": ["Уточнить первый подзаголовок."]}
+        f.replies["audit-correction-2"] = {"patches": [{"before": original, "after": rejected}]}
+        f.replies["audit-correction-3"] = {"patches": [
+            {"before": original if mode == "legacy" else rejected, "after": corrected}]}
+        f.replies["audit-correction-3-qa"] = audit(channel)
+        prefix = "articles/" + digest(f"{JOB}/{channel}/1") + "/"
+        with ExitStack() as stack:
+            f.install(stack)
+            # Stop after the selection is stored but before the stage is committed.
+            carry = legacy if mode == "legacy" else pipeline.carry_correction
+            with patch.object(pipeline, "carry_correction", carry), patch.object(
+                    Session, "approve_visual_plan", side_effect=Pause("fixture interrupted")):
+                f.run(channel, target="visual_plan")
+            assert json.loads(f.store.data[prefix + "inputs/editorial-selection.json"])["attempt"] == 3
+            if mode == "mismatch":
+                key = prefix + "requests/audit-correction-3.json"
+                saved = json.loads(f.store.data[key])
+                f.store.data[key] = pipeline.json_bytes({**saved, "fingerprint": "0" * 64})
+            frozen = {k: v for k, v in f.store.data.items() if "/requests/" in k or "/inputs/" in k}
+            sent = set(f.sent)
+            with patch.object(Session, "approve_visual_plan", side_effect=Pause("fixture verified")) as approve:
+                try:
+                    f.run(channel, target="visual_plan")
+                except (core.CoreBlocked, pipeline.UnsafeToTest) as exc:
+                    assert mode == "mismatch" and str(exc) == "paid_checkpoint_input_changed"
+                    approve.assert_not_called()
+                else:
+                    assert mode != "mismatch"
+                    approve.assert_called_once()
+                    assert corrected.strip("*") in approve.call_args.args[0]
+            assert f.sent == sent
+            assert all(f.store.data[k] == v for k, v in frozen.items())
+
+
 def verify_legends_verdict():
     channel = "legends"
     note = "Отсутствуют существенные проблемы, мешающие публикации в жанре художественной городской мистики."
@@ -521,6 +569,12 @@ if __name__ == "__main__":
     from src.editorial_zen_executor import MeteredRouter, execute
     from tests.test_editorial_cinema_sources import ONE, jpg, private_entry
     from tests.test_editorial_zen_executor import Store
+
+    if sys.argv[1:] == ["correction-base"]:
+        verify_correction_base()
+        assert not forbidden
+        print("correction bases verified")
+        sys.exit(0)
 
     if sys.argv[1:] == ["ambiguous-image"]:
         verify_ambiguous_image()
