@@ -1113,6 +1113,20 @@ class Session:
             raise CoreBlocked("image_review_reply_missing_after_dispatch")
         return True
 
+    def stop_repeated_unreadable(self, stage, prefix, attempt):
+        # Historical attempts with a complete downstream chain still replay
+        # through their individual fingerprint, eligibility and receipt checks.
+        following = (stage + "-correction", stage + "-retry-check", f"{prefix}-attempt-{attempt + 1}")
+        if all(self.read(f"requests/{step}.json") is not None for step in reversed(following)):
+            return False
+        # Never fill a partial historical chain with a new paid correction.
+        operations = tuple(f"{self.article}/{step}{suffix}" for step in following
+                           for suffix in ("", ROUTERAI_LENGTH_RETRY_SUFFIX))
+        if has_request_marker(self, *following) or self.core.access(lambda c: c.db.execute(
+                "SELECT 1 FROM spend WHERE id IN (?,?,?,?,?,?)", operations).fetchone() is not None):
+            raise CoreBlocked("image_attempt_artifact_integrity_failed")
+        return True
+
     @timed("account_control")
     def account_call(self, action, operation, outcome=None, *, lane=None, batch=None):
         if self.account is not None:

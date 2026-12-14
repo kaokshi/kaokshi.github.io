@@ -1646,6 +1646,7 @@ class ExecutorTest(unittest.TestCase):
         from src.editorial_length import length_policy
         from src.editorial_zen_executor import SEED_ROUTE
         from unittest.mock import Mock
+        from base64 import b64encode
 
         seen = []
 
@@ -1659,7 +1660,9 @@ class ExecutorTest(unittest.TestCase):
                 return {"data": {"endpoints": [{"tag": "seed", "country": "sg"}]}}
             if path == "/images":
                 seen.append("image")
-                return {"data": [{"b64_json": "YnJva2Vu"}], "usage": {"cost": "0.4"}}
+                # Different unreadable payloads keep the existing attempt limit.
+                raw = b64encode(f"broken-{len(seen)}".encode()).decode()
+                return {"data": [{"b64_json": raw}], "usage": {"cost": "0.4"}}
             self.assertEqual(path, "/chat/completions")
             text = body["messages"][-1]["content"]
             if "Локальная проверка" in text:
@@ -1695,6 +1698,28 @@ class ExecutorTest(unittest.TestCase):
                 self.assertNotIn("qwen", record)
                 self.assertIsNone(session.read(f"requests/{step}-qas.json"))
             self.assertFalse(session.registered_images)
+
+    def test_old_paid_continuation_requires_a_complete_chain_before_verified_replay(self):
+        session = Session(self.cloud, self.article)
+        for stage in ("plan", "draft", "edit", "visual_plan"):
+            session.pass_stage(stage)
+        prefix = "image-00"
+        attempt = prefix + "-attempt-2"
+
+        def check():
+            return session.stop_repeated_unreadable(attempt, prefix, 2)
+
+        self.assertTrue(check())
+        # A reservation without its receipt must not be mistaken for no work.
+        self.cloud.access(lambda c: c.reserve_call(
+            self.article + "/" + attempt + "-correction", self.article, "images", "required_check", 1),
+            change=True)
+        for step in (attempt + "-correction", attempt + "-retry-check", prefix + "-attempt-3"):
+            with self.assertRaisesRegex(CoreBlocked, "image_attempt_artifact_integrity_failed"):
+                check()
+            session.save(f"requests/{step}.json", b"legacy")
+        self.assertFalse(check())  # Eligibility to inspect all replies, not approval.
+        self.assertEqual(self.calls, [])
 
     def test_missing_pixels_preserve_old_qa_and_block_orphaned_or_truncated_payments(self):
         session = Session(self.cloud, self.article)

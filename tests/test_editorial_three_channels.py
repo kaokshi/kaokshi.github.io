@@ -420,6 +420,44 @@ class Fixture:
         assert all(self.store.data[k] == v for k, v in paid.items())
 
 
+def verify_repeat_unreadable():
+    # Two attempts at one scene return the same non-image. A corrected
+    # prompt cannot justify buying a third copy; the other six still finish.
+    channel = "legends"
+    prefix = "articles/" + digest(f"{JOB}/{channel}/1") + "/"
+    f = Fixture()
+    f.bad_score = False
+    f.raw[channel][1] = b"synthetic unreadable image"
+    f.replies["image-01-attempt-1-correction"] = {"fix": "Open door in the light."}
+    f.replies["image-01-attempt-1-retry-check"] = {"compatible": True}
+    with ExitStack() as stack:
+        f.install(stack)
+        for run in range(2):
+            try:
+                f.run(channel, target="images")
+            except core.CoreBlocked as exc:
+                assert str(exc) == "image_repeated_unreadable", str(exc)
+            else:
+                raise AssertionError("unreadable image accepted")
+            assert {stage for _, stage in f.sent if stage.startswith("image-01-")} == {
+                "image-01-attempt-1", "image-01-attempt-1-correction",
+                "image-01-attempt-1-retry-check", "image-01-attempt-2"}
+            assert {i for i in range(7) if prefix + f"accepted/{i}.json" in f.store.data} == {0, 2, 3, 4, 5, 6}
+            assert prefix + "delivery/manifest.json" not in f.store.data
+            for n in (1, 2):
+                path = prefix + f"legends/attempts/image-01-attempt-{n}"
+                assert f.store.data[path + ".jpeg"] == f.raw[channel][1]
+                suffix = "/" + path.removeprefix(prefix) + "-qa.json"
+                reports = [json.loads(data) for key, data in f.store.data.items()
+                           if key.startswith(prefix + "reports/") and key.endswith(suffix)]
+                assert len(reports) == 1 and reports[0]["status"] == "rejected"
+            evidence = {k: v for k, v in f.store.data.items() if k.startswith(prefix)}
+            if not run:
+                frozen = evidence, set(f.sent)
+            else:
+                assert frozen == (evidence, f.sent)
+
+
 def verify_ambiguous_image():
     for channel in CHANNELS:
         prefix = "articles/" + digest(f"{JOB}/{channel}/1") + "/"
@@ -784,6 +822,7 @@ if __name__ == "__main__":
     if sys.argv[1:] == ["ambiguous-image"]:
         verify_ambiguous_image()
         verify_partial_feature_decisions()
+        verify_repeat_unreadable()
         assert not forbidden
         print("ambiguous image stopped")
         sys.exit(0)
