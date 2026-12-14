@@ -138,7 +138,7 @@ def snapshots(stack, fixture):
     stack.enter_context(patch.object(fixture.store, "list", side_effect=listing))
 
 
-def rehearse(Fixture, Store, job, channels):
+def synthetic_setup(Fixture, Store, job, channels, scenario):
     """The only grant accepted here is this committed synthetic fixture."""
     from datetime import datetime, timezone
     from tests.test_editorial_zen_executor import Store as Memory
@@ -173,6 +173,11 @@ def rehearse(Fixture, Store, job, channels):
         f.bad_score = False
         f.install(stack)
         snapshots(stack, f)
+        return scenario(f, stack, scope, articles, review)
+
+
+def rehearse(Fixture, Store, job, channels):
+    def scenario(f, stack, scope, articles, review):
         provider = Provider(f, scope, channels)
         provider.truncate = ("legends", "article_visual_review")
         f.replies[review] = {"passed": True, "issues": [], "best_cover_slot": 0}
@@ -193,6 +198,8 @@ def rehearse(Fixture, Store, job, channels):
                 "parallelReaders": len(provider.readers), "simulatedCharges": count,
                 "authorizedReviewRetries": provider.closed.count(articles["legends"] + "/" + review),
                 "newCallsOnResume": provider.calls - count}
+
+    return synthetic_setup(Fixture, Store, job, channels, scenario)
 
 
 def verify_batches(Fixture, job, channels):
