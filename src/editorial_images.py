@@ -103,7 +103,13 @@ def commons_photos(query, *, private_review=False, discovery_cache=None):
         except commons.InvalidResponse:
             raise ProviderError("invalid_commons_response") from None
         discovery_cache[query] = hits["candidates"]
-    for row in discovery_cache[query]:
+    rows = discovery_cache[query]
+    matched = [row for row in rows if commons.matching_primary(row)]
+    if rows and not matched:
+        # Conflicting source metadata is not evidence that the query was
+        # wrong. Never turn it into a reason to buy a new visual plan.
+        raise ProviderError("invalid_commons_response")
+    for row in matched:
         meta = " ".join(row[k] for k in ("title", "description", "categories"))
         terms = row["license_url"].replace("http://", "https://").removesuffix("/deed.en")
         verified = (row["license_claimed"] in LICENSES
@@ -120,7 +126,7 @@ def commons_photos(query, *, private_review=False, discovery_cache=None):
                "license": row["license_claimed"], "license_url": terms,
                "attribution": row["attribution"] or row["artist"],
                "description": row["title"] + ": " + row["description"],
-               "original_asset_url": row["original_asset_url"], "domains": COMMONS}
+               "original_asset_url": commons.compatible_original(row), "domains": COMMONS}
 
 
 def nasa_photos(query):
