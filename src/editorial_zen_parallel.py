@@ -33,6 +33,7 @@ LOCAL_FAILURES = frozenset({
 # Only article-local source failures on a durably blocked plan. An exception
 # string alone never proves that the ledger, controls and other lanes are safe.
 SOURCE_HOLDS = {
+    "movie_original_title_conflict": "cinema",
     "cinema_review_title_outside_excerpt": "cinema",
     "cinema_review_excerpt_duplicate": "cinema",
     "cinema_review_source_depth_missing": "cinema",
@@ -420,6 +421,28 @@ class _Lane:
         following = STAGES[STAGES.index(target) + 1:]
         require(stage == (following[0] if following else None), "batch_stage_not_completed")
 
+    def verify_title_hold(self, article, step):
+        # A rejected original title is not a request for a different movie.
+        # Isolate only a durably blocked, paid first plan. Read its immutable
+        # reply outside the DB transaction and recheck the same state after.
+        def snapshot(c):
+            require(select_stage(c, article) == step)
+            stages = c.check_stage(article, "plan")
+            state = decode_evidence(stages["plan"])
+            require(set(stages) == {"plan"} and state.get("status") == "blocked"
+                    and state.get("reason") == "movie_original_title_conflict")
+            rows = list(c.db.execute("SELECT id,stage,actual,main,reserve,day FROM spend WHERE article=?",
+                                     (article,)))
+            require(len(rows) == 1)
+            op, phase, actual, main, reserve, day = rows[0]
+            require(op == article + "/plan" and phase == "plan" and day == self.batch.approval.day
+                    and actual is not None and 0 < amount(actual) == amount(main) and not amount(reserve))
+            return stages["plan"], (op, actual)
+
+        before = self.access(snapshot)
+        self.store.verify_history(article, [before[1]])
+        require(self.access(snapshot) == before)
+
     def dispatch(self, article):
         try:
             return dispatch_one(self, article, self.batch.token, guard=self.guard, execute=self.attempt)
@@ -459,6 +482,8 @@ class _Lane:
                                     and state.get("modeRevision") == self.revision and state.get("status") == "blocked"
                                     and not any((self.pending, self.owns_payer, self.claimed, self.armed, self.sent)),
                                     "batch_recovery_required")
+                            if reason == "movie_original_title_conflict":
+                                self.verify_title_hold(article, step)
                             return reason
                         require(reason in LOCAL_FAILURES, "batch_recovery_required")
                         return reason
