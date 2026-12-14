@@ -2321,6 +2321,33 @@ def illustrate(spend, save, report, channel, article, title, visual, scenes, ind
     return rows, previews, failed
 
 
+def cover_review_prompt(article, title, visual, *, aligned):
+    if aligned:
+        sections = article["sections"]
+        slots = "; ".join(f"{slot}: {row['heading']}" for slot, row in enumerate(sections, 1))
+        return (
+            "Сверь контактный лист слева направо и сверху вниз. "
+            f"Слот 0 — обложка. Это лучший кадр для статьи «{title}»? "
+            f"Остальные слоты по разделам: {slots}. "
+            f"Проверь смысл, повторы, постоянство героев и цельность стиля ({visual}). "
+            "Смена места и времени по сюжету допустима. В научпопе можно сочетать фото, схемы и рисунки. "
+            "Верни только объект JSON: passed (boolean), "
+            f"best_cover_slot (целое от 0 до {len(sections)}), issues (массив строк)."
+        )
+    # Existing request fingerprints include this exact wording, even its split sentence.
+    return (
+        "Рассмотри контактный лист: порядок слева направо и сверху вниз, начиная с 0. "
+        "Слот 0 — задуманная обложка, слоты 1–6 — иллюстрации разделов. Проверь согласованность "
+        "повторяющихся героев, цельность стиля, отсутствие повторов и что слот 0 — сильнейшая "
+        "Не требуй одну локацию: смена места и времени по сюжету допустима. "
+        "Для научпопа фото, программная схема и художественная иллюстрация закономерно различаются. "
+        "Сверяй смысл со списком разделов по порядку. "
+        f"Разделы: {[row['heading'] for row in article['sections']]}. "
+        f"обложка именно этой статьи. Тема {title}. Стиль {visual}. "
+        'Верни JSON {"passed":boolean,"best_cover_slot":целое число,"issues":[строки]}.'
+    )
+
+
 def contact_sheet(previews, *, numbered=False):
     from PIL import Image, ImageDraw
 
@@ -2442,6 +2469,24 @@ def resolve_cinema_plan(plan, options):
         # becomes the safest one, a spoiler-free review (owner decision 2026-11-29).
         plan = {**plan, "format": "review", "spoilers": False}
     return plan
+
+
+def pinned_cover_brief(checkpoints):
+    """Only start the aligned cover review on new v3 orders, before any paid work."""
+    if checkpoints is None or active_policy() != "v3":
+        return False
+    key = "inputs/cover-review-contract.json"
+    expected = json_bytes({"schema": "zen-core/cover-review-v1"})
+    saved = checkpoints.read(key)
+    if saved is not None:
+        if saved != expected:
+            raise UnsafeToTest("cover_review_contract_invalid")
+        return True
+    if checkpoints.next_stage != "plan" or has_request_marker(
+            checkpoints, "plan", "draft", "edit", "editorial_and_image_plan", "article_visual_review"):
+        return False
+    checkpoints.save(key, expected)
+    return True
 
 
 def pinned_editorial_patch_contract(checkpoints):
@@ -2949,6 +2994,7 @@ def evaluate_channel(channel, spend, save, report, index, path, catalogue, prior
                          if channel in SCIENCE_CHANNELS and not resume else None)
     strict_title_contract = pinned_title_contract(checkpoints)
     patch_contract = pinned_editorial_patch_contract(checkpoints) if checkpoints and not resume else 0
+    aligned_cover = False if resume else pinned_cover_brief(checkpoints)
     cinema_review_contract = channel in CINEMA_CHANNELS and strict_title_contract
     if (channel in CINEMA_CHANNELS and checkpoints and not strict_title_contract and
             (cinema_source_version(checkpoints) or checkpoints.read(CINEMA_REVIEW_OPTIONS) is not None)):
@@ -3784,17 +3830,9 @@ def evaluate_channel(channel, spend, save, report, index, path, catalogue, prior
     report["stage"] = channel + "/article_visual_review"
     if checkpoints:
         checkpoints.preflight_visual_review(rows)
-    review = object_response(spend.chat(channel, "article_visual_review", "brain", (
-        "Рассмотри контактный лист: порядок слева направо и сверху вниз, начиная с 0. "
-        "Слот 0 — задуманная обложка, слоты 1–6 — иллюстрации разделов. Проверь согласованность "
-        "повторяющихся героев, цельность стиля, отсутствие повторов и что слот 0 — сильнейшая "
-        "Не требуй одну локацию: смена места и времени по сюжету допустима. "
-        "Для научпопа фото, программная схема и художественная иллюстрация закономерно различаются. "
-        "Сверяй смысл со списком разделов по порядку. "
-        f"Разделы: {[row['heading'] for row in article['sections']]}. "
-        f"обложка именно этой статьи. Тема {title}. Стиль {visual}. "
-        'Верни JSON {"passed":boolean,"best_cover_slot":целое число,"issues":[строки]}.'
-    ), 1000, pictures=(contact_sheet(previews),), reserve=other_images * spend.image_price))
+    prompt = cover_review_prompt(article, title, visual, aligned=aligned_cover)
+    review = object_response(spend.chat(channel, "article_visual_review", "brain", prompt, 1000,
+                                        pictures=(contact_sheet(previews),), reserve=other_images * spend.image_price))
     good = (review.get("passed") is True and review.get("issues") == []
             and type(review.get("best_cover_slot")) is int and review["best_cover_slot"] == 0)
     ordered_review = None

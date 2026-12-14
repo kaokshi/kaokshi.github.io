@@ -218,6 +218,48 @@ class TwoArticleTest(unittest.TestCase):
         with self.assertRaisesRegex(two.UnsafeToTest, "editorial_patch_invalid"):
             two.apply_editorial_patches(text, '{"patches":[]}')
 
+    def test_cover_review_maps_each_heading_to_its_slot_without_changing_old_prompts(self):
+        article = {"sections": [{"heading": f"Section {i}"} for i in range(1, 7)]}
+        old = two.cover_review_prompt(article, "Title", "Style", aligned=False)
+        self.assertEqual(two.digest(old), "7c6d8cb21765eab424c167c4e06040ae546473fc415f22f7e8ca7be8aa20477e")
+        prompt = two.cover_review_prompt(article, "Title", "Style", aligned=True)
+        self.assertNotIn("сильнейшая Не требуй", prompt)
+        self.assertIn("Слот 0 — обложка. Это лучший кадр для статьи «Title»?", prompt)
+        self.assertIn("; ".join(f"{i}: Section {i}" for i in range(1, 7)), prompt)
+        self.assertIn("best_cover_slot (целое от 0 до 6)", prompt)
+        self.assertLess(len(prompt.encode()), len(old.encode()))
+
+    def test_cover_review_contract_only_starts_on_unpaid_v3_plans_and_replays_unchanged(self):
+        key = "inputs/cover-review-contract.json"
+        stored = {}
+        checkpoint = Mock(next_stage="plan")
+        checkpoint.read.side_effect = stored.get
+        checkpoint.save.side_effect = stored.__setitem__
+        for policy in ("v1", "v2"):
+            with length_policy(policy):
+                self.assertFalse(two.pinned_cover_brief(checkpoint))
+        with length_policy("v3"):
+            self.assertFalse(two.pinned_cover_brief(None))
+            for step in ("plan", "draft-length-retry.claudy-settlement", "edit.generation",
+                         "editorial_and_image_plan", "article_visual_review.claudy-before"):
+                stored.clear()
+                stored[f"requests/{step}.json"] = b"historical evidence"
+                self.assertFalse(two.pinned_cover_brief(checkpoint))
+            stored.clear()
+            checkpoint.next_stage = "images"
+            self.assertFalse(two.pinned_cover_brief(checkpoint))
+            checkpoint.save.assert_not_called()
+            checkpoint.next_stage = "plan"
+            self.assertTrue(two.pinned_cover_brief(checkpoint))
+            stored["requests/plan.json"] = b"paid"
+            checkpoint.next_stage = "qa"
+            self.assertTrue(two.pinned_cover_brief(checkpoint))
+            checkpoint.save.assert_called_once_with(key, two.json_bytes({"schema": "zen-core/cover-review-v1"}))
+            stored[key] = b"invalid"
+            with self.assertRaisesRegex(two.UnsafeToTest, "cover_review_contract_invalid"):
+                two.pinned_cover_brief(checkpoint)
+            checkpoint.save.assert_called_once()
+
     def test_editorial_patch_contract_keeps_paid_legacy_plans(self):
         stored = {}
         checkpoint = Mock()
