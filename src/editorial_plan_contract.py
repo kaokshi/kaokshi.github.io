@@ -20,6 +20,22 @@ LEGENDS_VISUAL_REASON = "editorial_field_invalid_style"
 LEGENDS_PLAN_REASON = "editorial_field_invalid_assignment"
 
 
+def checkpoint_record(raw, reason, *, kind=dict):
+    def unique_fields(pairs):
+        record = dict(pairs)
+        if len(record) != len(pairs):
+            raise ValueError("duplicate_field")
+        return record
+
+    try:
+        record = json.loads(raw, object_pairs_hook=unique_fields)
+    except (ValueError, TypeError, RecursionError):
+        raise CoreBlocked(reason) from None
+    if not isinstance(record, kind):
+        raise CoreBlocked(reason)
+    return record
+
+
 def has_request_marker(checkpoints, *stages):
     """A provider dispatch without a durable reply still freezes its inputs."""
     stages = stages or ("plan", "draft", "edit", "editorial_and_image_plan")

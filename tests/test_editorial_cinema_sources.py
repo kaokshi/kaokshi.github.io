@@ -1470,6 +1470,56 @@ class CinemaSourcesTest(unittest.TestCase):
             self.assertEqual(list(registry), [TWO["qid"]])
             self.assertEqual(registry[TWO["qid"]]["stills"], second["stills"])
 
+    def test_saved_review_and_correction_are_subsets_of_the_verified_film_list(self):
+        from src.editorial_routerai_two_articles import CINEMA_CONTRACT, CINEMA_REVIEW_OPTIONS, json_bytes
+        from src.editorial_zen_core import CoreBlocked
+
+        third = film("Q60000003", "Third fixture", 2023)
+        registry = {row["qid"]: private_entry(row)[0] for row in (ONE, TWO, third)}
+        first, second, last = [{k: v for k, v in row.items() if k != "stills"} for row in (ONE, TWO, third)]
+        second["reviewSources"] = ["https://example.invalid/saved"]
+        full = json_bytes([second, first, last])
+        good = json_bytes([second])
+        reply = json.dumps({"source_topic": first["title"], "title": "Synthetic", "assignment": "A film review."})
+        invalid = [b"{", b"null", b"[]", json_bytes(second), json_bytes([second, second]),
+                   good.replace(b'"qid":', b'"qid":"Q5","qid":', 1),
+                   json_bytes([{**second, "qid": "Q5"}]), json_bytes([{**second, "title": "Another film"}]),
+                   json_bytes([{**second, "year": float(second["year"])}]),
+                   json_bytes([{**second, "reviewSources": "mixed"}]), json_bytes([{**second, "extra": True}]),
+                   json_bytes([last, second])]
+        for correction in (False, True):
+            cases = invalid.copy()
+            if correction:
+                cases.extend([json_bytes([first]), json_bytes([{**second, "reviewSources": ["https://example.invalid/new"]}])])
+            for index, raw in enumerate([good, *cases]):
+                with self.subTest(correction=correction, index=index):
+                    session = executor(Store())
+                    session.cinema_registry = Mock(return_value=registry)
+                    session.save(CINEMA_CONTRACT, json_bytes({"schema": "zen-core/cinema-review-source-v3"}))
+                    session.save("inputs/title-audit-contract.json", json_bytes({"schema": "zen-core/title-audit-contract-v1"}))
+                    session.save("requests/plan.json", b"synthetic")
+                    session.save(CINEMA_REVIEW_OPTIONS, full if correction else raw)
+                    key = "inputs/cinema-correction-options.json" if correction else CINEMA_REVIEW_OPTIONS
+                    if correction:
+                        session.save(key, raw)
+                    spend = Mock(image_price=0)
+                    spend.chat.side_effect = [reply, ReachedPlan()] if correction else [ReachedPlan()]
+                    with (patch("src.editorial_routerai_two_articles.cinema_options_with_headroom",
+                                side_effect=AssertionError("ranking")),
+                          patch("src.editorial_routerai_two_articles.review_source_urls",
+                                side_effect=AssertionError("lookup"))):
+                        if index:
+                            reason = "cinema_correction_options_invalid" if correction else "cinema_review_options_invalid"
+                            with self.assertRaisesRegex((CoreBlocked, UnsafeToTest), reason):
+                                plan(session, spend)
+                            self.assertEqual(spend.chat.call_count, int(correction))
+                        else:
+                            with self.assertRaises(ReachedPlan):
+                                plan(session, spend)
+                            self.assertEqual(spend.chat.call_count, 1 + int(correction))
+                            self.assertIn("https://example.invalid/saved", spend.chat.call_args.args[3])
+                    self.assertEqual(session.read(key), raw)
+
     def test_paid_replays_never_change_candidates_or_rebuild_a_missing_snapshot(self):
         from src.editorial_zen_core import CoreBlocked
 
