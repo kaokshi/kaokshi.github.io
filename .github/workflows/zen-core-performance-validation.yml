@@ -1,39 +1,314 @@
-name: One private optimized Sunburst performance validation
+name: Count existing private proposals without inference
 on:
   push:
-    branches: [main]
-    paths:
-      - '.github/workflows/zen-core-performance-validation.yml'
-  schedule:
-    - cron: '11,26,41,56 * * * *'
-  workflow_dispatch:
-    inputs:
-      confirm:
-        description: Confirm one separate paid legends article within existing owner budget
-        type: boolean
-        required: true
-        default: false
+    branches: ['dot/routerai-saved-scope-readonly-20261214']
+    paths: ['.github/workflows/zen-core-performance-validation.yml']
 permissions:
   contents: read
-  actions: write
-concurrency:
-  group: zen-core-scoped-chat-order
-  cancel-in-progress: false
 jobs:
-  order:
-    if: github.repository == 'kaokshi/kaokshi.github.io' && github.ref == 'refs/heads/main' && github.run_attempt == 1 && ((github.event_name == 'workflow_dispatch' && inputs.confirm) || (github.event_name == 'schedule' && vars.ZEN_CHAT_RESUME_ENABLED == 'true'))
+  audit:
+    if: >-
+      github.repository == 'kaokshi/kaokshi.github.io' &&
+      github.ref == 'refs/heads/dot/routerai-saved-scope-readonly-20261214' &&
+      github.actor == 'kaokshi' && github.triggering_actor == 'kaokshi' &&
+      github.run_attempt == 1 && github.event_name == 'push' &&
+      github.event.before == '4751e14b02e2a0b8ef5d3bc7fc228fe13710abdc' &&
+      github.event.after == github.sha && github.event.forced == false &&
+      github.event.created == false && github.event.deleted == false &&
+      github.event.head_commit.message == 'Count verified unused private proposals once'
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 3
     steps:
       - uses: actions/checkout@v4
         with:
+          ref: 4751e14b02e2a0b8ef5d3bc7fc228fe13710abdc
           persist-credentials: false
-      - env:
+      - name: Read exact proposal scope and preflight metadata only
+        env:
+          ROUTERAI_API_KEY: ${{ secrets.ROUTERAI_API_KEY }}
           EDITORIAL_PRIVATE_TOKEN: ${{ secrets.EDITORIAL_PRIVATE_TOKEN }}
           ZEN_CORE_INTAKE_SECRET: ${{ secrets.ZEN_CORE_INTAKE_SECRET }}
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_OWNER_ID: ${{ secrets.TELEGRAM_OWNER_ID }}
-          ROUTERAI_API_KEY: ${{ secrets.ROUTERAI_API_KEY }}
-          ZEN_CHAT_DISPATCH_TOKEN: ${{ github.token }}
-          ZEN_PROFILE_SCHEDULED: ${{ github.event_name != 'workflow_dispatch' }}
-        run: python -u telegram-control/performance_validation.py
+        run: |
+          python -I -B - <<'PY'
+          import json, math, os, re, sys, time
+
+
+          def scope_counts(call):
+              # AgentHandler.view reports applicationState from durable job existence;
+              # no generation, application, ledger, scheduling or dispatch route.
+              data = call("/api/core/agent", {})
+              rows = data.get("messages") if type(data) is dict else None
+              if type(rows) is not list or len(rows) > 30:
+                  raise ValueError
+              numbers = {"verified_unused_pair": 0, "verified_unused_cinema": 0,
+                         "verified_unused_science": 0, "unverified_matching": 0, "unreadable_rows": 0}
+              seen = set()
+              for m in rows:
+                  if not isinstance(m, dict) or not isinstance(m.get("id"), str) or not m["id"]:
+                      numbers["unreadable_rows"] += 1
+                      continue
+                  if m["id"] in seen:
+                      raise ValueError
+                  seen.add(m["id"])
+                  if m.get("job") is None or m.get("applicationState") == "saved":
+                      continue
+                  job = m["job"]
+                  if not isinstance(job, dict) or type(job.get("items")) is not list or "day" not in job:
+                      numbers["unreadable_rows"] += 1
+                      continue
+                  if job["day"] is not None:
+                      continue
+                  items = job["items"]
+                  if any(not isinstance(r,dict) or set(r) != {"channel","count"} or
+                         type(r["count"]) is not int or type(r["channel"]) is not str for r in items):
+                      numbers["unreadable_rows"] += 1
+                      continue
+                  names = sorted((r["channel"], r["count"]) for r in items)
+                  if names == [("cinema",1),("science",1)]:
+                      kind = "pair"
+                  elif names in ([("cinema",1)], [("science",1)]):
+                      kind = names[0][0]
+                  else:
+                      continue
+                  if (m.get("status") == "complete" and m.get("proposal") is None
+                          and m.get("applicationState") is None and m.get("applicationJobId") is None
+                          and m.get("costVerified") is True and type(m.get("cost")) in (int,float)
+                          and math.isfinite(m["cost"]) and m["cost"] >= 0
+                          and re.fullmatch(r"[0-9a-f-]{36}", m["id"])
+                          and set(job) == {"items","day","instructions"}):
+                      numbers["verified_unused_" + kind] += 1
+                  else:
+                      numbers["unverified_matching"] += 1
+              return numbers
+
+
+
+          from decimal import Decimal, localcontext
+          import os, sys, json, re, urllib.request
+          from time import time
+          from pathlib import Path
+          sys.path[:0] = [os.path.join(os.getcwd(), "telegram-control"), os.getcwd()]
+          from chat_order import QUESTIONS, ENDPOINT, owner_request
+          from settings_client import owner_budget
+          from src.editorial_memory import digest
+          from src.editorial_zen_cloud import GitHubStore, CloudCore, STATE
+          from src.editorial_zen_core import amount, CoreBlocked
+          from src.editorial_zen_chat_mailbox import bridge_read, read_data
+
+          NONCE = "e4ecfc46-cf44-4970-9659-03d92f4abae8"
+          JOB = "agent:" + NONCE
+          ARTICLE = JOB + "/legends/1"
+          ROOT = "private-tests/" + NONCE + "/"
+          PREFIX = "articles/" + digest(ARTICLE) + "/"
+          QUESTION = QUESTIONS["legends"].format(count=1, articles="одну новую оригинальную статью")
+
+          def need(ok, reason):
+              if not ok:
+                  raise CoreBlocked("scope_" + reason)
+          def exact_plan(plan):
+              return (isinstance(plan, dict) and set(plan) == {"items", "day", "instructions"} and
+                      plan["items"] == [{"channel": "legends", "count": 1}] and
+                      type(plan["items"][0]["count"]) is int and plan["day"] is None and
+                      type(plan["instructions"]) is str and len(plan["instructions"]) <= 1000)
+
+
+          def account_clear(secret):
+              status = bridge_read(secret, "account")
+              observed = status.get("observedAt")
+              need(status.get("schema") == "zen-core/account-status-v1"
+                   and type(observed) is int and -5000 <= int(time()*1000)-observed <= 30000
+                   and status.get("executionEnabled") is True
+                   and all(status[k] is None for k in ("production", "chat", "claudyEditorial"))
+                   and status["productionLanes"] == dict.fromkeys(("legends", "science", "cinema")), "held")
+
+
+          def clean(c, *, existing_ok=False):
+              if not existing_ok:
+                  need(not c.db.execute("SELECT 1 FROM jobs WHERE id=?", (JOB,)).fetchone(), "already_present")
+              for name in ("stages", "spend", "images", "approvals", "prose", "titles", "recovery_attempts"):
+                  need(not c.db.execute("SELECT 1 FROM " + name + " WHERE article GLOB ?", (JOB+"/*",)).fetchone(),
+                       "prior_activity")
+              need(not c.db.execute("SELECT 1 FROM stage_intents WHERE job=?", (JOB,)).fetchone(), "stage_intent")
+              need(not c.db.execute("SELECT 1 FROM spend WHERE id GLOB ?", (JOB+"/*",)).fetchone(), "prior_activity")
+
+
+          class Blocked(Exception):
+              pass
+
+
+          def require(ok):
+              if not ok:
+                  raise Blocked
+
+
+          def unique(pairs):
+              obj = dict(pairs)
+              require(len(obj) == len(pairs))
+              return obj
+
+
+          class NoRedirect(urllib.request.HTTPRedirectHandler):
+              def redirect_request(self, *args, **kwargs):
+                  return None
+
+
+          def provider_number(value):
+              # Both endpoints specify JSON numbers in RUB. Reject booleans, coercions,
+              # NaN, infinity or precision beyond our validated decimal context.
+              require(type(value) is Decimal and value.is_finite() and
+                      -28 <= value.as_tuple().exponent <= 16 and value.adjusted() <= 16)
+              return value
+
+
+          def diagnose_funds(key, opener, out):
+              require(isinstance(key, str) and not key.startswith("rmcp_")
+                      and re.fullmatch("[!-~]{8,512}", key))
+
+              def read(path):
+                  require(path in ("key", "credits"))
+                  request = urllib.request.Request(
+                      "https://routerai.ru/api/v1/" + path,
+                      headers={"Authorization": "Bearer " + key, "Accept": "application/json",
+                               "Cache-Control": "no-store"}, method="GET")
+                  with opener.open(request, timeout=15) as response:
+                      require(response.status == 200 and
+                              response.headers.get("Content-Type", "").split(";")[0].strip().lower() == "application/json")
+                      raw = response.read(65537)
+                  require(len(raw) <= 65536)
+                  doc = json.loads(raw, parse_float=Decimal, parse_int=Decimal, object_pairs_hook=unique,
+                                   parse_constant=lambda _: require(False))
+                  require(isinstance(doc, dict) and "error" not in doc and isinstance(doc.get("data"), dict))
+                  out[path + "_read"] = "ok"
+                  return doc["data"]
+
+              # router-ai/bb-plugin-routerai src/routerai/api.ts, RouterAiKeyInfo.
+              # null for BOTH members (not a missing field) denotes a key with no limit.
+              info = read("key")
+              credit = read("credits")
+              def hint(obj, name):
+                  if name not in obj: return "missing"
+                  v = obj[name]
+                  if v is None: return "null"
+                  if isinstance(v, str):
+                      return "numeric_text" if re.fullmatch(r"-?[0-9]+(?:\.[0-9]+)?", v) else "text"
+                  if type(v) is Decimal:
+                      return "number" if v.is_finite() and v >= 0 else "negative_or_bad"
+                  return "other"
+              for field in ("usage", "limit", "limit_remaining"):
+                  out["key_" + field] = hint(info, field)
+              out["key_reset"] = "recognized" if info.get("limit_reset") in (None,"daily","weekly","monthly") and "limit_reset" in info else "missing" if "limit_reset" not in info else "other"
+              out["key_enabled"] = info.get("disabled") is False
+              out["credits_type"] = hint(credit,"credits")
+              out["alt_credits_type"] = hint(credit,"total_credits")
+              out["key_usable_remaining"] = out["key_enabled"] and out["key_limit_remaining"] == "number" and info["limit_remaining"] >= Decimal(150)
+              require(info.get("disabled") is False)
+              usage = provider_number(info["usage"])
+              require(usage >= 0 and info["limit_reset"] in (None, "daily", "weekly", "monthly"))
+              limit, remaining = info["limit"], info["limit_remaining"]
+              if limit is None and remaining is None:
+                  mode, ceiling = "no_key_limit", None
+              else:
+                  limit, remaining = provider_number(limit), provider_number(remaining)
+                  require(limit >= 0 and 0 <= remaining <= limit)
+                  with localcontext() as ctx:
+                      ctx.prec = 64
+                      calculated = max(Decimal(0), limit - usage)
+                      # Never add a cent or give the benefit of a rounded-up remainder.
+                      out["usage_relation"] = "aligned" if abs(calculated - remaining) <= Decimal("0.01") else "reported_lower" if remaining < calculated else "reported_higher"
+                      require(abs(calculated - remaining) <= Decimal("0.01"))
+                      ceiling = min(calculated, remaining)
+                  mode = "limited"
+              credits = provider_number(credit["credits"])
+              funds = credits if ceiling is None else min(credits, ceiling)
+              return mode, max(Decimal(0), funds)
+
+
+
+          def examine(store, secret, token, owner, opener):
+              out = {}
+              def observe(name, fn):
+                  try:
+                      result = fn()
+                  except Exception as exc:
+                      out[name] = {KeyError:"field_missing", TypeError:"field_type", ValueError:"format",
+                                   Blocked:"strict_key_parser", CoreBlocked:"control_guard"}.get(type(exc),"unavailable")
+                      return
+                  out[name] = "ok"
+                  return result
+
+              def marker_free():
+                  for k in ("apply-claim","applied","execute-claim","verified"):
+                      need(store.read(ROOT+k+".json") == (None,None),"claimed")
+              observe("no_scope_claim", marker_free)
+              observe("no_prior_assets",lambda:need(not store.list(PREFIX,require_complete=True),"assets"))
+              observe("account_clear",lambda:account_clear(secret))
+              policy = observe("owner_budget",lambda:owner_budget(ENDPOINT,secret))
+              budget = observe("ledger_budget",lambda:read_data(store,"get_budget",secret))
+              if budget is not None:
+                  def budget_ok():
+                      b = budget["budget"]
+                      need(all(b[k] is False for k in ("overrun","rollingOverrun","unsettledRequest"))
+                           and amount(b["mainDailyRub"]) == amount(policy)
+                           and min(amount(b["mainRemainingRub"]),amount(b["rollingRemainingRub"])) > 0,"budget")
+                      for k in ("day","rollingBoundedUncertainRub"):
+                          need(k in b, "budget")
+                  observe("budget_clear",budget_ok)
+                  observe("ledger_clean",lambda:CloudCore(store).access(clean, expected_revision=budget["ledgerRevision"]))
+              def route():
+                  s = read_data(store,"get_models",secret)
+                  need(s.get("policyMatches") is True and s.get("catalogueVerified") is True
+                       and s["requested"] == s["executorSnapshot"] and not s["requested"].get("providers")
+                       and s.get("publicationAuthorized") is False and s.get("rssEnabled") is False, "models")
+              observe("model_guard",route)
+              result = observe("strict_key_balance",lambda:diagnose_funds(token,opener,out))
+              if result is not None and budget is not None:
+                  observe("balance_after_pending", lambda:need(result[1] > amount(budget["budget"]["rollingBoundedUncertainRub"]), "funds"))
+              jobs = observe("owner_jobs",lambda:owner("/api/core/jobs",{}))
+              if jobs is not None:
+                  def owner_state():
+                      r = jobs["readiness"]
+                      out["autonomous"] = jobs.get("requestedMode") == "autonomous" and jobs.get("stopped") is False
+                      out["scope_already_saved"] = any(j["id"]==JOB for j in jobs["jobs"])
+                      out["worker_publication_off"] = r.get("publicationEnabled") is False and r.get("projectLaunched") is False
+                      out["worker_config"] = r.get("verified") is True and r.get("privateExecutionConfigured") is True
+                      out["worker_budget_ok"] = r.get("budgetConflict") is False
+                  observe("owner_state",owner_state)
+              view = observe("owner_agent", lambda:owner("/api/core/agent",{}))
+              if view is not None:
+                  counts = observe("counts",lambda:scope_counts(lambda p,b:view))
+                  if counts is not None:
+                      out.update(counts)
+                  def proposal():
+                      out["chat_route"] = (view.get("provider") == "routerai" and view.get("independentBalance") is False
+                                           and view.get("chargeHold") is False and view.get("productionHold") is False
+                                           and view.get("model") == "anthropic/claude-sonnet-5.5")
+                      matches = [m for m in view["messages"] if m.get("id")==NONCE]
+                      out["exact_present"] = len(matches)==1
+                      if len(matches)!=1: return
+                      m = matches[0]
+                      out["exact_prompt_matches"] = m.get("text") == QUESTION
+                      out["exact_complete"] = m.get("status")=="complete" and m.get("costVerified") is True
+                      out["exact_unused"] = m.get("applicationState") is None and m.get("applicationJobId") is None
+                      out["exact_scope"] = m.get("proposal") is None and exact_plan(m.get("job"))
+                      out["exact_reserved_field"] = type(m.get("reserved")) in (int,float)
+                      out["exact_receipt"] = (out["exact_reserved_field"] and type(m.get("cost")) in (int,float)
+                                              and 0<=m["cost"]<=m["reserved"]<=15)
+                  observe("exact_proposal",proposal)
+              return out
+
+
+          if __name__ == "__main__":
+              try:
+                  if not 1797230580 <= time() < 1797234300:
+                      raise ValueError
+                  store = GitHubStore(os.environ["EDITORIAL_PRIVATE_TOKEN"])
+                  call = owner_request(os.environ.pop("TELEGRAM_BOT_TOKEN"),os.environ.pop("TELEGRAM_OWNER_ID"))
+                  result = examine(store, os.environ["ZEN_CORE_INTAKE_SECRET"], os.environ["ROUTERAI_API_KEY"],
+                                   call,urllib.request.build_opener(NoRedirect))
+              except Exception:
+                  print("scope_read=unverified")
+                  raise SystemExit(1)
+              print("scope_read=" + json.dumps(result,sort_keys=True))
+          PY
