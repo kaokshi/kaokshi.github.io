@@ -133,7 +133,8 @@ class StorageTests(unittest.TestCase):
         from src.editorial_review import canonical
 
         from src.editorial_zen_cloud import CloudCore
-        from src.editorial_zen_executor import Session
+        from src.editorial_ai_check import MODEL_A
+        from src.editorial_zen_executor import Session, json_bytes
         from tests.test_editorial_zen_executor import Store
 
         cloud = CloudCore(Store())
@@ -154,8 +155,19 @@ class StorageTests(unittest.TestCase):
                 rows.append({"file": path.name, "section": max(1, slot), "ai_generated": True,
                              "cover_score": int(slot == 0), "scene": "Synthetic visual",
                              "kind": "illustration", "sha256": digest(path.read_bytes())})
-            checks = {"text_sha256": sha, "chars_without_spaces": 3200, "editorial_attempts": 2}
-            session.quality_report.update(source_markdown_sha256=sha, image_sha256=[r["sha256"] for r in rows])
+            # Exercise the production replay contract with both original
+            # immutable QA records; no call to an external detector is made.
+            checks = {"text_sha256": sha, "chars_without_spaces": 3200, "editorial_attempts": 2, "issues": []}
+            detectors = {key: {"status": "completed", "data": {"score_percent": 20}} for key in MODEL_A}
+            detectors["ai_accent_detector"] = {"status": "completed", "data": {"ai_accent_score": 0.1}}
+            session.quality_report.update(
+                source_markdown_sha256=sha, image_sha256=[r["sha256"] for r in rows], issues=[],
+                contact_sheet={"reviewed_set_matches": True}, grammar={"status": "completed"},
+                editorial={"status": "completed", "issues": []}, model_a={"status": "completed"},
+                detectors=detectors, facts={"status": "not_applicable", "evidence": []})
+            session.evidence("legends/text-qa.json", json_bytes(checks))
+            quality = json_bytes(session.quality_report)
+            session.save("quality/" + digest(quality) + ".json", quality)
             session.document("Synthetic fixture", article, checks, rows, Path(directory))
             data = session.read("delivery/article.docx")
             upload = session.read("delivery/dzen-upload.zip")

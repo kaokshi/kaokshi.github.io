@@ -189,6 +189,41 @@ class PublishTest(unittest.TestCase):
         with self.assertRaisesRegex(CoreBlocked, "delivery_manifest_conflict"):
             resume()
 
+    def test_resume_requires_both_exact_original_reviews_not_another_good_report(self):
+        data = artifacts()
+        session, report, checks, rows = self._resume_inputs(data)
+        key = PREFIX + "delivery/manifest.json"
+        manifest = json.loads(data[key])
+        # Only the historical report diagnostics may differ from the current run.
+        session.quality_report = {**report, "diagnostic": "later"}
+        Session.document(session, "Тест & проверка", report["article"], checks, rows, None)
+        del data[PREFIX + "delivery/dzen-upload.zip"]
+        del data[PREFIX + "delivery/rss-article.json"]
+
+        for kind, mutations in (
+            ("text_qa", ({"text_sha256": "a" * 64}, {"editorial_attempts": True}, {"issues": ["blocked"]},
+                         {"fact_issues": ["blocked"]}, {"editorial_issues": ["blocked"]},
+                         {"fact_evidence": [{"source": "other"}]})),
+            ("quality", ({"text_sha256": "a" * 64}, {"source_markdown_sha256": "a" * 64},
+                         {"image_sha256": report["image_sha256"][::-1]}, {"contact_sheet": {}},
+                         {"grammar": {"status": "unavailable"}}, {"detectors": {}},
+                         {"article": {**report["article"], "intro": ["Другой абзац"]}},
+                         {"facts": {"status": "not_applicable", "evidence": [{"source": "other"}]}})),
+        ):
+            base = checks if kind == "text_qa" else report
+            template = "reports/{}/legends/text-qa.json" if kind == "text_qa" else "quality/{}.json"
+            for mutation in (None, b"wrong bytes", *mutations):
+                pin = "f" * 64
+                if isinstance(mutation, dict):
+                    raw = json_bytes({**base, **mutation})
+                    pin = publish.digest(raw)
+                    data[PREFIX + template.format(pin)] = raw
+                elif mutation is not None:
+                    data[PREFIX + template.format(pin)] = mutation
+                data[key] = json_bytes({**manifest, kind + "_sha256": pin})
+                with self.subTest(kind=kind, mutation=mutation), self.assertRaisesRegex(CoreBlocked, "delivery_review_conflict"):
+                    Session.document(session, "Тест & проверка", report["article"], checks, rows, None)
+
     def test_package_resume_checks_cached_rss_before_sealing_or_rewriting(self):
         from src.editorial_rss_body import rss_article
 
