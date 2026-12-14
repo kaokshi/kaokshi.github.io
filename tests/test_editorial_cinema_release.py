@@ -591,7 +591,8 @@ class CinemaEvidenceContextTests(unittest.TestCase):
         c = self.article("https://www.rogerebert.com/reviews/third", "C")
         name = "Synthetic Fixture"
         for depth, limit in ((0, 2000), (1, 6000), (2, 6000)):
-            for suffix in (" (2001)", " [ 2001 ]", " II (2024)", " 2 (2024)", ": Part II (2024)"):
+            for suffix in (" (2001)", " [ 2001 ]", " (2001 film)", " [Фильм, ２００１]",
+                           " II (2024)", " 2 (2024)", ": Part II (2024)", " II (2024 movie)"):
                 # The correct mention after the excerpt cannot repair a title
                 # whose explicit edition falls just beyond the boundary.
                 for pad in ("", "Another movie. ".ljust(limit - len(name))):
@@ -620,7 +621,9 @@ class CinemaEvidenceContextTests(unittest.TestCase):
         with patch("src.editorial_cinema.review_source_urls", return_value=[b["url"]]):
             with self.assertRaisesRegex(Blocked, "cinema_review_title_outside_excerpt"):
                 self.select([a], fetch=lambda urls, _: [r for r in (a, b) if r["url"] in urls])
-        for label in ("Synthetic Fixture (2024)", "Synthetic Fixture © (2001)",
+        for label in ("Synthetic Fixture (2024)", "Synthetic Fixture © (2001)", "Synthetic Fixture (2024 film)",
+                      "Synthetic Fixture (2001 votes)", "Synthetic Fixture (фильм, 2024)",
+                      "Synthetic Fixture (2001 film) vs. Synthetic Fixture (фильм, 2024)",
                       "Synthetic Fixture 3 times", "Synthetic Fixture (2001) vs. Synthetic Fixture (2024)"):
             with self.subTest(label=label):
                 result = self.select([a, self.article(b["url"], "B", label)], detailed=True)
