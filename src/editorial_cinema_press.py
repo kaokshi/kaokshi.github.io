@@ -304,16 +304,122 @@ def landscape(url):
     return region is None or int(region[3]) >= 1.3 * int(region[4])
 
 
+DISNEY_PRELOAD = re.compile(r'<link rel="preload" as="image" href="([^"]+)"')
+DISNEY_FRAME_URL = re.compile(
+    rf'https://{re.escape(DISNEY_IMAGE_CDN)}/v1/images/([a-z0-9_-]+)\.(?:jpe?g|png)(?:\?region=(?:\d+%2C){{3}}\d+)?',
+    re.I,
+)
+DISNEY_ORDINAL = re.compile(r"Slide: (.*?) \| ([1-9]\d?) of ([1-9]\d?)$", re.S)
+DISNEY_PAGER_TRANSFORM = re.compile(r"(?:^|;)\s*transform:translate3d\([0-9.]+%,\s*0px,\s*0px\)\s*(?:;|$)")
+DISNEY_SCENE_LABEL = re.compile(r"^film still from\s+", re.I)
+
+
+class _DisneyCarouselMetadata(HTMLParser):
+    """Emit references only from the public carousel's numbered image cards."""
+
+    def __init__(self):
+        super().__init__(convert_charrefs=True)
+        self.stack = []
+        self.closed = []
+
+    def handle_starttag(self, tag, attrs):
+        if len(self.stack) >= 96:
+            raise ValueError("disney_carousel_nesting_limit")
+        values = dict(attrs)
+        parent = self.stack[-1] if self.stack else ("", "", None, False)
+        _, parent_role, parent_row, hidden = parent
+        role, row = "", None
+        hidden = hidden or len(attrs) != len(values)
+        if not hidden:
+            classes = (values.get("class") or "").split()
+            if tag == "div" and classes == ["gallery-content"]:
+                role = "container"
+            elif (tag == "ul" and parent_role == "container" and classes == ["inline-gallery-slides", "current"]
+                  and values.get("aria-live") == "on"):
+                role, row = "carousel", []
+            elif (tag == "li" and parent_role == "carousel" and "content-container" in classes
+                  and values.get("aria-roledescription") == "slide"):
+                ordinal = DISNEY_ORDINAL.fullmatch(values.get("aria-label") or "")
+                style = values.get("style") or ""
+                if (ordinal and values.get("data-index") == str(int(ordinal[2]) - 1)
+                        and f"image-{int(ordinal[2]) - 1}" in classes
+                        and re.fullmatch(r"[a-z0-9_-]+", values.get("data-id") or "", re.I)
+                        and DISNEY_PAGER_TRANSFORM.search(style)):
+                    role, row = "slide", (
+                        int(ordinal[2]), int(ordinal[3]), values["data-id"], ordinal[1], [])
+                    # Ignore only the animation's off-screen visibility
+                    # flag on this numbered, directly nested carousel item.
+                    values["style"] = re.sub(r"(^|;)\s*visibility:\s*hidden(?=\s*(?:;|$))", r"\1", style, flags=re.I)
+            elif (tag == "div" and parent_role == "slide" and classes == ["image-container"]
+                  and set(values) <= {"class", "aria-hidden", "style"} and values.get("aria-hidden") == "true"
+                  and re.fullmatch(r"(?:display:flex;align-items:center;height:[0-9]{1,4}px)?", values.get("style") or "")):
+                role, row = "image", parent_row
+                del values["aria-hidden"]  # The carousel announces the labelled slide, not its decorative copy.
+            hidden = (tag == "noscript" or non_reader_element(tag, list(values.items()))
+                      or (values.get("aria-hidden") or "").strip().casefold() == "true")
+            if not hidden:
+                if role == "slide":
+                    parent_row.append(row)
+                elif (tag == "img" and parent_role == "image" and classes in (["gallery-image"], ["gallery-image", "fixed-height"])
+                      and isinstance(values.get("src"), str) and isinstance(values.get("alt"), str)):
+                    parent_row[4].append((values["src"], values["alt"]))
+        if tag not in _PressMarkup.VOID:
+            self.stack.append((tag, role, row, hidden))
+
+    def handle_startendtag(self, tag, attrs):
+        self.handle_starttag(tag, attrs)
+        if tag not in _PressMarkup.VOID:
+            self.handle_endtag(tag)
+
+    def handle_endtag(self, tag):
+        if tag in _PressMarkup.VOID:
+            return
+        for i in range(len(self.stack) - 1, -1, -1):
+            element, role, row, hidden = self.stack[i]
+            if element == tag:
+                if role == "carousel" and not hidden and i == len(self.stack) - 1:
+                    self.closed.append(row)
+                del self.stack[i:]
+                return
+
+
+def _disney_carousel_records(body, visible):
+    preloaded = set(map(unescape, DISNEY_PRELOAD.findall(visible)))
+    if not preloaded:
+        return []
+    parser = _DisneyCarouselMetadata()
+    try:
+        parser.feed(body)
+        parser.close()
+    except (AssertionError, ValueError):
+        return []
+    albums = [records for records in parser.closed if records]
+    if len(albums) != 1:
+        return []
+    records, result = albums[0], []
+    if not 7 <= len(records) <= 70:
+        return []
+    for i, (n, total, ident, caption, images) in enumerate(records, 1):
+        if n != i or total != len(records) or len(images) != 1:
+            return []
+        asset, alt = images[0]
+        parsed = DISNEY_FRAME_URL.fullmatch(asset)
+        if not parsed or parsed[1] != ident or asset not in preloaded:
+            return []  # Never join a preview, label or rendition from a different card.
+        result.append((ident, caption, asset, alt))
+    return result
+
+
 def parse_gallery(html, *, pending_labels=None):
     """Film title, copyright year (if stated) and landscape film stills of a gallery page."""
-    html = _visible_markup(html)
-    title = film_title(html)
+    visible = _visible_markup(html)
+    title = film_title(visible)
     if not title:
         return None
     slides, years = [], set()
     # HTML permits omitted </li>. Either an opening or closing tag ends
     # the previous record, even if it lacked an image or an alt attribute.
-    for block in re.split(_PressMarkup.BREAK + r"|(?=</?li\b)", html, flags=re.I):
+    for block in re.split(_PressMarkup.BREAK + r"|(?=</?li\b)", visible, flags=re.I):
         header = SLIDE_LABEL.match(block)
         if header is None:
             continue
@@ -321,27 +427,43 @@ def parse_gallery(html, *, pending_labels=None):
         years.update(int(y) for y in re.findall(r"©\s*((?:19|20)\d{2})", unescape(caption)))
         images = re.findall(r"<img\b[^<>]*>", block, re.I)
         if len(images) == 1 and (image := SLIDE_IMAGE.fullmatch(images[0])):
-            slides.append((ident, caption, *image.groups()))
+            src, alt = map(unescape, image.groups())
+            slides.append((ident, unescape(caption), src, alt, False))
+    linked = _disney_carousel_records(html, visible)
+    keys = {asset: ("disney_asset", ident) for ident, _, asset, _ in linked}
+    for ident, caption, asset, alt in linked:
+        years.update(int(y) for y in re.findall(r"©\s*((?:19|20)\d{2})", caption))
+        slides.append((ident, caption, asset, alt, True))
     # Different release years in a combined gallery are ambiguous. A majority
     # vote does not establish that the remaining stills belong to this film.
     if len(years) > 1:
         return None
     year = next(iter(years), None)
     stills, disputed = [], set()
-    for ident, caption, src, alt in slides:
-        src, caption, alt = unescape(src), unescape(caption), unescape(alt)
+    for ident, caption, src, alt, carousel in slides:
+        key = keys.get(src, src)
         name = urlsplit(src).path.rsplit("/", 1)[-1]
         if (NOT_STILL.search(" ".join((caption, alt, name))) or not press_scene_candidate(src, caption, alt)
                 or not still_title_consistent(title, caption, year) or not still_title_consistent(title, alt, year)
                 or name.lower().endswith(".png")
                 or not landscape(src)):
-            disputed.add(src)
+            disputed.add(key)
             continue
+        if carousel:
+            # Newly reachable cards need both an exact still label and a
+            # matching, dated published cast caption. Do not infer this
+            # evidence from an unlabelled slideshow, teaser or portrait.
+            if not DISNEY_SCENE_LABEL.match(alt.strip()) or year is None or not re.search(rf"©\s*{year}\b", caption):
+                continue
+            if not still_title_consistent(title, caption, year, cast=True):
+                disputed.add(key)
+                continue
         if year is None and pending_labels is not None:
             # Keep every unabridged label, not just the last duplicate.
             pending_labels.setdefault(src, []).extend((caption, alt))
         stills.append({"id": ident, "asset_url": src, "scene": (caption.split(" | ")[0].strip() or alt)[:300]})
-    unique = list({row["asset_url"]: row for row in stills if row["asset_url"] not in disputed}.values())
+    unique = list({keys.get(row["asset_url"], row["asset_url"]): row for row in stills
+                   if keys.get(row["asset_url"], row["asset_url"]) not in disputed}.values())
     if len(unique) < 7:
         return None
     return {"original_title": title, "year": year, "stills": unique}
