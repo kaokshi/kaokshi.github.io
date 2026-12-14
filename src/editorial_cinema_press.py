@@ -24,8 +24,11 @@ QUERY = "https://query.wikidata.org/sparql"
 SKIP = re.compile(r"premiere|event|chapter|episode|-s[0-9]+-|-1[0-9]{2}$|-[0-9]{3}$|jeff-goldblum|muppets-now|"
                   r"high-school-musical|secrets-of-the-whales|love-victor|cast-photos|press-conference|pixar-fest|"
                   r"inside-pixar|theme-park|parks|merch")
-SLIDE = re.compile(r'<li[^>]*data-id="([^"]+)"[^>]*aria-label="Slide: ([^"]*)"[^>]*>.*?'
-                   r'<img[^>]*src="(https://lumiere-a\.akamaihd\.net/v1/images/[^"]+)"[^>]*alt="([^"]*)"', re.S)
+SLIDE_LABEL = re.compile(r'<li\b[^<>]*\sdata-id="([^"]+)"[^<>]*\saria-label="Slide: ([^"]*)"[^<>]*>')
+SLIDE_IMAGE = re.compile(r'<img\b[^<>]*\ssrc="(https://lumiere-a\.akamaihd\.net/v1/images/[^"]+)"'
+                         r'[^<>]*\salt="([^"]*)"[^<>]*>')
+PRESS_IMAGE = re.compile(r'<img\b[^<>]*\ssrc="([^"]+)"[^<>]*>\s*<div class="swiper-lazy-preloader[^>]*>'
+                         r'.*?</div>\s*</div>\s*<div class="caption swiper-no-swiping">(.*?)</div>', re.S)
 MAX_GALLERIES = 400
 MAX_STILL_BYTES = 8_000_000
 
@@ -45,11 +48,17 @@ def searchlight_stills(film, fetch=request, decode=None, *, capture=None, limit=
     if decode is None:
         from .editorial_images import decode_candidate as decode
     body = fetch(url, (SEARCHLIGHT_PRESS,), timeout=15, limit=2_500_000).decode("utf-8", "replace")
-    slides = re.findall(r'<img[^>]*\bsrc="([^"]+)"[^>]*>\s*<div class="swiper-lazy-preloader[^>]*>'
-                        r'.*?</div>\s*</div>\s*<div class="caption swiper-no-swiping">(.*?)</div>', body, re.S)
+    # A missing caption must never attach the next image's caption to
+    # this asset. Only an explicit src is a candidate, never data-src.
+    slides = []
+    for block in re.split(r"(?=<img\b)", body, flags=re.I):
+        if match := PRESS_IMAGE.match(block):
+            slides.append(match.groups())
+            if len(slides) == 70:
+                break
     result, seen, captured = [], set(), set()
     film_ref = " in " + title + " "
-    for asset, label in slides[:70]:
+    for asset, label in slides:
         if limit is not None and (len(result) >= limit or len(seen) >= limit * 2):
             break
         asset = unescape(asset)
@@ -134,9 +143,18 @@ def parse_gallery(html):
     title = film_title(html)
     if not title:
         return None
-    slides = SLIDE.findall(html)
-    years = {int(y) for _, caption, _, _ in slides
-             for y in re.findall(r"©\s*((?:19|20)\d{2})", unescape(caption))}
+    slides, years = [], set()
+    # HTML permits omitted </li>. Either an opening or closing tag ends
+    # the previous record, even if it lacked an image or an alt attribute.
+    for block in re.split(r"(?=</?li\b)", html, flags=re.I):
+        header = SLIDE_LABEL.match(block)
+        if header is None:
+            continue
+        ident, caption = header.groups()
+        years.update(int(y) for y in re.findall(r"©\s*((?:19|20)\d{2})", unescape(caption)))
+        images = re.findall(r"<img\b[^<>]*>", block, re.I)
+        if len(images) == 1 and (image := SLIDE_IMAGE.fullmatch(images[0])):
+            slides.append((ident, caption, *image.groups()))
     # Different release years in a combined gallery are ambiguous. A majority
     # vote does not establish that the remaining stills belong to this film.
     if len(years) > 1:
