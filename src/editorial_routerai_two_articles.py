@@ -3435,7 +3435,7 @@ def evaluate_channel(channel, spend, save, report, index, path, catalogue, prior
     if channel in CINEMA_CHANNELS:
         source_verifier = film_evidence
         if cinema_source_contract:
-            fetch_reviews = review_source_reader()
+            fetch_reviews = review_source_reader(assets=getattr(checkpoints, "shared_asset", None))
 
             def source_verifier(plan, registry):
                 return film_evidence(plan, registry, fetch=fetch_reviews, require_review_sources=cinema_source_contract)

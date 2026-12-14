@@ -223,7 +223,7 @@ class ExtractSource(HTMLParser):
             self.parts.append(value)
 
 
-def source_reader(domains, *, reuse_pages=False):
+def source_reader(domains, *, reuse_pages=False, prior_page=None):
     """One bounded lookup session. Neither refusals nor bytes persist across runs."""
     allowed = tuple(domains)
     stopped = {}
@@ -235,6 +235,10 @@ def source_reader(domains, *, reuse_pages=False):
         host = urlsplit(url).hostname
         if host in stopped:
             raise ProviderError(stopped[host], stop=True)
+        if prior_page is not None:
+            cached = prior_page(url)
+            if isinstance(cached, bytes) and 0 < len(cached) <= 2_500_000:
+                return cached
         try:
             return request(url, allowed, timeout=12, limit=2_500_000)
         except ProviderError as exc:
