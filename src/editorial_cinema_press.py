@@ -117,18 +117,29 @@ def searchlight_stills(film, fetch=request, decode=None, *, capture=None, limit=
             slides.append(match.groups())
             if len(slides) == 70:
                 break
-    result, seen, captured = [], set(), set()
+    # Inspect the same bounded slide window before the first download. A
+    # second caption for the same URL can contradict the first in either order.
+    candidates, disputed = [], set()
     film_ref = " in " + title + " "
     for asset, label in slides:
-        if limit is not None and (len(result) >= limit or len(seen) >= limit * 2):
-            break
         asset = unescape(asset)
         label = " ".join(unescape(re.sub(r"<[^>]+>", "", label)).split())
-        if (asset in seen or film_ref not in " " + cinema_search_key(label) + " "
-                or not still_title_consistent(title, label, film["year"], cast=True)
-                or not re.search(rf"©\s*{film['year']}\b", label)
-                or re.search(r"on (?:the )?set", label, re.I)
-                or not press_scene_candidate(asset, label)):
+        years = {int(y) for y in re.findall(r"©\s*((?:18|19|20)\d{2})\b", label)}
+        credit = " " + cinema_search_key(label) + " "
+        matches = still_title_consistent(title, label, film["year"], cast=True)
+        if ((years and years != {film["year"]}) or re.search(r"on (?:the )?set", label, re.I)
+                or not press_scene_candidate(asset, label)
+                or (not matches and (film_ref in credit or (years and " in " in credit)
+                                     or not still_title_consistent(title, label, film["year"])))):
+            disputed.add(asset)
+        elif matches and film_ref in credit and film["year"] in years:
+            candidates.append((asset, label))
+
+    result, seen, captured = [], set(), set()
+    for asset, label in candidates:
+        if limit is not None and (len(result) >= limit or len(seen) >= limit * 2):
+            break
+        if asset in seen or asset in disputed:
             continue
         seen.add(asset)
         try:
@@ -222,7 +233,7 @@ def parse_gallery(html, *, pending_labels=None):
     if len(years) > 1:
         return None
     year = next(iter(years), None)
-    stills = []
+    stills, disputed = [], set()
     for ident, caption, src, alt in slides:
         src, caption, alt = unescape(src), unescape(caption), unescape(alt)
         name = urlsplit(src).path.rsplit("/", 1)[-1]
@@ -230,12 +241,13 @@ def parse_gallery(html, *, pending_labels=None):
                 or not still_title_consistent(title, caption, year) or not still_title_consistent(title, alt, year)
                 or name.lower().endswith(".png")
                 or not landscape(src)):
+            disputed.add(src)
             continue
         if year is None and pending_labels is not None:
-            # The displayed scene may truncate or omit the conflicting label.
-            pending_labels[src] = caption, alt
+            # Keep every unabridged label, not just the last duplicate.
+            pending_labels.setdefault(src, []).extend((caption, alt))
         stills.append({"id": ident, "asset_url": src, "scene": (caption.split(" | ")[0].strip() or alt)[:300]})
-    unique = list({row["asset_url"]: row for row in stills}.values())
+    unique = list({row["asset_url"]: row for row in stills if row["asset_url"] not in disputed}.values())
     if len(unique) < 7:
         return None
     return {"original_title": title, "year": year, "stills": unique}

@@ -1038,6 +1038,42 @@ class PressIdentityTests(unittest.TestCase):
                     self.assertEqual(calls[2:], expected)
                     self.assertEqual([s["asset_url"] for _, film in result for s in film["stills"]], expected)
 
+    def test_disputed_gallery_url_cannot_be_cleared_by_another_caption_or_alt(self):
+        from src import editorial_cinema_press as press
+
+        url = "https://" + press.DISNEY_PRESS + "/gallery/test"
+        assets = [f"https://{press.DISNEY_IMAGE_CDN}/v1/images/{i}.jpg" for i in range(8)]
+
+        def slide(i, caption="Scene", alt="Scene"):
+            return f'<li data-id="{i}" aria-label="Slide: {caption}{stamp}"><img src="{assets[i]}" alt="{alt}">'
+
+        def fetch(address, domains, **kwargs):
+            if address == url:
+                return page.encode()
+            if address.startswith(press.QUERY + "?"):
+                row = {"film": {"value": "http://www.wikidata.org/entity/Q11"}, "y": {"value": "2024"}}
+                return json.dumps({"results": {"bindings": [row]}}).encode()
+            calls.append(address)
+            return address.encode()
+
+        for stamp in ("", " © 2024"):
+            for valid in (6, 7):
+                base = "<h1>The North</h1>" + "".join(slide(i) for i in range(valid))
+                for extra, keep in ((slide(7, "Poster"), False), (slide(7, alt="Frame from The North II"), False),
+                                    (slide(7, "The North (2001), film still"), False),
+                                    (slide(7, alt="The North [2001]"), False), (slide(7), True),
+                                    ("<div hidden>" + slide(7, "Poster") + "</div>", True)):
+                    for pair in (slide(7) + extra, extra + slide(7)):
+                        page, calls = base + pair, []
+                        expected = assets[:valid] + ([assets[7]] if keep else [])
+                        if len(expected) < 7:
+                            expected = []
+                        with self.subTest(page=pair, valid=valid), patch.object(
+                                press, "gallery_urls", return_value=[url]):
+                            result = list(press.press_films(set(), fetch=fetch, decode=Mock()))
+                            self.assertEqual(calls, expected)
+                            self.assertEqual([s["asset_url"] for _, film in result for s in film["stills"]], expected)
+
     def test_conflicting_release_years_never_start_image_downloads(self):
         from src import editorial_cinema_press as press
 
@@ -2180,6 +2216,28 @@ class CinemaSourcesTest(unittest.TestCase):
                 self.assertEqual(parse_gallery(valid + broken + slide(8, "Trailer")), expected)
                 self.assertEqual(parse_gallery(valid + broken + slide(8)), parse_gallery(valid + slide(8)))
         self.assertIsNone(parse_gallery(valid + slide(8, image=False).replace("2024", "2023")))
+
+    def test_disputed_press_url_is_excluded_in_either_order_before_any_download(self):
+        source = "https://press.searchlightpictures.com/test-film"
+        root = "https://cdn.craft.cloud" + SEARCHLIGHT_MEDIA_ROOT + "test-film/"
+        valid = "Person in Test fixture Alpha. © 2024"
+
+        def card(n, text=valid):
+            return (f'<img src="{root}{n}.jpg"><div class="swiper-lazy-preloader"></div></div>'
+                    f'<div class="caption swiper-no-swiping">{text}</div>')
+
+        for label, keep in ((valid, True), ("Scene", True), ("Person in Other. © 2024", False),
+                            ("Film still from Other", False), ("Scene © 2024", True),
+                            (valid.replace("Alpha", "Alpha II"), False), (valid + " Poster", False),
+                            (valid.replace("2024", "2001"), False), (valid + " © 2001", False)):
+            for pair in (card(0, label) + card(0), card(0) + card(0, label)):
+                with self.subTest(label=label, pair=pair), patch("src.editorial_cinema_press.review_source_urls",
+                                                                 return_value=[source]):
+                    fetch = Mock(side_effect=[(pair + card(1)).encode(), b"first", b"second"])
+                    rows = searchlight_stills(ONE, fetch=fetch, decode=Mock(), limit=1)
+                    expected = root + ("0.jpg" if keep else "1.jpg")
+                    self.assertEqual([call.args[0] for call in fetch.call_args_list], [source, expected])
+                    self.assertEqual([row["asset_url"] for row in rows], [expected])
 
     def test_press_missing_caption_does_not_authorize_the_wrong_download(self):
         source = "https://press.searchlightpictures.com/test-film"
