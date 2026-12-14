@@ -425,6 +425,24 @@ class TwoArticleTest(unittest.TestCase):
             with self.subTest(body=bad), self.assertRaisesRegex(two.UnsafeToTest, "editorial_json_invalid"):
                 two.object_response(bad, recover_repeated=True)
 
+    def test_duplicate_image_decisions_cannot_be_salvaged_as_independent_approval(self):
+        from src.editorial_zen_core import CoreBlocked
+
+        replies = ('{"passed":false,"passed":true,"issues":[],"evidence":"visible"}',
+                   '{"issues":["wrong scene"],"issues":[],"passed":true,"evidence":"visible"}',
+                   '{"required_features":[{"index":0,"visible":false,"visible":true}]}',
+                   '{"images":[{"slot":0,"candidate":1,"candidate":2}]}',
+                   '{"findings":[{"index":0,"blocking":true,"blocking":false}]}')
+        for body in replies:
+            for parser in (two.image_decision_response, two.independent_scene_response,
+                           lambda text: two.independent_scene_response(text, salvage=True),
+                           lambda text: two.cinema_gallery_response("Note:\n```json\n" + text + "\n```")):
+                with self.subTest(body=body, parser=parser), self.assertRaisesRegex(
+                        CoreBlocked, "image_decision_ambiguous"):
+                    parser(body)
+        rejected = '{"passed":false,"issues":["wrong scene"],"evidence":"not visible"}'
+        self.assertEqual(two.independent_scene_response(rejected, salvage=True), json.loads(rejected))
+
     def test_scene_review_recovers_only_quotes_in_evidence_for_versioned_reviews(self):
         malformed = '{"passed":true,"issues":[],"evidence":"Synthetic "quoted words" visible."}'
         with self.assertRaisesRegex(two.UnsafeToTest, "editorial_json_invalid"):
