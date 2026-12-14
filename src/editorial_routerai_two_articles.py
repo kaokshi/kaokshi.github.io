@@ -3595,6 +3595,8 @@ def evaluate_channel(channel, spend, save, report, index, path, catalogue, prior
     if checkpoints:
         checkpoints.complete_images(rows)
     report["stage"] = channel + "/article_visual_review"
+    if checkpoints:
+        checkpoints.preflight_visual_review(rows)
     review = object_response(spend.chat(channel, "article_visual_review", "brain", (
         "Рассмотри контактный лист: порядок слева направо и сверху вниз, начиная с 0. "
         "Слот 0 — задуманная обложка, слоты 1–6 — иллюстрации разделов. Проверь согласованность "

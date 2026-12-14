@@ -1233,6 +1233,58 @@ class Session:
     def complete_images(self, rows):
         self.pass_stage("images", image_rows=rows)
 
+    def _image_provenance(self, rows):
+        """One policy for the pre-spend check and the independent final QA."""
+        pending_photos = [row for row in rows if row.get("kind") == "photo"
+                          and row.get("rights_status") == "rights_review_pending"]
+        private_review = self.private_photo_review and bool(pending_photos)
+        seed_verified = (any(row.get("model") == MODELS["image"] for row in rows)
+                         and seed_rights_verified(self.core.store))
+        checks = {"rights": all(
+            seed_verified if row.get("model") == MODELS["image"] else
+            row.get("rights_status") in {"license_metadata_verified", "original_programmatic_graphic"}
+            for row in rows)}
+        if self.channel in CINEMA_CHANNELS:
+            del checks["rights"]
+            evidence = json.loads(self.read("inputs/cinema-evidence.json"))
+            checks["film_still_provenance"] = all(
+                row.get("kind") == "photo" and row.get("rights_status") == "not_checked"
+                and row.get("film_id") == evidence["film"]["qid"] for row in rows)
+        if self.seedream_private and not seed_verified:
+            # Generated frames carry their own provenance; rights are not checked yet.
+            del checks["rights"]
+            checks["generated_image_provenance"] = all(
+                row.get("source") == "RouterAI" and row.get("rights_status") == "rights_review_pending"
+                if row.get("model") in WRITE_MODELS["/images"] else
+                (row.get("rights_status") in {"license_metadata_verified", "original_programmatic_graphic"}
+                 or private_review and private_photo_provenance(row))
+                for row in rows)
+        if private_review:
+            checks.pop("rights", None)
+            checks["photo_provenance"] = all(private_photo_provenance(row) for row in pending_photos)
+            checks["other_image_rights"] = all(
+                row.get("rights_status") in {"license_metadata_verified", "original_programmatic_graphic"}
+                or row in pending_photos or (row.get("model") in WRITE_MODELS["/images"]
+                                             and (self.seedream_private or (seed_verified and row.get("model") == MODELS["image"])))
+                for row in rows)
+        return checks, pending_photos if private_review else []
+
+    def _quality_gate(self, checks):
+        statuses = {key: "passed" if ok else "blocked" for key, ok in checks.items()}
+        if not all(checks.values()):
+            self.core.access(lambda c: c.stage_result(
+                self.article, "qa", {"status": "blocked", "reason": "quality_gate_incomplete",
+                                     "checks": statuses}), change=True)
+            raise CoreBlocked("quality_gate_incomplete")
+        return statuses
+
+    def preflight_visual_review(self, rows):
+        # A package-only replay already has a paid review and sealed QA.
+        # It still goes through receipt verification and final quality below.
+        if self.next_stage != "package":
+            checks, _ = self._image_provenance(rows)
+            self._quality_gate(checks)
+
     @timed("article_quality")
     def quality(self, raw, audit, records, history, rows):
         args = (raw, self.channel, history, records, lambda *_: audit, lambda: 3600)
@@ -1266,10 +1318,8 @@ class Session:
         self.quality_report = report
         report["readability"] = readability({"channel": self.channel,
                                                "body_html": "<p>" + escape(canonical(report["article"])) + "</p>"})
-        pending_photos = [row for row in rows if row.get("kind") == "photo"
-                          and row.get("rights_status") == "rights_review_pending"]
-        private_review = self.private_photo_review and bool(pending_photos)
-        if private_review:
+        provenance, pending_photos = self._image_provenance(rows)
+        if pending_photos:
             report["photo_rights_review"] = {
                 "status": "rights_review_pending",
                 "images": [{k: row.get(k) for k in ("file", "sha256", "source_page", "license", "license_url")}
@@ -1282,45 +1332,12 @@ class Session:
         # the package, but no longer blocks assembly of the private package. A missing
         # score still blocks (fail closed). Publication stays disabled.
         detectors_ok = report["model_a"]["status"] == "completed"
-        seed_verified = (any(row.get("model") == MODELS["image"] for row in rows)
-                         and seed_rights_verified(self.core.store))
         checks = {"model_a": detectors_ok,
                   "language_tool": report["grammar"]["status"] == "completed",
                   "editorial": report["editorial"]["status"] == "completed" and not report["issues"],
                   "facts": report["facts"]["status"] in {"completed", "not_applicable"},
-                  "rights": all(seed_verified if row.get("model") == MODELS["image"] else
-                                row.get("rights_status") in {"license_metadata_verified",
-                                                             "original_programmatic_graphic"} for row in rows),
-                  "image_review": image_review}
-        if self.channel in CINEMA_CHANNELS:
-            del checks["rights"]
-            evidence = json.loads(self.read("inputs/cinema-evidence.json"))
-            checks["film_still_provenance"] = all(
-                row.get("kind") == "photo" and row.get("rights_status") == "not_checked"
-                and row.get("film_id") == evidence["film"]["qid"] for row in rows)
-        if self.seedream_private and not seed_verified:
-            # Generated frames carry their own provenance; rights are not checked yet.
-            del checks["rights"]
-            checks["generated_image_provenance"] = all(
-                row.get("source") == "RouterAI" and row.get("rights_status") == "rights_review_pending"
-                if row.get("model") in WRITE_MODELS["/images"] else
-                (row.get("rights_status") in {"license_metadata_verified", "original_programmatic_graphic"}
-                 or private_review and private_photo_provenance(row))
-                for row in rows)
-        if private_review:
-            checks.pop("rights", None)
-            checks["photo_provenance"] = all(private_photo_provenance(row) for row in pending_photos)
-            checks["other_image_rights"] = all(
-                row.get("rights_status") in {"license_metadata_verified", "original_programmatic_graphic"}
-                or row in pending_photos or (row.get("model") in WRITE_MODELS["/images"]
-                                             and (self.seedream_private or (seed_verified and row.get("model") == MODELS["image"])))
-                for row in rows)
-        statuses = {key: "passed" if ok else "blocked" for key, ok in checks.items()}
-        if not all(checks.values()):
-            self.core.access(lambda c: c.stage_result(
-                self.article, "qa", {"status": "blocked", "reason": "quality_gate_incomplete",
-                                     "checks": statuses}), change=True)
-            raise CoreBlocked("quality_gate_incomplete")
+                  "image_review": image_review, **provenance}
+        statuses = self._quality_gate(checks)
         # Advisory notes are visible separately from mandatory image checks.
         if not report["contact_sheet"]["advisory_passed"]:
             statuses["contact_sheet_advisory"] = "pending"

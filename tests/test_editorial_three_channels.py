@@ -286,6 +286,29 @@ class Fixture:
         self.cloud.access(ledger)
         return rows
 
+    def reject_bad_provenance_before_spend(self):
+        # Corrupt only an isolated copy. The clean snapshot still has to pass.
+        store = Store()
+        store.data = dict(self.store.data)
+        key = f"{JOB}/science/1"
+        prefix = "articles/" + digest(key) + "/"
+        record = prefix + "accepted/3.json"
+        row = json.loads(store.data[record])
+        row["rights_status"] = "invalid"
+        store.data[record] = pipeline.json_bytes(row)
+        before = set(self.sent)
+        with patch.object(self, "cloud", CloudCore(store)):
+            try:
+                self.run("science", target="qa")
+            except core.CoreBlocked as exc:
+                assert str(exc) == "quality_gate_incomplete"
+            else:
+                raise AssertionError("bad provenance accepted")
+            result = self.cloud.access(lambda c: json.loads(c.check_stage(key, "qa")["qa"]))
+            assert result["status"] == "blocked" and result["checks"]["rights"] == "blocked"
+        assert before == self.sent
+        assert not any(name.startswith(prefix + "delivery/") for name in store.data)
+
     def retry_bad_score(self):
         channel = "legends"
         prefix = "articles/" + digest(f"{JOB}/{channel}/1") + "/"
@@ -333,6 +356,7 @@ if __name__ == "__main__":
                 fixture.run(channel, target="images")
                 # Losing the photo catalogue now must not stop QA or packaging.
                 with patch.object(pipeline, "commons_photos", side_effect=AssertionError("repeat lookup")) as search:
+                    fixture.reject_bad_provenance_before_spend()
                     fixture.run(channel, target="qa")
                     fixture.run(channel, target="package")
                     search.assert_not_called()
