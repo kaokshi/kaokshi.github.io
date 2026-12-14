@@ -535,6 +535,15 @@ def visible_feature_issues(requirements, observations):
     return ["image_required_feature_missing"] if any(not row["visible"] for row in observations) else []
 
 
+def _partial_feature_denial(requirements, observations):
+    # A missing sibling must not turn a concrete negative into missing data.
+    # Only an actual boolean for an in-scope feature is such a decision.
+    return isinstance(observations, list) and any(
+        isinstance(row, dict) and type(row.get("index")) is int
+        and 0 <= row["index"] < len(requirements) and row.get("visible") is False
+        for row in observations)
+
+
 def pinned_legends_shot_requirements(checkpoints):
     key = "inputs/legends-shot-requirements-v1.json"
     saved = checkpoints.read(key)
@@ -2192,8 +2201,11 @@ def illustrate(spend, save, report, channel, article, title, visual, scenes, ind
                 feature_issues = visible_feature_issues(must_show, verdict.get("required_features"))
                 if (scene.get("feature_review_v2") and feature_issues == ["image_required_features_review_invalid"]
                         and visual_passes(verdict, issues, has_pixels=preview is not None)):
-                    # Complete the missing evidence on these exact pixels. A
-                    # valid negative verdict still goes directly to repair.
+                    # A supplementary check can fill gaps, never erase a
+                    # negative in a malformed set or authorise another image.
+                    if _partial_feature_denial(must_show, verdict.get("required_features")):
+                        raise CoreBlocked("image_decision_ambiguous")
+                    # Complete negative verdicts still go directly to repair.
                     proof_text = spend.chat(channel, stage + "-features-qas", "brain", (
                         "Проверь только видимое наличие каждого обязательного признака на приложенном кадре. "
                         "Цитаты подтверждают задание, но не наличие признака в пикселях. При сомнении visible=false. "
