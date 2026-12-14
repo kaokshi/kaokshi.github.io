@@ -111,7 +111,7 @@ def compatible_original(hit):
     return None
 
 
-def candidate(page):
+def candidate(page, *, description_reader=None):
     if not isinstance(page,dict) or page.get("ns")!=6:
         return None
     info=page.get("imageinfo",[])
@@ -134,7 +134,7 @@ def candidate(page):
             or not asset_url_ok(imageurl)
             or (original is not None and original != imageurl and not asset_url_ok(original))):
         return None
-    return {"title":title,"source_page":pageurl,
+    result={"title":title,"source_page":pageurl,
             "asset_url":imageurl, "original_asset_url": original,
             "license_claimed":license_id,
             "license_status": "recognized_claim_unverified" if license_id else "unknown_or_restricted",
@@ -154,9 +154,15 @@ def candidate(page):
             "image_inspected":False,
             "editor_approved":False,
             "rights_warning":"All images may be found as candidates, including unknown or restricted licenses. Discovery does not give permission to republish; verify rights separately."}
+    if description_reader is not None:
+        # Keep the full plain description too: no negative evidence or
+        # licensing restriction can disappear with a hidden wrapper.
+        label = metadata.get("ImageDescription")
+        result["visible_description"] = description_reader(label.get("value") if isinstance(label, dict) else None)
+    return result
 
 
-def search(query, limit=20, opener=urlopen):
+def search(query, limit=20, opener=urlopen, *, description_reader=None):
     if not isinstance(query,str) or not (2 <= len(query.strip()) <= 150):
         raise ValueError("Provide a short descriptive search phrase")
     if not isinstance(limit,int) or not 1 <= limit <= 50:
@@ -176,7 +182,7 @@ def search(query, limit=20, opener=urlopen):
     pages=result.get("pages",{}) if isinstance(result,dict) else None
     if not isinstance(pages,dict) or "error" in payload:
         raise InvalidResponse("Unexpected Wikimedia API response")
-    results=[x for p in pages.values() if (x:=candidate(p))]
+    results=[x for p in pages.values() if (x:=candidate(p, description_reader=description_reader))]
     return {"schema":"zen-commons-image-candidates-v1","query":query,
             "provider":"Wikimedia Commons API",
             "candidates":results,
