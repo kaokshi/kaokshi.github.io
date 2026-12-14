@@ -932,7 +932,7 @@ def warm_gallery_scores(cache, film, pools, private_read):
 def revise_incompatible_brief(spend, channel, stage, section, scene, rejected, verdict, reserve):
     recorded_issues = verdict.get("issues")
     findings = [str(issue)[:200] for issue in recorded_issues[:6]] if isinstance(recorded_issues, list) else []
-    response = object_response(spend.chat(channel, stage + "-revised-brief", "brain", (
+    response = image_decision_response(spend.chat(channel, stage + "-revised-brief", "brain", (
         "Исправь задание на иллюстрацию. Предыдущая правка отклонена проверкой совместимости. "
         "Опирайся на текст раздела и исходное задание. Сохрани место, действующих лиц, нужные "
         "объекты и смысл кадра. Исправь только выявленные дефекты. "
@@ -943,7 +943,7 @@ def revise_incompatible_brief(spend, channel, stage, section, scene, rejected, v
     replacement = field(response, "fix", FIX_MAX)
     if replacement.casefold() == rejected.casefold():
         return None
-    checked = object_response(spend.chat(channel, stage + "-revised-brief-check", "brain", (
+    checked = image_decision_response(spend.chat(channel, stage + "-revised-brief-check", "brain", (
         "Проверь, сохранила ли правка связь кадра с разделом, исходную сцену и нужные объекты. "
         "Правка должна устранить дефекты без добавления надписей или водяных знаков. "
         f"Раздел: {section}\nИсходное задание: {scene['brief']}\n"
@@ -2281,7 +2281,7 @@ def illustrate(spend, save, report, channel, article, title, visual, scenes, ind
                 continue
             if (not isinstance(verdict.get("fix"), str) or len(verdict["fix"].strip()) < 4
                     or commit_candidate and issues):
-                correction = object_response(spend.chat(channel, stage + "-correction", "brain", (
+                correction = image_decision_response(spend.chat(channel, stage + "-correction", "brain", (
                     "Локальная проверка отклонила редакционную иллюстрацию. "
                     f"Причины {issues}; целевая сцена {scene['subject']}; исходная сцена {scene['brief']}. "
                     "Сохрани место действия и нужные объекты. Без водяного знака. "
@@ -2297,7 +2297,7 @@ def illustrate(spend, save, report, channel, article, title, visual, scenes, ind
                 verdict["fix"] = correction["fix"]
                 save(f"{channel}/attempts/{stage}-correction.json", json_bytes(correction))
             revised_brief = field(verdict, "fix", FIX_MAX)
-            policy = object_response(spend.chat(channel, stage + "-retry-check", "brain", (
+            policy = image_decision_response(spend.chat(channel, stage + "-retry-check", "brain", (
                 f"Раздел: {section_text}\nИсходная сцена: {scene['brief']}\n"
                 f"Предлагаемая замена: {revised_brief}\n"
                 "Убедись, что замена исправляет дефект, сохраняет сюжетное место и цель кадра, "

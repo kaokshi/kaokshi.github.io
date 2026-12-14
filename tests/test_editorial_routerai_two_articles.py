@@ -1201,6 +1201,34 @@ class TwoArticleTest(unittest.TestCase):
 
 
 
+    def test_conflicting_brief_or_compatibility_never_starts_another_image(self):
+        import tempfile
+        from pathlib import Path
+        from src.editorial_zen_core import CoreBlocked
+
+        article = {"intro": ["A synthetic introduction."]}
+        scene = {"kind": "illustration", "brief": "An open door", "subject": "Door"}
+        for conflict in ("correction", "retry-check", "revised-brief", "revised-brief-check"):
+            with self.subTest(conflict=conflict), tempfile.TemporaryDirectory() as directory, length_policy("v3"):
+                replies = {"qas": '{"passed":false,"issues":["blur"],"evidence":"unreadable"}',
+                           "correction": '{"fix":"A clear open door"}',
+                           "retry-check": '{"compatible":false}',
+                           "revised-brief": '{"fix":"A clear open door in the hall"}'}
+                replies[conflict] = ('{"compatible":false,"compatible":true}' if conflict.endswith("check")
+                                     else '{"fix":"Another room","fix":"A door in the hall"}')
+                spend, checkpoints = Mock(image_price=Decimal("0.01"), models=two.MODELS, last_call={}), Mock()
+                spend.chat.side_effect = lambda _, stage, *a, **kw: replies[stage.split("-attempt-1-")[1]]
+                spend.generate.side_effect = lambda *args: args[-1](b"fixture")
+                checkpoints.image.return_value = None
+                checkpoints.closed_without_response.return_value = False
+                with patch.object(two, "decode_candidate", side_effect=OSError("fixture")), self.assertRaisesRegex(
+                        CoreBlocked, "image_decision_ambiguous"):
+                    two.illustrate(spend, Mock(), {}, "legends", article, "Title", "Style", [scene], Mock(),
+                                   Path(directory), 0, [], checkpoints=checkpoints)
+                self.assertEqual(spend.chat.call_args.args[1], "image-00-attempt-1-" + conflict)
+                spend.generate.assert_called_once()
+                checkpoints.accept_image.assert_not_called()
+
     def test_retry_clears_local_state_so_a_good_frame_can_pass(self):
         import tempfile
         from pathlib import Path
