@@ -329,17 +329,21 @@ class Spend:
         }, self.image_price, reserve=reserve, retain_image=retain_image)
 
 
-def _audit_decoder():
+class _DuplicateReplyField(ValueError):
+    pass
+
+
+def _unique_decoder():
     def unique_fields(pairs):
         row = dict(pairs)
         if len(row) != len(pairs):
-            raise ValueError("duplicate_field")
+            raise _DuplicateReplyField("duplicate_field")
         return row
 
     return json.JSONDecoder(object_pairs_hook=unique_fields)
 
 
-def object_response(text, *, recover_repeated=False):
+def object_response(text, *, recover_repeated=False, duplicate_blocker=None):
     """Parse one JSON object from a model reply.
 
     Strict by default: anything but a single object is refused. Only a caller
@@ -348,7 +352,11 @@ def object_response(text, *, recover_repeated=False):
     """
     try:
         body = text.removeprefix("```json").removesuffix("```").strip()
-        row = _audit_decoder().decode(body) if recover_repeated else json.loads(body)
+        row = _unique_decoder().decode(body) if recover_repeated or duplicate_blocker else json.loads(body)
+    except _DuplicateReplyField:
+        if duplicate_blocker:
+            raise CoreBlocked(duplicate_blocker) from None
+        raise UnsafeToTest("editorial_json_invalid") from None
     except (ValueError, RecursionError):
         if not recover_repeated:
             raise UnsafeToTest("editorial_json_invalid") from None
@@ -370,7 +378,7 @@ def repeated_json_object(text):
     placeholder never wins over the real field. Nothing is invented here.
     """
     body = text.strip().removeprefix("```json").removesuffix("```").strip()
-    decoder = _audit_decoder()
+    decoder = _unique_decoder()
     separator = re.compile(r"```\s*```json\s*")
     objects = []
     position = 0
@@ -2465,7 +2473,10 @@ EDITORIAL_PATCH_INSTRUCTION = (
 
 
 def apply_editorial_patches(text, reply):
-    result = object_response(reply)
+    # A repeated before/after or patches key is not an ordinary failed edit.
+    # Stop both correction loops rather than applying the last value or
+    # requesting the same change again under another paid operation.
+    result = object_response(reply, duplicate_blocker="editorial_patch_ambiguous")
     patches = result.get("patches")
     if set(result) != {"patches"} or not isinstance(patches, list) or not 1 <= len(patches) <= 12:
         raise UnsafeToTest("editorial_patch_invalid")

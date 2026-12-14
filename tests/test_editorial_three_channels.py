@@ -38,6 +38,9 @@ class ThreeChannelRegression(unittest.TestCase):
     def test_exact_legends_verdict_mixed_findings_and_paid_replay(self):
         self.assertEqual(self.run_fixture("legends-verdict"), "legends verdict verified")
 
+    def test_conflicting_patch_keys_stop_both_edit_paths_without_a_new_request(self):
+        self.assertEqual(self.run_fixture("ambiguous-patch"), "ambiguous patches stopped")
+
 
 def install_isolation():
     forbidden = []
@@ -403,6 +406,36 @@ class Fixture:
         assert all(self.store.data[k] == v for k, v in paid.items())
 
 
+def verify_ambiguous_patch():
+    channel = "legends"
+    prefix = "articles/" + digest(f"{JOB}/{channel}/1") + "/"
+    for operation in ("edit-correction-2", "audit-correction-2"):
+        f = Fixture()
+        if operation.startswith("edit-"):
+            f.replies["edit"] = article(channel).replace("Подпишитесь на", "<bad>Подпишитесь на")
+            f.replies[operation] = ('{"patches":[{"before":"<bad>Подпишитесь на",'
+                                    '"after":"Не подписывайтесь", "after":"Подпишитесь на"}]}')
+        else:
+            f.replies["editorial_and_image_plan"] = {**audit(channel), "issues": ["Уточнить призыв."]}
+            f.replies[operation] = '{"patches":[{"before":"Подпишитесь на","after":"Читайте"}],"patches":[]}'
+        with ExitStack() as stack:
+            f.install(stack)
+            for run in range(2):
+                try:
+                    f.run(channel, target="visual_plan")
+                except core.CoreBlocked as exc:
+                    assert str(exc) == "editorial_patch_ambiguous"
+                else:
+                    raise AssertionError("ambiguous patch accepted")
+                assert (channel, operation) in f.sent
+                assert prefix + "inputs/editorial-selection.json" not in f.store.data
+                records = {k: v for k, v in f.store.data.items() if "/requests/" in k}
+                if not run:
+                    frozen = records, set(f.sent)
+                else:
+                    assert frozen == (records, f.sent)
+
+
 def verify_legends_verdict():
     channel = "legends"
     note = "Отсутствуют существенные проблемы, мешающие публикации в жанре художественной городской мистики."
@@ -457,6 +490,12 @@ if __name__ == "__main__":
     from src.editorial_zen_executor import MeteredRouter, execute
     from tests.test_editorial_cinema_sources import ONE, jpg, private_entry
     from tests.test_editorial_zen_executor import Store
+
+    if sys.argv[1:] == ["ambiguous-patch"]:
+        verify_ambiguous_patch()
+        assert not forbidden
+        print("ambiguous patches stopped")
+        sys.exit(0)
 
     if sys.argv[1:] == ["legends-verdict"]:
         verify_legends_verdict()
