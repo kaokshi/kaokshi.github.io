@@ -882,6 +882,13 @@ if __name__ == "__main__":
         print(json.dumps({**report, "externalRequests": len(forbidden)}, sort_keys=True))
         sys.exit(0)
 
+    if sys.argv[1:] == ["pair-guard"]:
+        from tests.test_editorial_zen_pair_guard import verify_pair
+        verify_pair(Fixture, Store, JOB, CHANNELS)
+        assert not forbidden
+        print("private pair verified")
+        sys.exit(0)
+
     if sys.argv[1:] == ["private-batch"]:
         from tests.test_editorial_zen_parallel import verify_batches
         verify_batches(Fixture, JOB, CHANNELS)
