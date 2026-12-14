@@ -476,7 +476,10 @@ def _mentions(text, names, minimum=1, *, key=cinema_search_key):
     return any(len(title_key(name)) >= minimum and " " + name + " " in excerpt for name in names)
 
 
-_EDITION_YEAR = re.compile(r"\(\s*((?:18|19|20)\d{2})\s*\)|\[\s*((?:18|19|20)\d{2})\s*\]")
+# A review and a still can name the same remake as "Title (2001 film)"
+# or "Title (фильм, 2001)". Do not infer editions from arbitrary prose.
+_EDITION_DATE = r"(?:фильм\s*,\s*)?((?:18|19|20)\d{2})(?:\s+(?:film|movie))?"
+_EDITION_YEAR = re.compile(rf"\(\s*{_EDITION_DATE}\s*\)|\[\s*{_EDITION_DATE}\s*\]", re.I)
 _PART_NUMBER = re.compile(r"[0-9]{1,3}|ii|iii|iv|vi{0,3}|ix|xi{0,3}")
 _PART_LABEL = re.compile(r"part|chapter|episode|vol(?:ume)?|часть|глава|эпизод|том")
 
@@ -728,8 +731,7 @@ def still_title_consistent(title, caption, year=None, *, cast=False):
                 # directly attached to the title. Don't infer a date from
                 # ordinary numbers, a cast credit or words within the title.
                 subject = _STILL_CREDIT.split(label, maxsplit=1)[0]
-                years = r"\(\s*((?:18|19|20)\d{2})\s*\)|\[\s*((?:18|19|20)\d{2})\s*\]"
-                for match in re.finditer(years, subject):
+                for match in _EDITION_YEAR.finditer(subject):
                     if int(match[1] or match[2]) != year:
                         prefix = cinema_search_key(subject[max(0, match.start() - 512):match.start()])
                         if (" " + prefix).endswith(" " + expected):

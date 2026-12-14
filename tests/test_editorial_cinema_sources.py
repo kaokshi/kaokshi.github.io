@@ -1061,6 +1061,9 @@ class PressIdentityTests(unittest.TestCase):
                 base = "<h1>The North</h1>" + "".join(slide(i) for i in range(valid))
                 for extra, keep in ((slide(7, "Poster"), False), (slide(7, alt="Frame from The North II"), False),
                                     (slide(7, "The North (2001), film still"), False),
+                                    (slide(7, "The North (2001 film), film still"), False),
+                                    (slide(7, alt="«The North» [фильм, 2001]"), False),
+                                    (slide(7, alt="The North (2024 film)"), True),
                                     (slide(7, alt="The North [2001]"), False), (slide(7), True),
                                     ("<div hidden>" + slide(7, "Poster") + "</div>", True)):
                     for pair in (slide(7) + extra, extra + slide(7)):
@@ -2180,6 +2183,7 @@ class CinemaSourcesTest(unittest.TestCase):
 
         entry = film(ONE["qid"], "The North", 2024)
         for note in ("The North (2001), film still", "The North [2001], movie still",
+                     "The North (2001 film), film still", "«The North» (фильм, 2001), кинокадр",
                      "«The North» (２００１), кинокадр"):
             item = page(entry, 1, description=note + " © 2024")
             calls = []
@@ -2194,6 +2198,8 @@ class CinemaSourcesTest(unittest.TestCase):
                 self.assertEqual(calls, ["commons.wikimedia.org"])
 
         for title, caption in (("The North", "The North (2024), film still | Photo by Another (2001)"),
+                               ("The North", "The North (фильм, 2024), кинокадр | The North (2001 film)"),
+                               ("The North", "The North (2001 votes), film still © 2024"),
                                ("The North", "Archive (2001), The North (2024), film still"),
                                ("Moon 2049", "Moon 2049, film still © 2024"),
                                ("Room (1984)", "Room (1984) [2024], film still")):
@@ -2227,6 +2233,7 @@ class CinemaSourcesTest(unittest.TestCase):
                     f'<div class="caption swiper-no-swiping">{text}</div>')
 
         for label, keep in ((valid, True), ("Scene", True), ("Person in Other. © 2024", False),
+                            ("Test fixture Alpha (2001 film), film still", False),
                             ("Film still from Other", False), ("Scene © 2024", True),
                             (valid.replace("Alpha", "Alpha II"), False), (valid + " Poster", False),
                             (valid.replace("2024", "2001"), False), (valid + " © 2001", False)):
