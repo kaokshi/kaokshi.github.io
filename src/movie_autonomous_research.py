@@ -122,6 +122,16 @@ def original_title(entity):
     return entity.get("labels", {}).get("en", {}).get("value")
 
 
+def _english_title_pair(qid, movie):
+    """Attest a label and a single active work title on the same explicit entity, never aliases."""
+    label = movie["labels"].get("en")
+    statements = _statements(movie, "P1476")
+    title = _active_value(statements[0]) if len(statements) == 1 else None
+    if (matching_entity(qid, movie, require_id=True) and isinstance(label, dict) and isinstance(title, dict)
+            and label.get("language") == title.get("language") == "en"):
+        return label.get("value"), title.get("text")
+
+
 def _imdb_id(entity):
     return next((value for value in claim_values(entity, "P345")
                  if isinstance(value, str) and re.fullmatch(r"tt[0-9]{7,9}", value)), None)
@@ -260,7 +270,7 @@ def movie_sources(task, payload, *, get_json=fetch_json, include_plot=True):
     plot_documents = [_plot_document(wiki_title, get_json)] if include_plot else []
     movie_name, directors, cast, cast_roles, fact_lines = identity_lines(qid, movie, title, years, get_json)
     identity_url = "https://www.wikidata.org/wiki/" + qid
-    return {
+    result = {
         "status": "source_documents_retrieved_not_plot_verified",
         "film": {"qid": qid, "title": movie_name,
                  "title_ru": movie.get("labels", {}).get("ru", {}).get("value"),
@@ -278,6 +288,9 @@ def movie_sources(task, payload, *, get_json=fetch_json, include_plot=True):
         "character_roles_verified": False,
         "publication_authorized": False,
     }
+    if not include_plot and (pair := _english_title_pair(qid, movie)):
+        result["verified_english_titles"] = pair
+    return result
 
 
 def identity_lines(qid, movie, title, years, get_json):
