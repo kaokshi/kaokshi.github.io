@@ -1322,10 +1322,15 @@ class Session:
         manifest = self.read(metadata_file)
         if manifest is None:
             return None
-        record = json.loads(manifest)
+        reason = "image_attempt_artifact_integrity_failed"
+        record = checkpoint_record(manifest, reason)
+        expected = record.get("original_sha256")
+        if (not isinstance(record.get("asset"), dict) or not record["asset"]
+                or not isinstance(expected, str) or not re.fullmatch(r"[a-f0-9]{64}", expected)):
+            raise CoreBlocked(reason)
         raw = self.read(filename)
-        if raw is None or digest(raw) != record.get("original_sha256"):
-            raise CoreBlocked("image_attempt_artifact_integrity_failed")
+        if not raw or digest(raw) != expected:
+            raise CoreBlocked(reason)
         return raw, record["asset"]
 
     def pin_legacy_legends_images(self):

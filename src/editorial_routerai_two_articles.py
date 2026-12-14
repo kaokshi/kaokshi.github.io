@@ -24,6 +24,7 @@ from .editorial_cinema import (CINEMA_GALLERY_ROUNDS, CREATOR_RECOVERY_ARTICLE, 
                                MIN_RELEASE_YEAR, PREFERRED_RELEASE_YEARS, eligible_year,
                                creator_studio_registry, evidence as film_evidence, fetch_still, has_usable_stills, registered_stills,
                                review_source_reader, still_candidates, still_routes, validate_evidence_binding)
+from .editorial_image_provenance import metadata_sha256
 from .editorial_layout import arrange
 from .editorial_memory import digest
 from .editorial_no_repeat import normalize, topic_duplicate_reason, words
@@ -815,6 +816,25 @@ def cached_still(cache, film, row, private_read):
         except (Blocked, ValueError, OSError):
             cache[key] = None
     return cache[key]
+
+
+def verify_saved_still(raw, metadata, film, candidates):
+    """Check the exact frozen route against retained pixels, never fetch or substitute."""
+    sha = digest(raw)
+    for row in candidates:
+        if row["sha256"] != sha:
+            continue
+        try:
+            # Reuse the same source, identity, path and grant checks as initial
+            # admission. Both transports are deliberately local to this attempt.
+            _, expected = fetch_still(
+                row, film, downloader=lambda url, *a, **kw: raw if url == row["asset_url"] else None,
+                private_read=lambda path: raw if path == row.get("private_path") else None)
+            if metadata_sha256(metadata) == metadata_sha256(expected):
+                return
+        except (Blocked, TypeError, KeyError, ValueError):
+            continue
+    raise UnsafeToTest("image_attempt_artifact_integrity_failed")
 
 
 def first_available_still(cache, film, routes, private_read):
@@ -1887,9 +1907,9 @@ def illustrate(spend, save, report, channel, article, title, visual, scenes, ind
         prompt = illustration_prompt(scene["brief"], visual, must_show)
         first_attempt = 2 if slot == 1 and prior_section_attempt else 1
         previous_images = rows + [accepted[0] for number, accepted in accepted_images.items() if number > slot]
-        unused_stills = ([row for row in still_candidates(scene, film, film_registry)
-                          if row["sha256"] not in {image["original_sha256"] for image in previous_images}]
-                         if film else [])
+        candidates = still_candidates(scene, film, film_registry) if film else []
+        unused_stills = [row for row in candidates
+                         if row["sha256"] not in {image["original_sha256"] for image in previous_images}]
         if gallery_stills is not None:
             # The frozen gallery pins pixels, never permission to substitute
             # another frame. Only registered paths to that exact SHA survive.
@@ -1940,6 +1960,8 @@ def illustrate(spend, save, report, channel, article, title, visual, scenes, ind
                 saved = checkpoints.read_attempt_asset(filename, f"{channel}/attempts/{stage}.json") if checkpoints else None
                 if saved:
                     raw, metadata = saved
+                    if film:
+                        verify_saved_still(raw, metadata, film, candidates)
                 elif film:
                     if film_candidates is None and unused_stills:
                         film_candidates = ranked_film_stills(
