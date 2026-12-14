@@ -518,6 +518,60 @@ class CinemaEvidenceContextTests(unittest.TestCase):
                         result = self.select([a, b], detailed=True, depth=depth)
                         self.assertIs(result["spoilers"], length < limit)
 
+    def test_title_only_after_the_excerpt_never_unlocks_a_plot_or_an_extra_request(self):
+        from unittest.mock import Mock, patch
+        from src.editorial_routerai_two_articles import CINEMA_SOURCE_BLOCKERS
+
+        self.assertNotIn("cinema_review_title_outside_excerpt", CINEMA_SOURCE_BLOCKERS)
+        for depth, limit in ((0, 2000), (1, 6000), (2, 6000)):
+            a = self.article("https://www.paramount.com/first", "A")
+            b = self.article("https://www.rogerebert.com/reviews/other", "B")
+            b["text"] = ("Another movie. " * 480)[:limit] + " Synthetic Fixture. Footer."
+            c = self.article("https://www.rogerebert.com/reviews/third", "C")
+            fetch = Mock(return_value=[a, b])
+            with self.subTest(depth=depth), patch("src.editorial_cinema.review_source_urls",
+                                                  return_value=["https://www.bbc.com/extra"]):
+                if depth == 2:
+                    with self.assertRaisesRegex(Blocked, "cinema_review_title_outside_excerpt"):
+                        self.select([a, b], detailed=True, depth=depth, fetch=fetch)
+                else:
+                    review = self.select([a, b], detailed=True, depth=depth, fetch=fetch)
+                    self.assertFalse(review["spoilers"])
+                    self.assertEqual(review["records"][1:], [a])
+                fetch.assert_called_once()
+                complete = self.select([a, b, c], detailed=True, depth=depth)
+                self.assertTrue(complete["spoilers"])
+                self.assertEqual(complete["records"][1:], [a, c])
+
+    def test_cutoff_cannot_create_a_complete_title_that_only_occurs_later(self):
+        a = self.article("https://www.paramount.com/first", "A")
+        b = self.article("https://www.rogerebert.com/reviews/other", "B")
+        title = "Synthetic Fixture"
+        for suffix in ("s", "ⓢ", "2", "\u0301", ".", " "):
+            b["text"] = "Review ".ljust(6000 - len(title)) + title + suffix + " Footer: " + title
+            with self.subTest(suffix=suffix):
+                if suffix in (".", " "):
+                    self.assertEqual(self.select([a, b])["records"][1:3], [a, b])
+                else:
+                    with self.assertRaisesRegex(Blocked, "cinema_review_title_outside_excerpt"):
+                        self.select([a, b])
+
+    def test_registered_reviews_also_need_the_title_in_the_excerpt(self):
+        from unittest.mock import patch
+
+        a = self.article("https://www.paramount.com/first", "A")
+        b = self.article("https://www.rogerebert.com/reviews/registered", "B")
+        b["text"] = "Other story. " * 500 + "Synthetic Fixture"
+        with patch("src.editorial_cinema.review_source_urls", return_value=[b["url"]]):
+            def fetch(urls, _):
+                return [r for r in (a, b) if r["url"] in urls]
+
+            with self.assertRaisesRegex(Blocked, "cinema_review_title_outside_excerpt"):
+                self.select([a], fetch=fetch)
+            with self.assertRaisesRegex(Blocked, "cinema_review_title_outside_excerpt"):
+                self.select([], depth=1, fetch=fetch)
+            self.assertEqual(self.select([a], depth=1, fetch=fetch)["records"][1:], [a])
+
     def test_a_valid_pair_survives_an_earlier_syndicated_copy(self):
         first = self.article("https://www.paramount.com/one", "A")
         second = self.article("https://paramount.com/two", "B")
