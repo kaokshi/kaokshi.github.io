@@ -426,6 +426,21 @@ class MeteredRouter(Spend):
         self.session.save(policy, json_bytes({"reasoning": "off"}))
         return "off"
 
+    def chat_attempt(self, operation, role, prompt, cap, pictures):
+        # Contact sheets are not individual scene reviews. Keep all criteria,
+        # the ordered sheet and advisory semantics; only compress the response.
+        if (operation.removesuffix(ROUTERAI_LENGTH_RETRY_SUFFIX) == "article_visual_review"
+                and role in {"brain", "visual_plan"} and len(pictures) == 1
+                and self.session.compact_visual_review(operation)):
+            prompt += ("\nВерни один короткий JSON без Markdown и без пересказа кадров. "
+                       "Ключи только passed, best_cover_slot, issues. Оцени все слоты, включая обложку. "
+                       "В issues сохрани каждый обнаруженный недостаток и нарушение запрета: "
+                       "номер слота и одна короткая фраза без повтора. Если замечаний нет, issues = []. "
+                       "Не смягчай вердикт ради краткости.")
+            if operation == "article_visual_review" and cap == 1000:
+                cap = 1536  # Existing second-attempt ceiling stays at 2000, not 3072.
+        return prompt, cap
+
     def chat(self, channel, stage, role, prompt, cap, **kwargs):
         if (role in {"brain", "visual_plan"} and kwargs.get("pictures")
                 and stage.endswith(("-qas", "-scene-review"))
@@ -1257,7 +1272,9 @@ class Session:
 
     def compact_visual_review(self, stage):
         key = f"requests/{stage}.format.json"
-        expected = json_bytes({"schema": "zen-core/compact-visual-review-v1"})
+        contact = stage.removesuffix(ROUTERAI_LENGTH_RETRY_SUFFIX) == "article_visual_review"
+        expected = json_bytes({"schema": "zen-core/compact-contact-review-v1" if contact
+                                else "zen-core/compact-visual-review-v1"})
         saved = self.read(key)
         if saved is not None:
             if saved != expected:
