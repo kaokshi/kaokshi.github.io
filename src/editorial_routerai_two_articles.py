@@ -1942,12 +1942,24 @@ def illustrate(spend, save, report, channel, article, title, visual, scenes, ind
     # Cinema resumes can have accepted slots after a missing slot. Load them
     # before ranking any candidates, just as in partial repairs. Otherwise an
     # earlier missing slot can reuse a frame already accepted for a later section.
-    preload_accepted = repairs is not None or seedream_recovery or (film is not None and checkpoints is not None)
+    # Offline v3 only: verify already accepted sections before resuming an
+    # earlier slot. Stage their sidecars outside the ImageIndex search path
+    # so a match can be attributed specifically to a *later* accepted slot.
+    rehearsal_resume = (only_slot is None and channel == "legends" and active_policy() == "v3"
+                        and checkpoints is not None and not any((skip_cover, prior_section_attempt, film,
+                                                                  repairs is not None, seedream_recovery,
+                                                                  assigned_assets, asset_recovery))
+                        and all(scene.get("stop_exact_rejected_repeat") for scene in scenes)
+                        and callable(getattr(type(checkpoints), "require_untouched_frame_review", None)))
+    images_dir = path / channel / "images"
+    preload_folder = path / "resume-verified" if rehearsal_resume else images_dir
+    preload_accepted = (rehearsal_resume or repairs is not None or seedream_recovery
+                        or (film is not None and checkpoints is not None))
     if preload_accepted:
         for slot in range(len(scenes)):
             if slot == 0 and skip_cover:
                 continue
-            accepted = checkpoints.image(slot, path / channel / "images")
+            accepted = checkpoints.image(slot, preload_folder)
             if accepted is not None:
                 accepted_images[slot] = accepted
     if repairs is not None:
@@ -1971,6 +1983,14 @@ def illustrate(spend, save, report, channel, article, title, visual, scenes, ind
                         else checkpoints.image(slot, path / channel / "images"))
             if accepted:
                 row, raw = accepted
+                if rehearsal_resume:
+                    # Move only verified, already local files. Keep the
+                    # captured metadata bytes without a second store fetch.
+                    images_dir.mkdir(parents=True, exist_ok=True)
+                    cached = preload_folder / row["file"]
+                    destination = images_dir / row["file"]
+                    cached.replace(destination)
+                    cached.with_suffix(".json").replace(destination.with_suffix(".json"))
                 rows.append(row)
                 previews.append(accepted_preview(raw))
                 continue
@@ -1988,7 +2008,9 @@ def illustrate(spend, save, report, channel, article, title, visual, scenes, ind
         must_show = scene.get("must_show", ())
         prompt = illustration_prompt(scene["brief"], visual, must_show)
         first_attempt = 2 if slot == 1 and prior_section_attempt else 1
-        previous_images = rows + [accepted[0] for number, accepted in accepted_images.items() if number > slot]
+        later = [accepted[0] for number, accepted in accepted_images.items() if number > slot]
+        previous_images = rows + later
+        later_verified = later if rehearsal_resume else []
         candidates = still_candidates(scene, film, film_registry) if film else []
         unused_stills = [row for row in candidates
                          if row["sha256"] not in {image["original_sha256"] for image in previous_images}]
@@ -2152,9 +2174,21 @@ def illustrate(spend, save, report, channel, article, title, visual, scenes, ind
                 if scores[0] <= scores[1]:
                     pixels["siglip_scene_flag"] = True
 
+            later_duplicate = next(("image_duplicate" for old in later_verified
+                                    if record["original_sha256"] in (old["sha256"], old["original_sha256"])), None)
             try:
+                if later_duplicate:
+                    raise ValueError(later_duplicate)
                 row = index.save(raw, metadata, scene, title, candidate, require_scene_score=False,
                                  inspect_pixels=inspect_pixels)
+                if later_verified:
+                    direct_match = duplicate_reason(
+                        row["sha256"], row["original_sha256"], row["perceptual_hash"], row["image_embedding"],
+                        [(old[key], old["perceptual_hash"]) for old in later_verified
+                         for key in ("sha256", "original_sha256")],
+                        [old["image_embedding"] for old in later_verified if old["match_model"] == row["match_model"]])
+                    if direct_match in {"image_duplicate", "image_semantically_near_duplicate"}:
+                        later_duplicate = direct_match
                 reason = duplicate_reason(row["sha256"], row["original_sha256"], row["perceptual_hash"],
                                           row["image_embedding"],
                                           [(prior["original_sha256"], prior["perceptual_hash"]) for prior in previous_images],
@@ -2167,6 +2201,19 @@ def illustrate(spend, save, report, channel, article, title, visual, scenes, ind
             except (OSError, ValueError) as exc:
                 issues.append(str(exc) if type(exc) is ValueError and
                               str(exc).startswith("image_") else "image_decode_or_match_failed")
+
+            if later_duplicate:
+                checkpoints.require_untouched_frame_review(prefix, attempt, last)
+                save(f"{channel}/attempts/{stage}-qa.json", json_bytes({
+                    **record, "status": "rejected", "review_skipped": "accepted_later_frame_duplicate",
+                    "local_issues": [later_duplicate],
+                    **image_failure(report, channel, stage, slot, attempt, "image_decision_ambiguous",
+                                    "inspect_duplicate_against_accepted_gallery"),
+                }))
+                candidate.unlink(missing_ok=True)
+                candidate.with_suffix(".json").unlink(missing_ok=True)
+                failed.append(slot)
+                break
 
             if pixel_key in rejected_frames:
                 # The replacement has no new pixels to review. Never bypass

@@ -946,6 +946,16 @@ if __name__ == "__main__":
         print("legends pilot verified")
         sys.exit(0)
 
+    if sys.argv[1:] == ["legends-resume-gallery"]:
+        from scripts.zen_private_batch_offline import clean_environment
+        from tests.test_editorial_legends_resume_gallery import verify_resume_gallery
+        if not clean_environment():
+            raise SystemExit(1)
+        verify_resume_gallery(Fixture, JOB)
+        assert not forbidden
+        print("legends gallery resume verified")
+        sys.exit(0)
+
     if (len(sys.argv) == 3 and sys.argv[1] == "legends-repeat"
             and sys.argv[2] in ("pixels", "history", "legacy", "parity")):
         from scripts.zen_private_batch_offline import clean_environment
