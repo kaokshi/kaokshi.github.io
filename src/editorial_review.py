@@ -344,8 +344,8 @@ def claim_anchored(claim, sources_text, *, signed=True):
     return values <= numeric(sources_text) and all(" " + n + " " in corpus for n in names)
 
 
-LEGACY_FACT_CHECKERS = ("v1", "verbatim-excerpts", "verbatim-single", "v2", "v3", "v4", "v5", "v6")
-CURRENT_FACT_CHECKER = "v7"
+LEGACY_FACT_CHECKERS = ("v1", "verbatim-excerpts", "verbatim-single", "v2", "v3", "v4", "v5", "v6", "v7")
+CURRENT_FACT_CHECKER = "v8"
 
 _MEASURE_UNIT = re.compile(
     r"[^\S\r\n]*(?:(?P<percent>%|процент(?:а|ов)?\b|percent\b)|"
@@ -353,19 +353,31 @@ _MEASURE_UNIT = re.compile(
     r"(?P<scale>[cсf]|цельсия|фаренгейта|celsius|fahrenheit)\b)", re.I)
 
 
-def _measurement_units(text, values=None):
+def _units_by_value(text, *, shared=False):
     """Only explicit comparable units. Do not guess scales or convert measurements."""
-    units = set()
-    for _, end, value in _measurements(text):
-        if values is not None and value not in values:
-            continue
+    units, previous = {}, None
+    for start, end, value in _measurements(text):
         unit = _MEASURE_UNIT.match(text, end)
         if unit:
-            if unit["percent"]:
-                units.add("%")
-            else:
-                units.add("F" if unit["scale"].casefold().startswith(("f", "ф")) else "C")
+            scale = "%" if unit["percent"] else (
+                "F" if unit["scale"].casefold().startswith(("f", "ф")) else "C")
+            units.setdefault(value, set()).add(scale)
+            # Only an explicit dash between adjacent numeric endpoints
+            # shares a trailing unit, e.g. 15–20 °C. Never cross words.
+            if shared and previous and text[previous[0]:start].strip() in {"-", "–", "—"}:
+                units.setdefault(previous[1], set()).add(scale)
+        previous = end, value
     return units
+
+
+def _measurement_units(text, values=None):
+    return {unit for value, scales in _units_by_value(text).items()
+            if values is None or value in values for unit in scales}
+
+
+def _unit_conflict(asserted, evidence):
+    # An unspecified unit on either side is not an explicit scale conflict.
+    return any(not asserted[value] <= evidence[value] for value in asserted.keys() & evidence.keys())
 
 # Classification fields on the distributor's own title page. Editorial reviews,
 # search snippets and the presence of the same number elsewhere cannot confirm them.
@@ -510,6 +522,7 @@ def fact_evidence_for_version(version, text, audit, records):
     numeric = numbers if signed else _historical_numbers
     verified = []
     issues = []
+    source_units = {}
     corpus = "\n".join(row["text"] for row in records if isinstance(row, dict)
                        and row.get("status") == "accessible" and isinstance(row.get("text"), str)
                        and (not cited_only or citable_evidence(row)))
@@ -558,6 +571,17 @@ def fact_evidence_for_version(version, text, audit, records):
                 if (level >= 7 and claimed - cited
                         and _measurement_units(claim, claimed - cited) & _measurement_units(quote)):
                     raise ValueError
+                if level >= 8 and (claimed or cited):
+                    # The same numeral can describe different quantities. A
+                    # translated paraphrase must not silently turn 35 °F into
+                    # 35 °C, even when the page lists both in separate places.
+                    if source not in source_units:
+                        source_units[source] = _units_by_value(evidence["text"], shared=True)
+                    stated, extracted = _units_by_value(claim, shared=True), _units_by_value(quote, shared=True)
+                    if (_unit_conflict(stated, extracted)
+                            or _unit_conflict(extracted, source_units[source])
+                            or _unit_conflict(stated, source_units[source])):
+                        raise ValueError
                 if (any(_opposite(value) in cited for value in claimed - cited)
                         or any(not _signs_supported(item, evidence["text"]) for item in quotes)):
                     raise ValueError
