@@ -3024,7 +3024,10 @@ def evaluate_channel(channel, spend, save, report, index, path, catalogue, prior
     shot_requirements = (seedream_only and not legacy_seedream and not resume and active_policy() == "v3"
                          and getattr(spend, "models", {}).get("image") == SUNBURST
                          and pinned_legends_shot_requirements(checkpoints))
-    licensed_photos = bool(checkpoints and channel not in CINEMA_CHANNELS and (legacy_seedream or spend.image_price == 0))
+    # A package-only replay has no new price quote. Keep the pinned image
+    # route instead of mistaking the zero spending allowance for a photo plan.
+    photo_plan = spend.image_price == 0 and getattr(spend, "replay_illustrations", False) is not True
+    licensed_photos = bool(checkpoints and channel not in CINEMA_CHANNELS and (legacy_seedream or photo_plan))
     skip_cover = bool(resume and resume.get("failed_cover"))
     reserve = (other_images + (0 if channel in CINEMA_CHANNELS else 7 - skip_cover)) * spend.image_price
     history_titles, history_text = prior

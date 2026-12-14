@@ -35,6 +35,9 @@ class ThreeChannelRegression(unittest.TestCase):
     def test_from_plan_to_sealed_package_without_a_live_connection(self):
         self.assertEqual(self.run_fixture(), "three synthetic packages verified")
 
+    def test_package_replays_exact_sealed_files_without_prices_or_account_mutations(self):
+        self.assertEqual(self.run_fixture("package-replay"), "package receipts verified")
+
     def test_exact_legends_verdict_mixed_findings_and_paid_replay(self):
         self.assertEqual(self.run_fixture("legends-verdict"), "legends verdict verified")
 
@@ -130,7 +133,7 @@ class Tensor:
 
 
 class Fixture:
-    def __init__(self):
+    def __init__(self, *, claudy_edit=False):
         self.store = Store()
         self.cloud = CloudCore(self.store)
         self.models = json.loads(core.CONFIG.read_bytes())["future_order_models"]
@@ -138,6 +141,11 @@ class Fixture:
         settings = {"models": {"revision": 7, "value": self.models,
                                "hash": digest(core.settings_canonical(self.models, reasoning))},
                     "reasoning": reasoning}
+        if claudy_edit:
+            from tests.test_editorial_claudy_executor import SONNET, settings as mixed_settings
+            self.models["edit"] = SONNET
+            providers = {r: "claudy" if r == "edit" else "routerai" for r in self.models}
+            settings = mixed_settings(providers=providers, models=self.models, reasoning=reasoning)
         job = {"id": JOB, "mode": "autonomous", "editorialSettings": settings,
                "plan": {"items": [{"channel": ch, "count": 1} for ch in CHANNELS], "day": None, "instructions": ""}}
         self.cloud.access(lambda c: c.submit(job), change=True)
@@ -515,6 +523,135 @@ def verify_correction_base():
             assert all(f.store.data[k] == v for k, v in frozen.items())
 
 
+def verify_package_replay():
+    from src.editorial_routerai_receipts import reply_proof
+    from src.editorial_zen_executor import Session
+    from tests.test_editorial_claudy_executor import FakeClaudy, T0, counter
+
+    for channel in CHANNELS:
+        mixed = channel == "science"
+        f = Fixture(claudy_edit=mixed)
+        f.bad_score = False
+        key = f"{JOB}/{channel}/1"
+        root = "articles/" + digest(key) + "/"
+        history, paths = {}, []
+        original = Session.pass_stage
+
+        def freeze(session, stage, *args, **kwargs):
+            original(session, stage, *args, **kwargs)
+            if stage == "edit" and channel == "legends":
+                # An unselected lost correction is neither a bill nor a repeat.
+                def lost(c):
+                    op = key + "/audit-correction-2"
+                    c.reserve_call(op, key, "visual_plan", "required_correction", 1)
+                    c.retain_bounded_uncertain(op, 1, "a" * 64)
+                f.cloud.access(lost, change=True)
+            if stage in ("images", "qa"):
+                history[stage] = f.store.data.copy()
+
+        def tracked(path, token, body=None, **options):
+            paths.append(path)
+            if "on_generation_id" in options:
+                options["on_generation_id"]("rai-fixture-" + f.operation.get()[1])
+            return f.transport(path, token, body, **options)
+
+        def files():
+            return {name: digest(data) for name, data in f.store.data.items() if name.startswith(root + "delivery/")}
+
+        def billing(c):
+            return list(map(tuple, c.db.execute("SELECT * FROM spend ORDER BY id"))), c.snapshot()["budget"]
+
+        with ExitStack() as stack:
+            f.install(stack)
+            # ZIP and DOCX encode local timestamps; compare actual bytes at the same time.
+            stack.enter_context(patch("time.time", return_value=1796126400.0))
+            # A target of "package" alone never suppresses discovery or balance checks.
+            if channel == "cinema":
+                fresh = f.store.data.copy()
+                for missing, credit, reason in ((True, 1000, "required_model_missing_in_catalog"),
+                                                (False, 0, "routerai_balance_insufficient")):
+                    f.store.data = fresh.copy()
+                    transport = Mock(return_value={"data": []}) if missing else Mock(wraps=f.transport)
+                    balance = Mock(return_value=credit)
+                    try:
+                        execute(f.cloud, key, "fixture", target="package", transport=transport, balance=balance,
+                                guard=lambda *_: 0, account=Mock(side_effect=AssertionError))
+                    except core.CoreBlocked as exc:
+                        assert str(exc) == reason
+                    else:
+                        raise AssertionError(reason)
+                    assert transport.call_count == 1 and transport.call_args.args[0] == "/models"
+                    assert balance.call_count == int(not missing) and not f.sent
+                f.store.data = fresh
+
+            provider = FakeClaudy([counter("100", T0), counter("100", T0 + 1000), counter("100.05", T0 + 9000)])
+            provider.reply["content"][0]["text"] = article(channel)
+            with patch.object(Session, "pass_stage", new=freeze):
+                execute(f.cloud, key, "fixture", transport=tracked, balance=lambda _: 1000,
+                        guard=lambda *_: 0, account=lambda *a, **k: {}, claudy=provider)
+            assert paths.count("/models") == 1 and provider.sends == int(mixed)
+            direct = files()
+            assert len(direct) == 4
+            cases = ["intact", "missing", "bounded", "header", "amount", "changed-input", "earlier"]
+            if mixed:
+                cases += ["settlement", "counter"]
+            for case in cases:
+                f.store.data = history["images" if case == "earlier" else "qa"].copy()
+                assert not files()
+                requests = root + "requests/"
+                step = "article_visual_review"
+                reply = requests + step + ".json"
+                if case in ("missing", "bounded"):
+                    del f.store.data[reply]
+                if case == "earlier":
+                    del f.store.data[requests + "draft.json"]
+                if case == "header":
+                    del f.store.data[requests + "image-00-attempt-1-qas.generation.json"]
+                if case == "settlement":
+                    del f.store.data[requests + "edit.claudy-settlement.json"]
+                if case == "counter":
+                    f.store.data[requests + "edit.claudy-after.json"] = b"{"
+                if case in ("amount", "bounded"):
+                    def change(c):
+                        with c.db:
+                            c.db.execute("UPDATE spend SET actual=? WHERE id=?",
+                                         (None if case == "bounded" else "0.12", key + "/" + step))
+                        if case == "bounded":
+                            c.retain_bounded_uncertain(key + "/" + step, "0.0001", "b" * 64)
+                    f.cloud.access(change, change=True)
+                if case == "changed-input":
+                    # A self-consistent receipt for a different request is still wrong.
+                    header = requests + step + ".generation.json"
+                    saved, gen = (json.loads(f.store.data[k]) for k in (reply, header))
+                    saved["fingerprint"] = gen["fingerprint"] = "0" * 64
+                    saved.update(reply_proof(key + "/" + step, saved["requestModel"], gen["fingerprint"],
+                                             saved["answer"], gen["generationId"]))
+                    f.store.data[reply], f.store.data[header] = map(pipeline.json_bytes, (saved, gen))
+
+                def evidence():
+                    return {k: v for k, v in f.store.data.items() if k.startswith((requests, root + "inputs/"))}
+
+                frozen = evidence(), f.cloud.access(billing)
+                denied = Mock(side_effect=AssertionError("unexpected provider or billing call"))
+                with ExitStack() as blocked:
+                    for obj, field in ((core.Core, "settle"), (core.Core, "reserve_call"), (pipeline, "commons_photos"),
+                                       (pipeline, "film_evidence"), (pipeline, "request"), (review, "request")):
+                        blocked.enter_context(patch.object(obj, field, new=denied))
+                    try:
+                        execute(f.cloud, key, "fixture", target="package", transport=denied, balance=denied,
+                                guard=lambda *_: 0, account=denied, claudy=Mock(send=denied, counter=denied))
+                    except (core.CoreBlocked, pipeline.UnsafeToTest) as exc:
+                        assert case != "intact" and not files(), (channel, case, str(exc))
+                        expected = {"bounded": "package_required_reply_missing", "missing": "package_required_reply_missing",
+                                    "earlier": "article_parent_reply_missing", "changed-input": "paid_checkpoint_input_changed"}
+                        assert str(exc) == expected.get(case, "package_receipt_invalid"), (case, str(exc))
+                    else:
+                        assert case == "intact" and files() == direct, (channel, case)
+                        assert f.cloud.access(lambda c: c.article_work(key)[1]) is None
+                denied.assert_not_called()
+                assert frozen == (evidence(), f.cloud.access(billing))
+
+
 def verify_legends_verdict():
     channel = "legends"
     note = "Отсутствуют существенные проблемы, мешающие публикации в жанре художественной городской мистики."
@@ -569,6 +706,12 @@ if __name__ == "__main__":
     from src.editorial_zen_executor import MeteredRouter, execute
     from tests.test_editorial_cinema_sources import ONE, jpg, private_entry
     from tests.test_editorial_zen_executor import Store
+
+    if sys.argv[1:] == ["package-replay"]:
+        verify_package_replay()
+        assert not forbidden
+        print("package receipts verified")
+        sys.exit(0)
 
     if sys.argv[1:] == ["correction-base"]:
         verify_correction_base()
