@@ -4154,8 +4154,10 @@ def evaluate_channel(channel, spend, save, report, index, path, catalogue, prior
                          pictures=(contact_sheet(previews),), reserve=other_images * spend.image_price)
     # Once QA has passed, package-only recovery must reconstruct the original
     # report and verify its paid receipt, not apply a new rule to that report.
-    if (channel == "legends" and checkpoints is not None and active_policy() != "v1"
-            and checkpoints.next_stage != "package"):
+    if ((channel == "legends" or channel in SCIENCE_CHANNELS) and checkpoints is not None
+            and active_policy() != "v1" and checkpoints.next_stage != "package"):
+        # Science uses the same advisory contract as Legends: a valid
+        # disagreement is still advisory, a missing verdict is not.
         review = legends_contact_sheet_response(verdict, len(rows))
     else:
         review = object_response(verdict)
