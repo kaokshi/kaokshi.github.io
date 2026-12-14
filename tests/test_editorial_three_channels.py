@@ -20,17 +20,23 @@ from zipfile import ZipFile
 
 
 class ThreeChannelRegression(unittest.TestCase):
-    def test_from_plan_to_sealed_package_without_a_live_connection(self):
+    def run_fixture(self, *args):
         # An audit hook cannot be removed. Keep it, the fake torch module and
         # any unexpected import-time side effects out of the parent test suite.
         with tempfile.TemporaryDirectory() as work:
             env = dict(HOME=work, USERPROFILE=work, TMPDIR=work, TEMP=work, TMP=work)
             if os.name == "nt":
                 env["SystemRoot"] = os.environ["SystemRoot"]
-            result = subprocess.run([sys.executable, "-I", "-B", "-X", "utf8", str(Path(__file__).resolve())],
+            result = subprocess.run([sys.executable, "-I", "-B", "-X", "utf8", str(Path(__file__).resolve()), *args],
                                     env=env, cwd=work, capture_output=True, encoding="utf-8", timeout=150)
         self.assertEqual(result.returncode, 0, result.stderr[-3000:])
-        self.assertEqual(result.stdout.strip(), "three synthetic packages verified")
+        return result.stdout.strip()
+
+    def test_from_plan_to_sealed_package_without_a_live_connection(self):
+        self.assertEqual(self.run_fixture(), "three synthetic packages verified")
+
+    def test_exact_legends_verdict_mixed_findings_and_paid_replay(self):
+        self.assertEqual(self.run_fixture("legends-verdict"), "legends verdict verified")
 
 
 def install_isolation():
@@ -135,6 +141,7 @@ class Fixture:
         self.images = {digest(images.decode_candidate(raw)[0].tobytes()): (ch, i)
                        for ch in CHANNELS for i, raw in enumerate(self.raw[ch])}
         self.operation = ContextVar("operation")
+        self.replies = {}
         self.sent, self.lock, self.bad_score = set(), Lock(), True
 
     def model(self, kind):
@@ -166,7 +173,9 @@ class Fixture:
             i = int(re.match(r"image-(\d+)", stage)[1])
             return {"usage": usage, "data": [{"b64_json": base64.b64encode(self.raw[channel][i]).decode()}]}
         assert path == "/chat/completions"
-        if stage == "plan":
+        if stage in self.replies:
+            reply = self.replies[stage]
+        elif stage == "plan":
             reply = {"title": TITLES[channel], "assignment": "Подготовь развёрнутый материал на вымышленную тему."}
             if channel == "cinema":
                 reply.update(source_topic=ONE["title"], sources=CINEMA)
@@ -394,6 +403,46 @@ class Fixture:
         assert all(self.store.data[k] == v for k, v in paid.items())
 
 
+def verify_legends_verdict():
+    channel = "legends"
+    note = "Отсутствуют существенные проблемы, мешающие публикации в жанре художественной городской мистики."
+    assert not pipeline.legends_clear_verdict("cinema", [note])
+    assert not pipeline.legends_clear_verdict("science", [note])
+    assert not pipeline.legends_clear_verdict(channel, [note + " "])
+    prefix = "articles/" + digest(f"{JOB}/{channel}/1") + "/"
+    for case in ("positive", "mixed", "paid"):
+        f = Fixture()
+        f.bad_score = False
+        issues = [note, "Уточнить призыв."] if case == "mixed" else [note]
+        f.replies["editorial_and_image_plan"] = {**audit(channel), "issues": issues}
+        if case != "positive":
+            f.replies["audit-correction-2"] = {"patches": [
+                {"before": "Подпишитесь на", "after": "Подпишитесь сегодня на"}]}
+            f.replies["audit-correction-2-qa"] = {**audit(channel), "issues": [note] if case == "mixed" else []}
+        with ExitStack() as stack:
+            f.install(stack)
+            if case == "paid":
+                # The legacy path bought a correction even for the positive
+                # verdict. Reproduce that settled selection before replay.
+                with patch.object(pipeline, "legends_clear_verdict", return_value=False):
+                    f.run(channel, target="visual_plan")
+                assert (channel, "audit-correction-2-qa") in f.sent
+            frozen = {k: v for k, v in f.store.data.items() if "/requests/" in k or k.endswith("editorial-selection.json")}
+            f.run(channel, target="package")
+            f.verify(channel)
+            assert all(f.store.data[k] == v for k, v in frozen.items())
+            assert ((channel, "audit-correction-2") in f.sent) == (case != "positive")
+            selection = json.loads(f.store.data[prefix + "inputs/editorial-selection.json"])
+            assert selection["attempt"] == (0 if case == "positive" else 2)
+            raw = f.store.data[prefix + channel + "/qwen-visual-plan.json"]
+            assert digest(raw) == selection["audit_sha256"]
+            assert json.loads(raw)["issues"] == ([] if case == "paid" else [note])
+            seal = json.loads(f.store.data[prefix + "delivery/manifest.json"])
+            text = json.loads(f.store.data[prefix + "reports/" + seal["text_qa_sha256"] + "/legends/text-qa.json"])
+            assert text["editorial_issues"] == []
+            assert text["editorial_verdict"] == (None if case == "paid" else note)
+
+
 if __name__ == "__main__":
     forbidden = install_isolation()
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -408,6 +457,12 @@ if __name__ == "__main__":
     from src.editorial_zen_executor import MeteredRouter, execute
     from tests.test_editorial_cinema_sources import ONE, jpg, private_entry
     from tests.test_editorial_zen_executor import Store
+
+    if sys.argv[1:] == ["legends-verdict"]:
+        verify_legends_verdict()
+        assert not forbidden
+        print("legends verdict verified")
+        sys.exit(0)
 
     fixture = Fixture()
     with ExitStack() as stack:
