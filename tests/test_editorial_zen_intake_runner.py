@@ -83,6 +83,60 @@ class RunnerTest(unittest.TestCase):
             read.return_value = json.dumps({**body, "nextCursor": None}).encode()
             self.assertEqual(discover(url, "a"*64, cursor), (["fixture"], None))
 
+    def test_ambiguous_input_never_advances_cursor_and_receipt_replay_is_idempotent(self):
+        here = "production:index:000000000000001:fixture"
+        next_page = "production:index:000000000000002:fixture"
+        url = "https://example.invalid/internal/zen-core/intake"
+        checkpoint = json.dumps({"schema": "zen-core/intake-runner-v1", "cursor": here}).encode()
+        flags = {"mode": "intents_only", "executionEnabled": False, "publicationAuthorized": False,
+                 "rssEnabled": False}
+        page = json.dumps({**flags, "schema": "zen-core/queue-v1", "stopped": False,
+                           "ids": ["fixture"], "nextCursor": next_page}).encode()
+        job = {"id": "fixture", "mode": "manual", "releaseAt": None,
+               "plan": {"items": [{"channel": "science", "count": 1}], "day": None, "instructions": ""}}
+        command = {"id": "stage:0:fixture/science/1:plan", "article": "fixture/science/1", "stage": "plan",
+                   "mode": "manual", "modeRevision": 0, "createdAt": 42}
+        intent = json.dumps({**flags, "schema": "zen-core/intake-v1", "intent": job, "stageIntent": command}).encode()
+        confirmed = b'{"accepted":true}'
+        with patch("intake_client.bridge_opener") as opener:
+            transport = opener.return_value.open
+            read = transport.return_value.__enter__.return_value.read
+            paths = ["/internal/zen-core/" + step for step in ("queue", "intake", "receipt")]
+            for index, field in enumerate((b'"cursor":', b'"nextCursor":', b'"stage":', b'"accepted":')):
+                rows = [checkpoint, page, intent, confirmed]
+                rows[index] = rows[index].replace(field, field + b'null,' + field, 1)
+                self.store.data[runner.CHECKPOINT] = rows[0]
+                before = dict(self.store.data)
+                transport.reset_mock()
+                read.side_effect = rows[1:]
+                with self.subTest(index=index), self.assertRaises(ValueError):
+                    runner.cycle(self.store, url, "a" * 64, max_pages=1, consume=drain)
+                self.assertEqual([call.args[0].selector for call in transport.call_args_list], paths[:index])
+                self.assertEqual(self.store.data[runner.CHECKPOINT], rows[0])
+                if index < 3:
+                    self.assertEqual(self.store.data, before)
+
+            # A rejected receipt is downstream of durable acceptance. Keep that
+            # exact command and retry its acknowledgement, not a second command.
+            ledger = self.store.data[STATE]
+            read.side_effect = (page, intent, confirmed)
+            result = runner.cycle(self.store, url, "a" * 64, max_pages=1, consume=drain)
+            self.assertEqual(result["delivered"], 1)
+            self.assertEqual(runner.validate_checkpoint(self.store.data[runner.CHECKPOINT]), next_page)
+            self.assertEqual(self.store.data[STATE], ledger)
+
+    def test_incomplete_or_impossible_cycle_summary_never_writes_a_checkpoint(self):
+        cursor = "production:index:000000000000001:fixture"
+        self.store.data[runner.CHECKPOINT] = json.dumps({"schema": "zen-core/intake-runner-v1", "cursor": cursor}).encode()
+        before = dict(self.store.data)
+        for result in (None, {}, {"nextCursor": None, "skipped": 0},
+                       {"nextCursor": None, "skipped": 0, "delivered": True},
+                       {"nextCursor": None, "skipped": -1, "delivered": 0},
+                       {"nextCursor": None, "skipped": 1, "delivered": 20}):
+            with self.subTest(result=result), self.assertRaisesRegex(CoreBlocked, "intake_result_invalid"):
+                runner.cycle(self.store, "", "", consume=Mock(return_value=result), max_pages=1)
+            self.assertEqual(self.store.data, before)
+
     def test_invalid_page_count_or_cursor_never_reaches_queue(self):
         page = Mock()
         for n in (False, True, 0, -1, 11, 1.5):
