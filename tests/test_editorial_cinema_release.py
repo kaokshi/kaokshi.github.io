@@ -261,6 +261,44 @@ class FilmEntityBindingTests(unittest.TestCase):
             return {"entities": {"Q1": self.movie} if params["ids"] == "Q1" else self.people}
         self.fail("unexpected request")
 
+    def test_editorial_identity_does_not_depend_on_an_unused_plot_request(self):
+        from io import BytesIO
+        import json
+        from unittest.mock import Mock, patch
+        from urllib.parse import parse_qs, urlsplit
+        from src.movie_autonomous_research import movie_sources
+
+        def respond(req, timeout):
+            uri = urlsplit(req.full_url)
+            self.assertEqual(uri.hostname, "www.wikidata.org")
+            params = {k: v[0] for k, v in parse_qs(uri.query).items()}
+            return BytesIO(json.dumps(self.lookup(uri.hostname, params)).encode())
+
+        def research(endpoint, params):
+            if params["action"] == "query":
+                return {"query": {"pages": [{"extract": "== Сюжет ==\nНе использовать в обзоре."}]}}
+            return self.lookup(endpoint, params)
+
+        full = movie_sources("discover", {"topic": "«Fixture» (2024)"}, get_json=research)
+        self.assertEqual(full["documents"][1]["text"], "Не использовать в обзоре.")
+        self.calls.clear()
+        url = "https://www.paramount.com/fixture"
+        plan = {"film_title": "Fixture", "qid": "Q1", "year": 2024, "format": "retelling",
+                "spoilers": True, "sources": [url]}
+        fetch = Mock(return_value=[{"status": "accessible", "url": url, "text": "Fixture film notes"}])
+        with patch("src.movie_autonomous_research.urlopen", side_effect=respond):
+            result = evidence(plan, {}, fetch=fetch)
+            self.assertEqual(self.calls, ["wbsearchentities", "wbgetentities", "wbgetentities"])
+            old = evidence(plan, {}, resolver=lambda *_: full, fetch=fetch)
+            self.assertEqual(result, old)
+            self.assertEqual(result["format"], "review")
+            self.assertFalse(result["spoilers"] or result["detailed_plot_evidence"])
+            with self.assertRaisesRegex(Blocked, "film_independent_source_unavailable"):
+                evidence(plan, {}, fetch=lambda *_: [])
+            del self.movie["sitelinks"]
+            with self.assertRaisesRegex(Blocked, "ambiguous"):
+                evidence(plan, {}, fetch=self.fail)
+
     def test_conflicting_or_missing_film_never_reaches_other_sources(self):
         import json
         from src.editorial_cinema import archive_film_identity

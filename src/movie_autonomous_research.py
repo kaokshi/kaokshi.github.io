@@ -203,7 +203,23 @@ def _matching_title(entity, title):
     return any(isinstance(name, str) and name.casefold().replace("ё", "е") == needle for name in names)
 
 
-def movie_sources(task, payload, *, get_json=fetch_json):
+def _plot_document(wiki_title, get_json):
+    page_data = get_json(WIKIPEDIA_API, {
+        "action": "query", "prop": "extracts", "explaintext": 1,
+        "format": "json", "formatversion": 2, "redirects": 1,
+        "titles": wiki_title,
+    })
+    pages = page_data.get("query", {}).get("pages", [])
+    page = pages[0] if isinstance(pages, list) and pages else {}
+    extract = page.get("extract", "") if isinstance(page, dict) else ""
+    match = re.search(r"(?ms)^==\s*(?:Сюжет|Содержание)\s*==\s*(.*?)(?=^==\s*[^=]|\Z)", extract)
+    plot = match.group(1).strip() if match else ""
+    plot_url = "https://ru.wikipedia.org/wiki/" + quote(wiki_title.replace(" ", "_"))
+    return {"url": plot_url, "title": "Описание сюжета: " + wiki_title,
+            "text": plot[:18000], "kind": "secondary"}
+
+
+def movie_sources(task, payload, *, get_json=fetch_json, include_plot=True):
     """Return retrieved documents only after identifying one concrete film.
 
     Never uses Wikipedia plot overlap as a factual 'verified' claim verdict.
@@ -241,19 +257,9 @@ def movie_sources(task, payload, *, get_json=fetch_json):
     if len(matches) != 1:
         raise Blocked("Film identity ambiguous or no Russian plot source")
     qid, movie, wiki_title, years = matches[0]
-    page_data = get_json(WIKIPEDIA_API, {
-        "action": "query", "prop": "extracts", "explaintext": 1,
-        "format": "json", "formatversion": 2, "redirects": 1,
-        "titles": wiki_title,
-    })
-    pages = page_data.get("query", {}).get("pages", [])
-    page = pages[0] if isinstance(pages, list) and pages else {}
-    extract = page.get("extract", "") if isinstance(page, dict) else ""
-    match = re.search(r"(?ms)^==\s*(?:Сюжет|Содержание)\s*==\s*(.*?)(?=^==\s*[^=]|\Z)", extract)
-    plot = match.group(1).strip() if match else ""
+    plot_documents = [_plot_document(wiki_title, get_json)] if include_plot else []
     movie_name, directors, cast, cast_roles, fact_lines = identity_lines(qid, movie, title, years, get_json)
     identity_url = "https://www.wikidata.org/wiki/" + qid
-    plot_url = "https://ru.wikipedia.org/wiki/" + quote(wiki_title.replace(" ", "_"))
     return {
         "status": "source_documents_retrieved_not_plot_verified",
         "film": {"qid": qid, "title": movie_name,
@@ -266,8 +272,7 @@ def movie_sources(task, payload, *, get_json=fetch_json):
         "documents": [
             {"url": identity_url, "title": "Wikidata: " + movie_name,
              "text": "\n".join(fact_lines), "kind": "secondary"},
-            {"url": plot_url, "title": "Описание сюжета: " + wiki_title,
-             "text": plot[:18000], "kind": "secondary"},
+            *plot_documents,
         ],
         "plot_events_verified_against_film": False,
         "character_roles_verified": False,
