@@ -260,23 +260,34 @@ def sources(urls, domains, *, text_limit=15_000, reader=None):
     return records
 
 
-def distinct_science_bodies(records):
-    """Two URLs for the exact same response do not corroborate each other.
+WRITER_SOURCES = 3
+WRITER_EXCERPT = 2000
 
-    Only count documents actually in the writer's three-source window. This
-    checks response identity, not editorial independence or factual accuracy.
+
+def distinct_science_bodies(records):
+    """Require distinct raw responses *and* distinct passages actually sent.
+
+    Different markup, titles or a suffix outside the writer's window cannot
+    corroborate a second copy of the same text. This is not a fact check.
     """
-    hashes = set()
-    for row in records[:3]:
-        sha = row.get("body_sha256")
-        if row.get("status") == "accessible" and isinstance(sha, str) and re.fullmatch(r"[a-fA-F0-9]{64}", sha):
+    hashes, excerpts = set(), set()
+    for row in records[:WRITER_SOURCES]:
+        if not isinstance(row, dict) or row.get("status") != "accessible":
+            continue
+        sha, text = row.get("body_sha256"), row.get("text")
+        if not isinstance(sha, str) or not re.fullmatch(r"[a-fA-F0-9]{64}", sha) or not isinstance(text, str):
+            continue
+        # Keep case, signs and units intact; only whitespace is incidental.
+        excerpt = " ".join(text[:WRITER_EXCERPT].split())
+        if excerpt:
             hashes.add(sha.lower())
-    return len(hashes) >= 2
+            excerpts.add(excerpt)
+    return len(hashes) >= 2 and len(excerpts) >= 2
 
 
 def source_context(records):
-    available = [(i, row) for i, row in enumerate(records, 1) if row["status"] == "accessible"][:3]
-    return "\n\n".join(f"S{i} {row['url']}\n{row['text'][:2000]}" for i, row in available)
+    available = [(i, row) for i, row in enumerate(records, 1) if row["status"] == "accessible"][:WRITER_SOURCES]
+    return "\n\n".join(f"S{i} {row['url']}\n{row['text'][:WRITER_EXCERPT]}" for i, row in available)
 
 
 def quote_found(quote, source, *, legacy=False, signed=True, exact_only=False):
