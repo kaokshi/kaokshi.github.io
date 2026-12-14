@@ -8,6 +8,7 @@ is downloaded, decoded and pinned by SHA-256; rights stay "not_checked" in the
 private package exactly as for the existing press stills.
 """
 from html import unescape
+from html.parser import HTMLParser
 import json
 import re
 from urllib.parse import urlencode, urlsplit
@@ -15,6 +16,7 @@ from urllib.parse import urlencode, urlsplit
 from .editorial_cinema import (DISNEY_IMAGE_CDN, DISNEY_PRESS, SEARCHLIGHT_IMAGE_CDN, SEARCHLIGHT_PRESS,
                                eligible_year, press_scene_candidate, review_source_urls, searchlight_still_asset,
                                still_title_consistent, wikidata_entity_id)
+from .editorial_dzen_feed import non_reader_element
 from .editorial_http import Blocked, ProviderError, check_url, request
 from .editorial_memory import digest
 from .editorial_no_repeat import cinema_search_key
@@ -31,6 +33,65 @@ PRESS_IMAGE = re.compile(r'<img\b[^<>]*\ssrc="([^"]+)"[^<>]*>\s*<div class="swip
                          r'.*?</div>\s*</div>\s*<div class="caption swiper-no-swiping">(.*?)</div>', re.S)
 MAX_GALLERIES = 400
 MAX_STILL_BYTES = 8_000_000
+
+
+class _PressMarkup(HTMLParser):
+    """Retain source spelling, but never treat hidden markup as a gallery or sitemap."""
+    VOID = {"area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta",
+            "param", "source", "track", "wbr"}
+    BREAK = "<!--omitted-->"  # Do not join a label and an image across a removed block.
+
+    def __init__(self):
+        super().__init__(convert_charrefs=False)
+        self.hidden = []
+        self.parts = []
+
+    def handle_starttag(self, tag, attrs):
+        if self.hidden:
+            if tag == self.hidden[-1]:
+                self.hidden.append(tag)
+        elif (tag == "noscript" or non_reader_element(tag, attrs)
+              or (dict(attrs).get("aria-hidden") or "").strip().casefold() == "true"):
+            self.parts.append(self.BREAK)
+            if tag not in self.VOID:
+                self.hidden.append(tag)
+        else:
+            self.parts.append(self.get_starttag_text())
+
+    def handle_startendtag(self, tag, attrs):
+        depth = len(self.hidden)
+        self.handle_starttag(tag, attrs)
+        del self.hidden[depth:]
+
+    def handle_endtag(self, tag):
+        if not self.hidden:
+            self.parts.append(f"</{tag}>")
+        elif tag == self.hidden[-1]:
+            self.hidden.pop()
+
+    def handle_data(self, data):
+        if not self.hidden:
+            self.parts.append(data.replace("<", "&lt;"))
+
+    def handle_comment(self, data):
+        if not self.hidden and "<" in data:
+            self.parts.append(self.BREAK)
+
+    def handle_entityref(self, name):
+        self.handle_data(f"&{name};")
+
+    def handle_charref(self, name):
+        self.handle_data(f"&#{name};")
+
+
+def _visible_markup(text):
+    parser = _PressMarkup()
+    try:
+        parser.feed(text)
+        parser.close()
+    except (AssertionError, ValueError):
+        raise ValueError("invalid_press_markup") from None
+    return "".join(parser.parts)
 
 
 class IdentityStopped(Blocked):
@@ -51,7 +112,7 @@ def searchlight_stills(film, fetch=request, decode=None, *, capture=None, limit=
     # A missing caption must never attach the next image's caption to
     # this asset. Only an explicit src is a candidate, never data-src.
     slides = []
-    for block in re.split(r"(?=<img\b)", body, flags=re.I):
+    for block in re.split(_PressMarkup.BREAK + r"|(?=<img\b)", _visible_markup(body), flags=re.I):
         if match := PRESS_IMAGE.match(block):
             slides.append(match.groups())
             if len(slides) == 70:
@@ -95,7 +156,7 @@ def searchlight_stills(film, fetch=request, decode=None, *, capture=None, limit=
 
 
 def _disney_links(xml, *, gallery=False):
-    for value in re.findall(r"<loc>([^<]+)</loc>", xml):
+    for value in re.findall(r"<loc>([^<]+)</loc>", _visible_markup(xml)):
         url = unescape(value)
         try:
             check_url(url, (DISNEY_PRESS,))
@@ -140,13 +201,14 @@ def landscape(url):
 
 def parse_gallery(html):
     """Film title, copyright year (if stated) and landscape film stills of a gallery page."""
+    html = _visible_markup(html)
     title = film_title(html)
     if not title:
         return None
     slides, years = [], set()
     # HTML permits omitted </li>. Either an opening or closing tag ends
     # the previous record, even if it lacked an image or an alt attribute.
-    for block in re.split(r"(?=</?li\b)", html, flags=re.I):
+    for block in re.split(_PressMarkup.BREAK + r"|(?=</?li\b)", html, flags=re.I):
         header = SLIDE_LABEL.match(block)
         if header is None:
             continue

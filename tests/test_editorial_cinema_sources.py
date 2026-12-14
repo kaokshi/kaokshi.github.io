@@ -2117,6 +2117,35 @@ class CinemaSourcesTest(unittest.TestCase):
                 self.assertEqual([call.args[0] for call in fetch.call_args_list], [source, root + "1.jpg"])
                 self.assertEqual([row["asset_url"] for row in rows], [root + "1.jpg"])
 
+    def test_inactive_gallery_and_sitemap_markup_never_supply_an_asset_or_page(self):
+        from src.editorial_cinema_press import DISNEY_PRESS, _disney_links
+
+        source = "https://press.searchlightpictures.com/test-film"
+        root = "https://cdn.craft.cloud" + SEARCHLIGHT_MEDIA_ROOT + "test-film/"
+        kit = (f'<img src="{root}0.jpg"/><div class="swiper-lazy-preloader"></div></div>'
+               '<div class="caption swiper-no-swiping">Person in Test fixture Alpha. &copy; 2024</div>')
+        slide = ('<li data-id="0" aria-label="Slide: Scene © 2024">'
+                 '<img src="https://lumiere-a.akamaihd.net/v1/images/0.jpg" alt="Scene"></li>')
+        gallery = "<h1>Test fixture Alpha</h1>" + "".join(slide.replace("0.jpg", f"{i}.jpg")
+                                                          for i in range(1, 8))
+        page = f"https://{DISNEY_PRESS}/gallery/"
+        wrappers = (("<!--", "-->"), ("<script>", "</script>"), ("<style>", "</style>"),
+                    ("<template>", "</template>"), ("<noscript>", "</noscript>"),
+                    ("<div hidden><div>", "</div></div>"), ("<div data-private>", "</div>"),
+                    ('<div style="display:none">', "</div>"), ('<div aria-hidden="true">', "</div>"))
+        for start, end in wrappers:
+            with self.subTest(container=start), patch("src.editorial_cinema_press.review_source_urls",
+                                                      return_value=[source]):
+                self.assertEqual(parse_gallery(start + "<h1>Wrong</h1>" + slide + end + gallery),
+                                 parse_gallery(gallery))
+                feed = start + f"<loc>{page}hidden</loc>" + end + f"<loc>{page}live</loc>"
+                self.assertEqual(list(_disney_links(feed, gallery=True)), [page + "live"])
+                body = start + kit + end + kit.replace("0.jpg", "1.jpg")
+                fetch = Mock(side_effect=[body.encode(), b"fixture"])
+                rows = searchlight_stills(ONE, fetch=fetch, decode=lambda raw: None)
+                self.assertEqual([call.args[0] for call in fetch.call_args_list], [source, root + "1.jpg"])
+                self.assertEqual([row["asset_url"] for row in rows], [root + "1.jpg"])
+
     def test_press_gallery_rejects_mixed_years_and_non_scenes(self):
         html = "<h1>Test fixture Alpha</h1>" + "".join(
             f'<li data-id="{i}" aria-label="Slide: Scene © 2024"><img src="https://lumiere-a.akamaihd.net/v1/images/{i}.jpg" alt="Scene">'
