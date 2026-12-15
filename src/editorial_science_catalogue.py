@@ -17,7 +17,7 @@ slots. A topic that cannot be illustrated never enters the catalogue.
 import html as html_module
 import json
 import re
-from urllib.parse import urlsplit
+from urllib.parse import unquote, urlsplit
 
 from .editorial_commons_images import asset_url_ok
 from .editorial_http import Blocked, ProviderError, request
@@ -188,6 +188,18 @@ def photo_candidates(query):
                 # A preview and the original are not two independent photos.
                 # Also retain the file page identity when the API omits the original.
                 keys = {(p.hostname, p.path) for p in map(urlsplit, urls)}
+                # Match the validated Commons title as matching_primary does.
+                # Keep decoded keys separate: %2520 and %20 are different names.
+                page = urlsplit(row["source_page"])
+                if page.hostname != "commons.wikimedia.org":
+                    continue
+                try:
+                    file_page = unquote(page.path, errors="strict").replace(" ", "_")
+                except UnicodeDecodeError:
+                    continue
+                if not file_page.startswith("/wiki/File:"):
+                    continue
+                keys.add(("commons-file", file_page))
                 repeated = not seen.isdisjoint(keys)
                 seen.update(keys)
                 if not repeated and row.get("rights_status") == "license_metadata_verified":

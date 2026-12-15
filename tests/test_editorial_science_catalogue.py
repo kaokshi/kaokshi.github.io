@@ -233,7 +233,9 @@ class ScienceCatalogueTest(unittest.TestCase):
         by_asset = dict(self.photo(5), asset_url=first["asset_url"] + "?width=640")
         pending = self.photo(6, status="rights_review_pending")
         invalid = dict(self.photo(7), original_asset_url="https://outside.invalid/fixture.jpg")
-        rows = [first, by_original, by_page, by_asset, pending, None, invalid, last]
+        bad_page = dict(self.photo(8), source_page="https://upload.wikimedia.org/wiki/File:other.jpg")
+        broken = dict(self.photo(9), source_page="https://commons.wikimedia.org/wiki/File:%FF.jpg")
+        rows = [first, by_original, by_page, by_asset, pending, None, invalid, bad_page, broken, last]
         with patch("src.editorial_science_catalogue.commons_photos", return_value=rows):
             self.assertEqual(photo_candidates("synthetic research image"), [first, last])
 
@@ -247,6 +249,53 @@ class ScienceCatalogueTest(unittest.TestCase):
         self.assertTrue(photos.called)
         self.assertEqual(report, {"candidates": 0, "written": 0, "topics": []})
         ask.assert_not_called()
+
+    @staticmethod
+    def commons_result(title, path, *, host="commons.wikimedia.org", restrictions=""):
+        root = "https://upload.wikimedia.org/wikipedia/commons/"
+        info = {"url": root + "a/ab/" + path,
+                "thumburl": root + f"thumb/a/ab/{path}/1440px-{path}",
+                "descriptionurl": f"https://{host}/wiki/File:{path}",
+                "extmetadata": {"Artist": {"value": "Fixture"},
+                                "LicenseShortName": {"value": "CC BY 4.0"},
+                                "LicenseUrl": {"value": "https://creativecommons.org/licenses/by/4.0/"},
+                                "Restrictions": {"value": restrictions}}}
+        hit = {"ns": 6, "title": "File:" + title, "imageinfo": [info]}
+        return json.dumps({"query": {"pages": {"1": hit}}}).encode()
+
+    def test_commons_file_aliases_across_searches_never_authorize_an_angle(self):
+        entry = {"url": "https://www.nps.gov/fixture", "confirm": "https://www.esa.int/other",
+                 "query": "fixture images"}
+        for title, first, alias in (("Shared Star.jpg", "Shared_Star.jpg", "Shared%20Star.jpg"),
+                                    ("Свет.jpg", "Свет.jpg", "%D0%A1%D0%B2%D0%B5%D1%82.jpg")):
+            replies = [self.commons_result(title, path) for path in (first, alias)]
+            ask, open_store = Mock(return_value=self.model_reply()), Mock()
+            open_store.return_value.read.return_value = (None, None)
+            with (self.subTest(title=title),
+                  patch("src.editorial_review.request", side_effect=lambda url, *a, **k: independent_page(url)),
+                  patch("src.editorial_images.request", side_effect=replies) as search):
+                report = refresh_catalogue(DOMAINS, token="fixture", ask=ask, source_list=[entry], open_store=open_store)
+                self.assertEqual(search.call_count, 2)
+                self.assertEqual(report, {"candidates": 0, "written": 0, "topics": []})
+                ask.assert_not_called()
+                open_store.assert_not_called()
+
+    def test_commons_identity_preserves_distinct_files_and_requires_verified_sources(self):
+        first = self.commons_result("Shared Star.jpg", "Shared%20Star.jpg")
+        for title, path in (("Shared+Star.jpg", "Shared+Star.jpg"), ("Shared star.jpg", "Shared_star.jpg"),
+                            ("Shared%20Star.jpg", "Shared%2520Star.jpg")):
+            replies = [first, self.commons_result(title, path)]
+            with self.subTest(title=title), patch("src.editorial_images.request", side_effect=replies):
+                rows = photo_candidates("fixture images")
+                self.assertEqual([urlsplit(r["source_page"]).path for r in rows],
+                                 ["/wiki/File:Shared%20Star.jpg", "/wiki/File:" + path])
+        for bad in (self.commons_result("Other.jpg", "Other.jpg", host="commons.wikimedia.org.invalid"),
+                    self.commons_result("Other.jpg", "Other.jpg", host="upload.wikimedia.org"),
+                    self.commons_result("Other.jpg", "Other.jpg", restrictions="restricted"),
+                    self.commons_result("Other.jpg", "Wrong.jpg")):
+            with patch("src.editorial_images.request", side_effect=[bad, first]):
+                rows = photo_candidates("fixture images")
+                self.assertEqual([urlsplit(r["source_page"]).path for r in rows], ["/wiki/File:Shared%20Star.jpg"])
 
     def test_commons_refusal_after_good_photos_prevents_partial_replacement_and_model_calls(self):
         entries = [{"url": f"https://www.nps.gov/{n}", "confirm": "https://www.esa.int/other",
