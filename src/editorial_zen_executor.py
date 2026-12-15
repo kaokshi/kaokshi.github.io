@@ -1316,6 +1316,36 @@ class Session:
         return self.core.access(lambda c: c.db.execute(
             f"SELECT 1 FROM spend WHERE id IN ({markers})", operations).fetchone() is not None)
 
+    def stop_repeated_invalid_patch(self, lane, attempt):
+        """Preserve older paid edits; never buy a third identical failing patch."""
+        following = f"{lane}-correction-{attempt}"
+        if _saved_text_reply(self, following):
+            return False  # MeteredRouter still verifies the exact input and settlement.
+        phase = "edit" if lane == "edit" else "visual_plan"
+        pair = [f"{lane}-correction-{n}" for n in (attempt - 2, attempt - 1)]
+        remaining = ["editorial_and_image_plan"] if lane == "edit" else [s + "-qa" for s in pair]
+        for n in range(attempt, 6):
+            remaining.extend((f"edit-correction-{n}", f"audit-correction-{n}", f"audit-correction-{n}-qa"))
+
+        def settled(core):
+            if (core.article_work(self.article)[1] != phase or core.unsettled_in(self.channel)
+                    or core.db.execute("SELECT 1 FROM prose WHERE article=?", (self.article,)).fetchone()):
+                return False
+            for step in pair:
+                row = core.checked_spend(self.article + "/" + step)
+                if (not row or row["stage"] != phase or row["actual"] is None
+                        or row["reason"] != "required_correction"):
+                    return False
+            return True
+
+        # A partial restore, a dispatch without a reply, or accepted prose
+        # isn't a local quality failure. Never obscure it with a new blocker.
+        if (not all(_saved_text_reply(self, step) for step in pair)
+                or saved_editorial_selection(self) is not None
+                or self._has_request_history(remaining) or not self.core.access(settled)):
+            raise CoreBlocked("editorial_patch_history_incomplete")
+        return True
+
     def skip_repeated_text_review(self, attempt, *, paid, locked):
         """Replay a complete existing review; don't buy one for unchanged prose."""
         stage = f"audit-correction-{attempt}-qa"
