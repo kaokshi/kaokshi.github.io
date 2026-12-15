@@ -215,7 +215,21 @@ def _linked_searchlight_pairs(body, visible, source_page):
             yield from pairs
 
 
-def _searchlight_credit(title, year, asset, label):
+_SEARCHLIGHT_BACKSTAGE = re.compile(r"(?<!\S)behind ?the ?scenes(?!\S)")
+
+
+def _searchlight_backstage(title, label_key):
+    """Recognize a separate production label, not part of the film's name."""
+    if _SEARCHLIGHT_BACKSTAGE.search(title):
+        # Mask explicit title mentions only, leaving other occurrences as
+        # evidence. An exact label equal to the title is also neutral here.
+        if label_key.strip() == title:
+            return False
+        label_key = re.sub(rf"(?<!\S)((?:in|from|of) ){re.escape(title)}(?!\S)", r"\1#", label_key)
+    return bool(_SEARCHLIGHT_BACKSTAGE.search(label_key))
+
+
+def _searchlight_credit(title, year, asset, label, *, fresh=False):
     """Unlabelled text is neutral; explicit contrary evidence disqualifies this URL."""
     if label is None or not press_scene_candidate(asset, label):
         return "disputed"
@@ -223,6 +237,8 @@ def _searchlight_credit(title, year, asset, label):
         return "neutral"
     years = {int(y) for y in re.findall(r"©\s*((?:18|19|20)\d{2})\b", label)}
     credit = " " + cinema_search_key(label) + " "
+    if fresh and _searchlight_backstage(title, credit):
+        return "disputed"
     named = " in " + title + " " in credit
     matches = still_title_consistent(title, label, year, cast=True)
     if ((years and years != {year}) or re.search(r"on (?:the )?set", label, re.I)
@@ -248,6 +264,9 @@ def searchlight_stills(film, fetch=request, decode=None, *, capture=None, limit=
     visible = _visible_markup(body)
     slides = islice(chain(_searchlight_pairs(visible), _linked_searchlight_pairs(body, visible, url)),
                     MAX_PRESS_SLIDES)
+    # Only the bounded pre-plan discovery captures new image bytes. The
+    # unbounded archive supplement keeps its previous selection contract.
+    fresh = capture is not None and limit is not None
     # Inspect the same bounded slide window before the first download. A
     # second caption for the same URL can contradict the first in either order.
     candidates, disputed = [], set()
@@ -255,8 +274,8 @@ def searchlight_stills(film, fetch=request, decode=None, *, capture=None, limit=
         label = " ".join(unescape(re.sub(r"<[^>]+>", "", label)).split())
         # Only the published caption can supply the title and copyright.
         # Alt may veto an asset, never replace or complete its caption.
-        credit = _searchlight_credit(title, film["year"], asset, label)
-        if credit == "disputed" or _searchlight_credit(title, film["year"], asset, alt) == "disputed":
+        credit = _searchlight_credit(title, film["year"], asset, label, fresh=fresh)
+        if credit == "disputed" or _searchlight_credit(title, film["year"], asset, alt, fresh=fresh) == "disputed":
             disputed.add(asset)
         elif credit == "verified":
             candidates.append((asset, label))
