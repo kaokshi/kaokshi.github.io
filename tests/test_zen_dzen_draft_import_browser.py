@@ -3,18 +3,22 @@
 The fixture is intercepted locally; it is not Dzen and never contacts Dzen.
 """
 from contextlib import contextmanager, redirect_stderr, redirect_stdout
+from base64 import b64encode
 import io
 import json
 import os
 from pathlib import Path
-from types import SimpleNamespace
 import sys
 import tempfile
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
+from PIL import Image
+
 from scripts import zen_dzen_draft_import as draft_cli
 from scripts.zen_dzen_draft_import import BrowserEditor, import_article, parse_article
+from src.editorial_subscription import CHANNELS, approved_url
 from tests.test_zen_dzen_draft_import import fixture
 
 
@@ -54,6 +58,22 @@ def fixture_chromium(pw):
                               args=BROWSER_FLAGS)
 
 
+def cli_article_fixture():
+    headings = [f"Synthetic section {i}" for i in range(1, 7)]
+    contents = "<p><strong>Оглавление</strong></p>" + "".join(f"<p>{h}</p>" for h in headings)
+    parts = ['<!doctype html><meta charset="utf-8"><main id="article"><h1>Synthetic title</h1>', contents]
+    for slot in range(7):
+        if slot:
+            parts.append(f"<p><strong>{headings[slot-1]}</strong></p>")
+        raw = io.BytesIO()
+        Image.new("RGB", (700, 60), (slot * 20, 40, 90)).save(raw, "JPEG")
+        parts.append(f'<img src="data:image/jpeg;base64,{b64encode(raw.getvalue()).decode()}" alt="">')
+        parts.append(f"<p>Synthetic paragraph {slot}</p>")
+    parts.append(f'<p>Подпишитесь на «<a href="{approved_url("legends")}">{CHANNELS["legends"]}</a>».</p>')
+    parts.append("</main>")
+    return "".join(parts).encode("utf-8")
+
+
 class NativeBrowserTest(unittest.TestCase):
     def test_native_browser_path(self):
         try:
@@ -89,15 +109,11 @@ class NativeBrowserTest(unittest.TestCase):
             self.assertEqual([media[i] for i in range(7)],[b.data for b in blocks if isinstance(b,Picture)])
             browser.close()
 
-
     def test_cli_reopen_in_browser_is_not_a_server_save_receipt(self):
         try:
             from playwright.sync_api import sync_playwright
         except ImportError:
             self.skipTest("optional Playwright browser fixture")
-        from src.editorial_dzen_transfer import single_article_html
-        from tests.test_editorial_publish import artifacts, PREFIX
-
         origin = FIXTURE_ORIGIN
         temporary = """
 const title=document.querySelector('#title');
@@ -115,8 +131,7 @@ new MutationObserver(keepInBrowser).observe(body,{childList:true,subtree:true,ch
 
         with sync_playwright() as pw, tempfile.TemporaryDirectory() as filename:
             f = Path(filename) / "article.html"
-            word = artifacts()[PREFIX + "delivery/article.docx"]
-            f.write_bytes(single_article_html(word, 7, channel="legends"))
+            f.write_bytes(cli_article_fixture())
             browser = fixture_chromium(pw)
             ctx = browser.new_context(service_workers="block")
 
