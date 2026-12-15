@@ -321,6 +321,82 @@ def verify_saved_stop(Fixture, job, channels):
         for cut in ("reserve", "claim"):
             synthetic_setup(Fixture, Store, job, channels, changing)
 
+    def last_control_check(f, stack, scope, articles, review):
+        from time import time
+        from unittest.mock import Mock
+        from src.editorial_zen_parallel import _Batch
+
+        p = Provider(f, scope, channels)
+        p.barrier = None
+        payer, sibling = articles["legends"], articles["science"]
+        check, run, read = _Lane.guard, _Lane.run, f.store.read
+        changed, quoted = [], []
+        sending_batch = None
+        final_reads = 0
+        check_send = _Batch.check_send
+
+        def send_fence(batch, lane):
+            nonlocal sending_batch
+            sending_batch = batch
+            try:
+                return check_send(batch, lane)
+            finally:
+                sending_batch = None
+
+        def only_payer(lane):
+            return run(lane) if lane.grant.article == payer else "paused"
+
+        def reads(path):
+            nonlocal final_reads
+            if sending_batch is not None and path == STATE:
+                final_reads += 1
+                if case == "ages_during_read":
+                    clock.return_value += .010
+                if case == "stop_during_read":
+                    sending_batch.stop.set()
+            return read(path)
+
+        def funds(key):
+            quoted.append(p.current)
+            quote = p.funds(key)
+            return replace(quote, observed_ms=quote.observed_ms - 29995) if case == "ages_during_read" else quote
+
+        def after_claimed_quote(lane, job, mode):
+            if lane.grant.article == payer and lane.armed and not lane.sent and not changed:
+                def alter(c):
+                    if case == "saved_stop":
+                        c.stage_result(sibling, "plan", {"status": "blocked", "reason": "provider_usage_unavailable"})
+                    elif case == "broken_billing_link":
+                        with c.db:
+                            c.db.execute("INSERT INTO bounded_uncertain_charges VALUES (?,?,?)",
+                                         ("prior", "a" * 64, "1"))
+
+                if case in ("saved_stop", "broken_billing_link"):
+                    f.cloud.access(alter, change=True)
+                changed.append(case)
+            return check(lane, job, mode)
+
+        def wire(path, key, payload=None, **options):
+            if payload is not None:
+                p.calls += 1
+                raise TimeoutError("synthetic acknowledgement lost")
+            return p.transport(path, key, payload, **options)
+
+        clock = Mock(return_value=time())
+        with patch.object(f.store, "read", reads), patch.object(_Lane, "run", only_payer),                 patch.object(_Lane, "guard", after_claimed_quote), patch("time.time", clock),                 patch.object(_Batch, "check_send", send_fence):
+            outcome = p.run(funds=funds, transport=wire)
+        assert outcome[payer].startswith("shared_stop:")
+        assert changed == [case] and quoted == [None, payer + "/plan"] and p.headroom == 2
+        assert p.calls == int(case == "intact") and final_reads == 1
+        if case == "ages_during_read":
+            assert outcome[payer] == "shared_stop:batch_headroom_unverified"
+        assert p.claims == [payer + "/plan"] and not p.closed and not f.sent and p.current == p.claims[0]
+        saved = f.cloud.access(lambda c: c.checked_spend(p.current))
+        assert saved["actual"] is None
+
+    for case in ("saved_stop", "broken_billing_link", "ages_during_read", "stop_during_read", "intact"):
+        synthetic_setup(Fixture, Store, job, channels, last_control_check)
+
     def restored_title(f, stack, scope, articles, review):
         from src import editorial_routerai_two_articles as pipeline
 
