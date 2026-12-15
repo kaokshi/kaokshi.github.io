@@ -484,17 +484,19 @@ def main():
                 u = urlsplit(editor.url)
                 context.grant_permissions(["clipboard-read", "clipboard-write"], origin=u.scheme + "://" + u.netloc)
                 count = import_article(editor, blocks)
-                print(json.dumps({"status": "draft_dom_verified", "images": count,
+                print(json.dumps({"status": "draft_dom_verified", "images": count, "live_dzen_verified": False,
                                   "publication_authorized": False, "persisted_verified": False}))
-                if input("Дождитесь автосохранения. Введите VERIFY для повторного открытия черновика: ").strip() == "VERIFY":
+                if input("Введите VERIFY для повторной проверки редактора после перезагрузки: ").strip() == "VERIFY":
                     editor.guard()
                     page.reload(wait_until="domcontentloaded")
                     # Keep both the original URL and every already verified upload.
                     editor.guard()
                     editor.check(blocks[1:], timeout=30)
                     editor.check_title(blocks[0].text)
-                    print(json.dumps({"status": "draft_reopen_verified", "images": count,
-                                      "publication_authorized": False, "persisted_verified": True}))
+                    # The editor may recover from local browser state. Reloading
+                    # the same profile is not an independent server save receipt.
+                    print(json.dumps({"status": "draft_reopen_observed", "images": count, "live_dzen_verified": False,
+                                      "publication_authorized": False, "persisted_verified": False}))
                 input("Проверьте черновик глазами. Enter для закрытия браузера: ")
             except Exception:
                 # The existing partial draft is left untouched for inspection.
