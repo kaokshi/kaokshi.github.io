@@ -16,11 +16,11 @@ from .editorial_http import Blocked
 from .editorial_memory import digest
 from .editorial_plan_contract import checkpoint_record
 from .editorial_routerai import UnsafeToTest
-from .editorial_routerai_receipts import decode_evidence, recorded_cost, verified_reply
+from .editorial_routerai_receipts import recorded_cost, verified_reply
 from .editorial_zen_cloud import GitHubStore
 from .editorial_zen_core import STAGES, CoreBlocked, amount, validate_editorial_settings
 from .editorial_zen_dispatch import dispatch_one, select_stage
-from .editorial_zen_executor import execute
+from .editorial_zen_executor import CINEMA_CORRECTION_INPUTS, ROUTERAI_LENGTH_RETRY_SUFFIX, classify, execute
 
 
 # Only verified article-local failures are isolated. Storage, billing,
@@ -41,6 +41,13 @@ SOURCE_HOLDS = {
     "science_distinct_sources_unconfirmed": "science",
     "science_primary_sources_unavailable": "science",
 }
+# New guards for the source failures reproduced against incomplete restores.
+# The title-identity rule from #506 remains intentionally stricter.
+EVIDENCED_SOURCE_HOLDS = frozenset({
+    "cinema_review_title_outside_excerpt",
+    "science_distinct_sources_unconfirmed",
+    "science_primary_sources_unavailable",
+})
 SHARED_REASONS = frozenset({
     "batch_account_not_clear", "batch_budget_exhausted", "batch_close_unverified",
     "batch_unsettled", "batch_scope_changed", "batch_headroom_unverified",
@@ -54,6 +61,37 @@ FILES = ("article.docx", "dzen-upload.zip", "rss-article.json", "manifest.json")
 def require(ok, reason="batch_scope_changed"):
     if not ok:
         raise CoreBlocked(reason)
+
+
+def _plan_steps(*bases):
+    return {base + suffix: base for base in bases for suffix in ("", ROUTERAI_LENGTH_RETRY_SUFFIX)}
+
+
+SOURCE_PLAN_STEPS = {"cinema": _plan_steps("plan", *CINEMA_CORRECTION_INPUTS),
+                     "science": _plan_steps("plan")}
+
+
+def _plan_finish(answer):
+    choices = answer.get("choices") if isinstance(answer, dict) else None
+    choice = choices[0] if isinstance(choices, list) and choices and isinstance(choices[0], dict) else {}
+    if choice.get("finish_reason") == "length":
+        return "length"
+    message = choice.get("message")
+    content = message.get("content") if isinstance(message, dict) else None
+    if choice.get("finish_reason") == "stop" and isinstance(content, str) and content.strip():
+        return "stop"
+    return None
+
+
+def verify_plan_hold_state(state, reason):
+    dates = ("firstRecordedAt", "blockedAt", "recordedAt")
+    require(set(state) == {"status", "reason", "checks", *dates} and state["status"] == "blocked"
+            and state["reason"] == reason and state["checks"] == {}
+            and all(type(state[k]) is int for k in dates)
+            # Core samples blockedAt before writing the first record; for
+            # a later block, firstRecordedAt can instead be the earlier one.
+            and 0 < state["blockedAt"] <= state["recordedAt"]
+            and 0 < state["firstRecordedAt"] <= state["recordedAt"], "batch_recovery_required")
 
 
 def plan_hash(plan):
@@ -123,26 +161,31 @@ class _PrivateStore:
         # A settled ledger row cannot replace a lost or ambiguous receipt.
         folder = self.prefix + "requests/"
         present = set(self.list(folder, require_complete=True))
+        ends = {}
+        plan_steps = SOURCE_PLAN_STEPS.get(article.split("/")[1], {})
         for op, cost in paid:
             step = op[len(article)+1:]
             key = folder + step
             require(key + ".json" in present, "batch_receipt_missing")
             present.remove(key + ".json")
             raw = self.read(key + ".json")[0]
-            record = decode_evidence(raw)
             receipt = None
             if key + ".generation.json" in present:
                 present.remove(key + ".generation.json")
                 receipt = self.read(key + ".generation.json")[0]
                 require(receipt is not None)
-            require(isinstance(record, dict) and record.get("schema") == "zen-core/routerai-reply-v1"
+            record = checkpoint_record(raw, "batch_receipt_conflict")
+            require(record.get("schema") == "zen-core/routerai-reply-v1"
                     and verified_reply(record, receipt, op, None, record.get("fingerprint"))
-                    and amount(recorded_cost(raw, record["answer"]["usage"])) == amount(cost),
+                    and amount(recorded_cost(raw, record["answer"].get("usage"))) == amount(cost),
                     "batch_receipt_conflict")
+            if step in plan_steps:
+                ends[step] = (cost, _plan_finish(record["answer"]))
         # These pre-transport pins can legitimately survive an interruption
         # (including a refused correction). Session verifies their exact bytes.
         require(all(re.fullmatch(r"[a-z0-9_-]+\.(?:format|reasoning)\.json", p[len(folder):])
                     for p in present), "batch_ledger_incomplete")
+        return ends
 
     def check_seal(self, article):
         from .editorial_image_provenance import image_record
@@ -203,6 +246,10 @@ class _Batch:
         # under the payer lock after a fresh plan has actually closed.
         self.verified_cinema_plan = None
         self.saved_title_hold = None
+        self.saved_source_holds = {}
+        # Only known plan operations; update an article's complete set under
+        # the payer lock after immutable reply and account settlement.
+        self.verified_source_plans = {}
 
     def active(self):
         require(not self.stop.is_set(), "batch_shared_stop")
@@ -224,11 +271,7 @@ class _Batch:
         # A local rejection can only follow the first settled plan. The
         # label alone (or an unrelated row with its ID) is not evidence.
         error = "batch_recovery_required"
-        dates = ("firstRecordedAt", "blockedAt", "recordedAt")
-        require(set(state) == {"status", "reason", "checks", *dates} and state["status"] == "blocked"
-                and state["reason"] == "movie_original_title_conflict" and state["checks"] == {}
-                and all(type(state[k]) is int for k in dates)
-                and 0 < state["firstRecordedAt"] <= state["blockedAt"] <= state["recordedAt"], error)
+        verify_plan_hold_state(state, "movie_original_title_conflict")
         rows = list(c.db.execute("SELECT * FROM spend WHERE article=? OR id GLOB ? LIMIT 2",
                                  (article, article + "/*")))
         require(len(rows) == 1, error)
@@ -240,9 +283,39 @@ class _Batch:
                 and not amount(row["reserve"]), error)
         return row["id"], row["actual"]
 
+    def source_payment(self, c, article, state, reason):
+        error = "batch_recovery_required"
+        verify_plan_hold_state(state, reason)
+        self.plan(c, self.scope[article])  # the held lane's control/route is still pinned
+        steps = SOURCE_PLAN_STEPS[SOURCE_HOLDS[reason]]
+        rows = list(c.db.execute("SELECT id,article,day,stage,reason,slot,main,reserve,actual FROM spend "
+                                 "WHERE article=? OR id GLOB ? ORDER BY id LIMIT ?",
+                                 (article, article + "/*", len(steps) + 1)))
+        require(0 < len(rows) <= len(steps), error)
+        paid = {}
+        for op, owner, day, phase, billing_reason, slot, main, reserve, actual in rows:
+            step = op[len(article) + 1:]
+            require(owner == article and op.startswith(article + "/") and day == self.approval.day
+                    and step in steps and step in self.scope[article].steps
+                    and (phase, billing_reason, slot) == classify(step, "brain")
+                    and actual is not None and amount(actual) == amount(main) and not amount(reserve), error)
+            paid[step] = actual
+        require("plan" in paid and all(steps[step] in paid for step in paid), error)
+        return paid
+
+    def verify_source_payments(self, article, payments):
+        # Both zero-cost and paid replies can suffice, but a truncated
+        # initial attempt needs its own successful length retry. Do not
+        # treat any matching amount or leftover correction as enough.
+        ends = self.verified_source_plans.get(article, {})
+        require(payments == {step: cost for step, (cost, _) in ends.items()}, "batch_recovery_required")
+        for step, (_, finish) in ends.items():
+            needs_retry = step + ROUTERAI_LENGTH_RETRY_SUFFIX in ends
+            require(finish == ("length" if needs_retry else "stop"), "batch_recovery_required")
+
     def recovery_stops(self, c, *, preflight=False):
         """Read all approved lanes from one ledger snapshot, never claim a retry."""
-        stops, retries, title_hold = {}, {}, None
+        stops, retries, title_hold, source_holds = {}, {}, None, {}
         for article in self.scope:
             rows = dict(c.db.execute("SELECT stage,result FROM stages WHERE article=?", (article,)))
             # The executor writes a prefix of passed stages, at most one
@@ -266,6 +339,11 @@ class _Batch:
                         paid = self.title_payment(c, article, saved)
                         require(preflight or self.verified_cinema_plan == paid, "batch_recovery_required")
                         title_hold = (article, raw)
+                    elif reason in EVIDENCED_SOURCE_HOLDS:
+                        paid = self.source_payment(c, article, saved, reason)
+                        if not preflight:
+                            self.verify_source_payments(article, paid)
+                        source_holds[article] = (raw, paid)
                     continue  # dispatch still verifies the exact local blocker
                 # A due, bounded retry can remain in the ledger while its
                 # attempt is running. Only dispatch_one may consume it.
@@ -280,7 +358,9 @@ class _Batch:
         # No autonomous transition may clear or replace a terminal title
         # rejection admitted on restart. Other lanes may progress freely.
         require(self.saved_title_hold is None or title_hold == self.saved_title_hold, "batch_recovery_required")
-        return stops, retries, title_hold
+        require(all(source_holds.get(a) == hold for a, hold in self.saved_source_holds.copy().items()),
+                "batch_recovery_required")
+        return stops, retries, title_hold, source_holds
 
     def exposure(self, c, current=None):
         """Recompute inside the ledger CAS, not just once at process startup."""
@@ -324,15 +404,19 @@ class _Batch:
             recovery = self.recovery_stops(c, preflight=True)
             return recovery, [(self.plan(c, g), list(c.db.execute("SELECT id,actual FROM spend WHERE article=?",
                                                                  (g.article,)))) for g in self.approval.grants]
-        (self.saved_stops, self.retry_pins, self.saved_title_hold), history = self.cloud.access(check)
+        recovery, history = self.cloud.access(check)
+        self.saved_stops, self.retry_pins, self.saved_title_hold, self.saved_source_holds = recovery
         self.account_clear()
         for lane, ((plan, _), payments) in zip(lanes, history):
             lane.revision = plan["modeRevision"]
             lane.guard(lane.job, "autonomous")
             require(not self.cloud.store.list(lane.store.prefix + "delivery/", require_complete=True))
-            lane.store.verify_history(lane.grant.article, payments)
+            article = lane.grant.article
+            self.verified_source_plans[article] = lane.store.verify_history(article, payments)
             for op, cost in payments:
                 self.remember_payment(op, cost)
+            if article in self.saved_source_holds:
+                self.verify_source_payments(article, self.saved_source_holds[article][1])
         # An interrupted batch must resume with exactly the same approved ceiling
         # and operations. No widening by splitting it across new runner processes.
         proof = plan_hash(["private-batch-v1", self.approval.day, str(self.approval.cap),
@@ -393,6 +477,7 @@ class _Lane:
         self.local_text_checks = batch.cloud.local_text_checks
         self.owns_payer = self.claimed = self.armed = self.sent = False
         self.pending = self.quote = self.revision = None
+        self.plan_reply = None
 
     def access(self, operation, *, change=False):
         def scoped(c):
@@ -424,7 +509,7 @@ class _Lane:
         free, uncertain = self.batch.exposure(c, hold.operation if hold else None)
         # A sibling may have durably stopped after preflight. Re-read inside
         # the reservation CAS and under the claim, without touching any hold.
-        stops, _, _ = self.batch.recovery_stops(c)
+        stops, _, _, _ = self.batch.recovery_stops(c)
         require(not stops, "batch_shared_stop")
         if hold:
             row = c.checked_spend(hold.operation)
@@ -479,7 +564,11 @@ class _Lane:
         require(self.batch.account(action, job, operation, outcome).get("closed") is True,
                 "batch_close_unverified")
         self.batch.remember_payment(operation, row["actual"])
-        self.pending = self.quote = None
+        if self.plan_reply is not None:
+            step, finish = self.plan_reply
+            require(self.grant.article + "/" + step == operation)
+            self.batch.verified_source_plans[self.grant.article][step] = (row["actual"], finish)
+        self.pending = self.quote = self.plan_reply = None
         self.armed = self.claimed = self.sent = self.owns_payer = False
         self.batch.payer.release()
 
@@ -492,7 +581,13 @@ class _Lane:
             require(path in ("/chat/completions", "/images") and self.pending and self.claimed
                     and self.owns_payer and self.armed and not self.sent and _fresh(self.quote.observed_ms))
             self.sent = True
-        return self.batch.transport(path, token, payload, **kwargs)
+        answer = self.batch.transport(path, token, payload, **kwargs)
+        if payload is not None:
+            article = self.grant.article
+            step = self.pending.operation[len(article) + 1:]
+            if step in SOURCE_PLAN_STEPS.get(article.split("/")[1], ()):
+                self.plan_reply = (step, _plan_finish(answer))
+        return answer
 
     def attempt(self, cloud, article, token, *, target, guard):
         execute(cloud, article, token, target=target, guard=guard, account=self.account,
@@ -516,6 +611,25 @@ class _Lane:
         before = self.access(snapshot)
         self.store.verify_history(article, [before[1]])
         require(self.access(snapshot) == before)
+
+    def verify_source_hold(self, article, step, reason):
+        def snapshot(c):
+            require(select_stage(c, article) == step, "batch_recovery_required")
+            stages = c.check_stage(article, "plan")
+            require(set(stages) == {"plan"}, "batch_recovery_required")
+            raw = stages["plan"]
+            paid = self.batch.source_payment(c, article, checkpoint_record(raw, "batch_recovery_required"), reason)
+            self.batch.verify_source_payments(article, paid)
+            return raw, paid
+
+        # Publish the verified hold under the same fence as reservation
+        # snapshots. Never compare a just-published pin to an older snapshot.
+        with self.batch.payer:
+            self.batch.active()
+            hold = self.access(snapshot)
+            pinned = self.batch.saved_source_holds.get(article)
+            require(pinned is None or hold == pinned, "batch_recovery_required")
+            self.batch.saved_source_holds[article] = hold
 
     def dispatch(self, article):
         try:
@@ -558,6 +672,8 @@ class _Lane:
                                     "batch_recovery_required")
                             if reason == "movie_original_title_conflict":
                                 self.verify_title_hold(article, step)
+                            elif reason in EVIDENCED_SOURCE_HOLDS:
+                                self.verify_source_hold(article, step, reason)
                             return reason
                         require(reason in LOCAL_FAILURES, "batch_recovery_required")
                         return reason

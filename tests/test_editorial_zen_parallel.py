@@ -325,7 +325,7 @@ def verify_saved_stop(Fixture, job, channels):
         from src import editorial_routerai_two_articles as pipeline
 
         cinema, science = articles["cinema"], articles["science"]
-        reason = "movie_original_title_conflict"
+        reason = held_reason
         run = _Lane.run
 
         def mismatch(proposal, registry, **kwargs):
@@ -338,12 +338,36 @@ def verify_saved_stop(Fixture, job, channels):
         active = cinema
         first = Provider(f, scope, channels)
         first.barrier = None
-        with patch.object(_Lane, "run", one), patch.object(pipeline, "film_evidence", side_effect=mismatch):
+        from datetime import timedelta
+        from src import editorial_review
+        from src.editorial_zen_core import Core
+        from tests.test_editorial_three_channels import CINEMA
+
+        stage_result = Core.stage_result
+
+        def staggered_clock(c, article, stage, row):
+            if article != cinema or row.get("reason") != reason:
+                return stage_result(c, article, stage, row)
+            now = c.clock()
+            # Core records blockedAt first, then samples wall time for
+            # firstRecordedAt and recordedAt. A millisecond may elapse.
+            with patch.object(c, "clock", side_effect=[now, now + timedelta(milliseconds=1)]):
+                return stage_result(c, article, stage, row)
+
+        def bad_source(url, *args, **kwargs):
+            raw = f.source(url, *args, **kwargs)
+            return raw.replace(b"Test fixture Alpha", b"Test fixture Alpha (2001)") if url == CINEMA[1] else raw
+
+        failure = (patch.object(pipeline, "film_evidence", side_effect=mismatch) if reason.startswith("movie_")
+                   else patch.object(editorial_review, "request", side_effect=bad_source))
+        with patch.object(_Lane, "run", one), failure, patch.object(Core, "stage_result", staggered_clock):
             assert first.run()[cinema] == reason and first.claims == first.closed == [cinema + "/plan"]
+        saved = f.cloud.access(lambda c: json.loads(c.check_stage(cinema, "plan")["plan"]))
+        assert saved["blockedAt"] + 1 == saved["firstRecordedAt"] == saved["recordedAt"]
         sent = set(f.sent)
         active = science
         for sql in ("DELETE FROM stages WHERE article=?",
-                    "UPDATE stages SET result=json_set(result,'$.reason','cinema_review_title_outside_excerpt') "
+                    "UPDATE stages SET result=json_set(result,'$.reason','cinema_review_excerpt_duplicate') "
                     "WHERE article=?",
                     "UPDATE spend SET main='0.025',actual='0.025' WHERE article=?"):
             for claimed in (False, True):
@@ -380,7 +404,63 @@ def verify_saved_stop(Fixture, job, channels):
         assert resumed.run() == expected and resumed.claims == resumed.closed and resumed.calls == 31
         assert cinema + "/plan" not in resumed.claims
 
-    synthetic_setup(Fixture, Store, job, channels, restored_title)
+    for held_reason in ("movie_original_title_conflict", "cinema_review_title_outside_excerpt"):
+        synthetic_setup(Fixture, Store, job, channels, restored_title)
+
+    def publishing_source_hold(f, stack, scope, articles, review):
+        from src import editorial_review
+        from src.editorial_zen_parallel import _Batch
+        from tests.test_editorial_three_channels import SCIENCE
+
+        science, legends = articles["science"], articles["legends"]
+        p = Provider(f, scope, channels)
+        p.barrier = None
+        ready, opened, observed, finished = (Event() for _ in range(4))
+        scan, publish, run = _Batch.recovery_stops, _Lane.verify_source_hold, _Lane.run
+
+        def local_failure(url, *args, **kwargs):
+            if url == SCIENCE[1]:
+                assert opened.wait(10)
+                return f.source(SCIENCE[0])
+            return f.source(url, *args, **kwargs)
+
+        def publish_hold(lane, *args):
+            observed.set()
+            return publish(lane, *args)
+
+        def account(action, *args):
+            row = p.account(action, *args)
+            if action == "close" and args[1] == science + "/plan":
+                ready.set()
+            return row
+
+        def scan_once(batch, c, *, preflight=False):
+            if not preflight and not opened.is_set() and ready.is_set():
+                opened.set()
+                assert observed.wait(10)
+                # The producer has a real hold, but cannot publish its pin
+                # while a sibling is still inside this payer snapshot.
+                assert not finished.wait(.15)
+                assert science not in batch.saved_source_holds
+            return scan(batch, c, preflight=preflight)
+
+        def readers(lane):
+            if lane.grant.article == articles["cinema"]:
+                return "paused"
+            if lane.grant.article == legends:
+                assert ready.wait(10)
+            result = run(lane)
+            if lane.grant.article == science:
+                finished.set()
+            return result
+
+        with patch.object(editorial_review, "request", side_effect=local_failure),                 patch.object(_Lane, "verify_source_hold", publish_hold), patch.object(_Lane, "run", readers),                 patch.object(_Batch, "recovery_stops", scan_once):
+            result = p.run(account=account)
+        assert observed.is_set() and finished.is_set()
+        assert result[science] == "science_distinct_sources_unconfirmed" and result[legends] == "sealed"
+        assert p.calls == 20 and p.claims == p.closed
+
+    synthetic_setup(Fixture, Store, job, channels, publishing_source_hold)
 
     def retry(f, stack, scope, articles, review):
         # A due, bounded storage retry stays eligible. The preflight scan
@@ -409,8 +489,136 @@ def verify_saved_stop(Fixture, job, channels):
         synthetic_setup(Fixture, Store, job, channels, retry)
 
 
+def verify_source_holds(Fixture, Store, job, channels):
+    from src import editorial_cinema_sources, editorial_review, editorial_routerai_two_articles as pipeline
+    from src.editorial_http import Blocked
+    from src.editorial_zen_executor import Session
+    from src.editorial_zen_parallel import _Lane
+    from tests.test_editorial_cinema_sources import ONE, film, private_entry
+    from tests.test_editorial_three_channels import CINEMA, SCIENCE
+
+    def scenario(f, stack, scope, articles, review):
+        target = articles[channel]
+        p = Provider(f, scope, channels)
+        p.barrier = None
+        before = _Lane.run
+        reason = "cinema_review_title_outside_excerpt" if channel == "cinema" else "science_distinct_sources_unconfirmed"
+        replacement = {}
+        original = Session.cinema_correction_options
+        original_evidence = Session.cinema_evidence
+
+        def already_used(c):
+            prior = "fixture-other"
+            c.submit({"id": prior, "mode": "autonomous", "plan": {
+                "items": [{"channel": "cinema", "count": 1}], "day": None, "instructions": ""}})
+            c.register_title(prior + "/cinema/1", "cinema", f"{ONE['original_title']} ({ONE['year']})")
+
+        def duplicate(session, item, options):
+            session.core.access(already_used, change=True)
+            return original(session, item, options)
+
+        def sources(plan, registry, **kwargs):
+            if plan["qid"] == ONE["qid"]:
+                return f.film(plan, registry, **kwargs)
+            if plan["qid"] == replacement["film-plan-correction"]["qid"]:
+                raise Blocked("cinema_review_source_depth_missing")
+            proof = replacement["film-source-plan-correction"]
+            return {"film": {**proof, "years": [proof["year"]]}, "format": "review", "spoilers": False,
+                    "records": [{"url": "https://www.wikidata.org/wiki/" + proof["qid"],
+                                 "status": "accessible", "text": "Synthetic identity"},
+                                {"url": CINEMA[0], "status": "accessible", "text": "Synthetic source"}]}
+
+        def reject_final_source(session, plan, registry, verify):
+            if plan["qid"] == replacement["film-source-plan-correction"]["qid"]:
+                raise Blocked(reason)  # same local result after real correction and retry accounting
+            return original_evidence(session, plan, registry, verify)
+
+        if channel == "cinema":
+            # Use two old synthetic films so there is no live release or
+            # discovery lookup even if other fixtures change.
+            catalogue = json.loads(f.store.data["sources/cinema-library.json"])
+            for index, step in enumerate(("film-plan-correction", "film-source-plan-correction"), 2):
+                item = film(f"Q6000000{index}", f"Synthetic fixture {index}", 2024)
+                row, files = private_entry(item)
+                catalogue[item["qid"]] = row
+                f.store.data.update(files)
+                replacement[step] = {**item, "film_title": item["title"], "format": "review",
+                                     "spoilers": False, "assignment": "Synthetic fixture", "sources": CINEMA}
+                f.replies[step] = f.replies[step + "-length-retry"] = replacement[step]
+            f.store.data["sources/cinema-library.json"] = json.dumps(catalogue).encode()
+            stack.enter_context(patch.object(editorial_cinema_sources, "supplement", return_value=None))
+            stack.enter_context(patch.object(pipeline, "film_evidence", side_effect=sources))
+            stack.enter_context(patch.object(Session, "cinema_correction_options", new=duplicate))
+            stack.enter_context(patch.object(Session, "cinema_evidence", new=reject_final_source))
+            f.replies["plan-length-retry"] = {"title": "Synthetic fixture", "assignment": "Synthetic fixture",
+                                              "source_topic": ONE["title"], "sources": CINEMA}
+        else:
+            from tests.test_editorial_three_channels import TITLES
+            f.replies["plan-length-retry"] = {"title": TITLES["science"], "source_topic": TITLES["science"],
+                                              "assignment": "Synthetic fixture"}
+            stack.enter_context(patch.object(editorial_review, "request", side_effect=lambda url, *a, **k:
+                                             f.source(SCIENCE[0] if url == SCIENCE[1] else url, *a, **k)))
+
+        bases = ["plan", *replacement]
+        chain = [op for base in bases for op in (base, base + "-length-retry")]
+        scope = replace(scope, grants=tuple(replace(g, steps=g.steps | set(chain))
+                                           if g.article == target else g for g in scope.grants))
+        p.scope = scope
+        active = target
+
+        def one(lane):
+            return before(lane) if lane.grant.article == active else "paused"
+
+        def wire(path, token, body=None, **options):
+            answer = p.transport(path, token, body, **options)
+            if body is not None and f.operation.get()[1] in bases:
+                answer["choices"][0]["finish_reason"] = "length"
+            return answer
+
+        with patch.object(_Lane, "run", one):
+            assert p.run(transport=wire)[target] == reason
+        assert p.claims == p.closed == [target + "/" + step for step in chain] and p.calls == len(chain)
+        known = set(f.sent)
+        active = articles["legends"]
+
+        with patch.object(_Lane, "run", one):
+            history = f.store.data.copy()
+            folder = "articles/" + digest(target) + "/requests/"
+            for step in chain:
+                with patch.dict(f.store.data):
+                    def forget(c):
+                        with c.db:
+                            c.db.execute("DELETE FROM spend WHERE id=?", (target + "/" + step,))
+
+                    f.cloud.access(forget, change=True)
+                    del f.store.data[folder + step + ".json"]
+                    del f.store.data[folder + step + ".generation.json"]
+                    damaged = f.store.data.copy()
+                    resumed = Provider(f, scope, channels)
+                    resumed.barrier = None
+                    with unittest.TestCase().assertRaisesRegex(CoreBlocked, "batch_recovery_required"):
+                        resumed.run()
+                    assert not resumed.calls and not resumed.claims and not resumed.closed
+                    assert f.store.data == damaged and f.sent == known
+            assert history == f.store.data
+            # The intact terminal response after a length retry must not be
+            # mistaken for an uncertain plan or force a new plan/model call.
+            resumed = Provider(f, scope, channels)
+            resumed.barrier = None
+            assert resumed.run()[active] == "sealed" and resumed.calls == 19
+            assert resumed.claims == resumed.closed and all(op.startswith(active + "/") for op in resumed.claims)
+            active = target
+            frozen = f.store.data.copy()
+            assert resumed.run()[target] == reason and resumed.calls == 19 and f.store.data == frozen
+
+    for channel in ("science", "cinema"):
+        synthetic_setup(Fixture, Store, job, channels, scenario)
+
+
 def verify_batches(Fixture, job, channels):
+    from tests.test_editorial_zen_executor import Store
     verify_saved_stop(Fixture, job, channels)
+    verify_source_holds(Fixture, Store, job, channels)
     articles = {ch: f"{job}/{ch}/1" for ch in channels}
 
     def setup(stack):
@@ -560,6 +768,31 @@ def verify_batches(Fixture, job, channels):
             frozen = dict(f.store.data), list(p.claims), list(pages), p.headroom
             assert p.run() == result
             assert frozen == (f.store.data, p.claims, pages, p.headroom)
+            if reason != conflict:
+                folder = "articles/" + digest(key) + "/requests/"
+                for corruption in ("lost_both", "slot", "reason", "stage", "partial_marker"):
+                    with patch.dict(f.store.data):
+                        def damage(c):
+                            with c.db:
+                                if corruption == "lost_both":
+                                    c.db.execute("DELETE FROM spend WHERE article=?", (key,))
+                                elif corruption == "partial_marker":
+                                    c.db.execute("UPDATE stages SET result=json_remove(result,'$.checks') "
+                                                 "WHERE article=?", (key,))
+                                else:
+                                    column, value = {"slot": ("slot", 1), "reason": ("reason", "required_check"),
+                                                     "stage": ("stage", "draft")}[corruption]
+                                    c.db.execute("UPDATE spend SET " + column + "=? WHERE article=?", (value, key))
+
+                        f.cloud.access(damage, change=True)
+                        if corruption == "lost_both":
+                            del f.store.data[folder + "plan.json"]
+                            del f.store.data[folder + "plan.generation.json"]
+                        damaged = f.store.data.copy()
+                        with unittest.TestCase().assertRaisesRegex(CoreBlocked, "batch_recovery_required"):
+                            p.run(account=forbidden, guard=forbidden, transport=forbidden, funds=forbidden)
+                        assert damaged == f.store.data
+                assert frozen == (f.store.data, p.claims, pages, p.headroom)
             if reason == conflict:
                 # A stale selector, a missing/changed receipt or an uncertain
                 # charge must not downgrade a shared stop to a local skip.
@@ -596,6 +829,10 @@ def verify_batches(Fixture, job, channels):
                             "UPDATE spend SET slot=1 WHERE article=?",
                             "UPDATE stages SET result=json_remove(result,'$.checks') WHERE article=?",
                             "UPDATE stages SET result=json_set(result,'$.blockedAt',0) WHERE article=?",
+                            "UPDATE stages SET result=json_set(result,'$.blockedAt',"
+                            "json_extract(result,'$.recordedAt')+1) WHERE article=?",
+                            "UPDATE stages SET result=json_set(result,'$.firstRecordedAt',"
+                            "json_extract(result,'$.recordedAt')+1) WHERE article=?",
                             "UPDATE stages SET result=json_set(result,'$.stage','draft') WHERE article=?",
                             "INSERT INTO spend SELECT id||'x',day,'other',stage,reason,slot,main,reserve,actual "
                             "FROM spend WHERE article=?",
@@ -802,7 +1039,7 @@ class AtomicLimits(unittest.TestCase):
         self.cloud.access(available)
 
     def test_source_hold_must_be_the_exact_blocked_plan_and_have_no_pending_charge(self):
-        from src.editorial_zen_parallel import SOURCE_HOLDS
+        from src.editorial_zen_parallel import EVIDENCED_SOURCE_HOLDS, SOURCE_HOLDS
         for reason, channel in SOURCE_HOLDS.items():
             article = self.articles[0].replace("/legends/", "/" + channel + "/")
             for change in ("none", "stage", "revision", "channel", "status", "pending"):
@@ -818,7 +1055,7 @@ class AtomicLimits(unittest.TestCase):
                           "modeRevision": 5 if change == "revision" else 4}
                 held = {"status": "blocked", "reason": "recovery_review_required", "recovery": record}
                 with self.subTest(reason=reason, change=change), patch.object(lane, "dispatch", return_value=held):
-                    if reason == "movie_original_title_conflict" and change == "none":
+                    if reason in (EVIDENCED_SOURCE_HOLDS | {"movie_original_title_conflict"}) and change == "none":
                         # A matching exception and selector alone are not receipts.
                         self.assertTrue(lane.run().startswith("shared_stop:"))
                         self.assertTrue(lane.batch.stop.is_set())
