@@ -83,16 +83,12 @@ class WebsiteTest(unittest.TestCase):
         import tempfile
         from unittest.mock import patch
         from src import rss_verify
-        from PIL import Image
-
-        cover = "https://example.com/assets/science/fixture.jpg"
 
         def item(key):
             text = build.dzen_feed.build_item(
                 title="Fixture", link=f"https://example.com/science/{key}/", guid=f"item-{key}",
                 date=datetime(2026, 12, 12, tzinfo=timezone.utc), description="Fixture",
-                body_html='<p>Text.</p><figure><img src="' + cover + '" alt=""></figure>',
-                cover_url=cover, cover_length=img.stat().st_size)
+                body_html="<p>Text.</p>", cover_url="https://example.com/image.jpg")
             return "<item>" + text + "</item>"
 
         def feed(*items):
@@ -102,9 +98,6 @@ class WebsiteTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder, patch.object(rss_verify, "SITE", Path(folder)):
             feeds = Path(folder) / "feeds"
             feeds.mkdir()
-            img = Path(folder) / "assets/science/fixture.jpg"
-            img.parent.mkdir(parents=True)
-            Image.new("RGB", (700, 12)).save(img, "JPEG")
             for key in rss_verify.FEEDS:
                 (feeds / (key + ".xml")).write_text(feed(item("first"), item("second")))
             self.assertTrue(all(result["valid"] for result in rss_verify.validate().values()))

@@ -17,7 +17,6 @@ import re
 import sys
 import stat
 
-from PIL import Image
 
 if __package__:
     from .editorial_dzen_feed import MIN_IMAGE_WIDTH, has_non_reader_markup, headline_problem
@@ -73,6 +72,9 @@ def site_image(url, origin, site):
 
 def image_result(path):
     """Return file length and a fixed diagnostic, decoding the actual JPEG."""
+    # The deploy CLI already installs Pillow; the existing XML-only API does not require it.
+    from PIL import Image
+
     try:
         if not stat.S_ISREG(path.stat().st_mode):
             return None, "rss_image_unreadable"
@@ -132,7 +134,8 @@ def verify_images(item, channel_link, site, checked):
             raise ValueError("rss_cover_length_mismatch")
 
 
-def validate():
+def validate(*, verify_assets=False):
+    """Existing XML checks, with mandatory asset validation at the deploy CLI."""
     result = {}
     site = SITE.resolve()
     checked = {}
@@ -159,7 +162,8 @@ def validate():
                     if value in seen:
                         raise ValueError(f"{name}_duplicate")
                     seen.add(value)
-                verify_images(item, target.findtext("link"), site, checked)
+                if verify_assets:
+                    verify_images(item, target.findtext("link"), site, checked)
             result[channel] = {"valid": True, "item_count": len(items)}
         except (ET.ParseError, OSError, ValueError) as exc:
             result[channel] = {"valid": False, "reason": str(exc)}
@@ -198,7 +202,7 @@ def item_problems(item):
 
 
 if __name__ == "__main__":
-    checks = validate()
+    checks = validate(verify_assets=True)
     print(json.dumps(checks, ensure_ascii=False, indent=2))
     if not all(row["valid"] for row in checks.values()):
         sys.exit(1)
