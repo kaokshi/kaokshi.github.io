@@ -1282,6 +1282,16 @@ if __name__ == "__main__":
         print(json.dumps({**report, "externalRequests": len(forbidden)}, sort_keys=True))
         sys.exit(0)
 
+    if sys.argv[1:] == ["dispatch-fence"]:
+        from scripts.zen_private_batch_offline import clean_environment
+        from tests.test_editorial_zen_dispatch_fence import verify_cut
+        if not clean_environment():
+            raise SystemExit(1)
+        verify_cut(Fixture, Store, JOB, CHANNELS)
+        assert not forbidden
+        print("synthetic dispatch fence verified")
+        sys.exit(0)
+
     if sys.argv[1:] == ["pair-guard"]:
         from tests.test_editorial_zen_pair_guard import verify_pair
         verify_pair(Fixture, Store, JOB, CHANNELS)
