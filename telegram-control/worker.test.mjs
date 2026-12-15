@@ -553,3 +553,94 @@ test("finance status uses live hold independently of stale report and never expo
  map.delete("account:production-hold");
  assert.equal((await readBudget(storage,now)).financialStatus.production.active,false);
 });
+
+import {readFileSync} from "node:fs";
+import {ACK_KEY,HISTORY_PREFIX,POLICY_KEY,DEFAULT_REASONING_POLICY,policyHash} from "./model-settings.mjs";
+
+async function editorialRouteFixture(claudyEnabled){
+ // Synthetic mixed revision, acknowledged by the executor. Only storage and the
+ // Durable Object binding are local substitutes; requests cross the signed API.
+ const models=JSON.parse(readFileSync(new URL("../config/zen_core.json",import.meta.url),"utf8")).future_order_models;
+ const reasoning=DEFAULT_REASONING_POLICY;
+ const providers=Object.fromEntries(Object.keys(models).map(role=>[role,"routerai"]));
+ const mixed={...providers,plan:"claudy",edit:"claudy",visual_plan:"claudy"};
+ const old={revision:7,models,reasoning,providers:mixed,hash:await policyHash(models,reasoning,mixed)};
+ const prices=[...new Set(Object.values(models))].map(id=>({
+  id,pricing:{prompt:"0.001",completion:"0.002",image_output:"0.003"},
+  pricing_units:{prompt:"token",completion:"token",image_output:"token"}
+ }));
+ const map=new Map([[POLICY_KEY,old],[HISTORY_PREFIX+"000000000007",old],[ACK_KEY,{revision:7,hash:old.hash}],
+  ["models:verified-catalogue",{source:"routerai:/models",observedAt:Date.now(),data:prices}],
+  ["agent:settings",{provider:"claudy",version:2}]]);
+ const storage={get:async k=>map.get(k),put:async(k,v)=>map.set(k,v),transaction:async f=>f(storage)};
+ const core=new CoreHandler({storage},{ZEN_CLAUDY_EDITORIAL_ENABLED:String(claudyEnabled)});
+ const stub={fetch:(url,opts)=>core.fetch(new Request(url,opts))};
+ const local={...env,REVIEW_JOURNAL:{idFromName:s=>s,get:()=>stub}};
+ const payload={action:"set",confirm:true,revision:7,models,reasoning,providers};
+ const send=(changes={},id=123)=>worker.fetch(new Request("https://example.test/api/core/models/settings",{
+  method:"POST",body:JSON.stringify({...payload,...changes,initData:signed(id)})
+ }),local);
+ return {send,map,storage,payload,old};
+}
+
+test("signed editorial routes reach the Core; only new jobs after acknowledgement pin RouterAI",async()=>{
+ const {acknowledgeExecutor}=await import("./model-settings.mjs");
+ const {settingsForPinIn}=await import("./settings-sync.mjs");
+ for(const enabled of [false,true]){
+  const {send,map,storage,payload,old}=await editorialRouteFixture(enabled);
+  const plan={items:[{channel:"cinema",count:1}],day:null,instructions:"Synthetic fixture"};
+  const pin=async id=>settingsForPinIn(storage,(await saveJob(storage,id,plan,Date.now())).settingsPin);
+  const prior=await pin("old");
+  const response=await send();
+  assert.equal(response.status,200);
+  const view=await response.json();
+  assert.equal(view.requested.revision,8);
+  assert.equal(view.requested.hash,await policyHash(payload.models,payload.reasoning));
+  assert.equal(view.requested.providers,undefined);
+  assert.deepEqual(view.effective.providers,old.providers);
+  assert.equal(view.pendingSync,true);
+  assert.deepEqual(await pin("pending"),prior);
+  assert.equal((await acknowledgeExecutor(storage,view.requested)).ok,true);
+  const fresh=await pin("fresh");
+  assert.equal(fresh.models.revision,8);
+  assert.equal(fresh.providers,undefined);
+  assert.deepEqual(fresh.models.value,prior.models.value);
+  assert.deepEqual(fresh.reasoning,prior.reasoning);
+  assert.deepEqual(await pin("old"),prior);
+  assert.deepEqual(await pin("pending"),prior);
+  assert.deepEqual(map.get("agent:settings"),{provider:"claudy",version:2});
+ }
+});
+
+test("incomplete or refused editorial routes never create a policy revision",async()=>{
+ const {send,map,payload:{providers}}=await editorialRouteFixture(false);
+ const before=structuredClone(map);
+ assert.equal((await send({},124)).status,401);
+ for(const value of [null,[],{},false,{plan:"routerai"},{...providers,extra:"routerai"},
+  {...providers,edit:undefined,agent:"routerai"},{...providers,edit:null},{...providers,draft:"other"}]){
+  const r=await send({providers:value});
+  assert.equal(r.status,400);
+  assert.equal((await r.json()).error,"invalid_providers");
+ }
+ assert.equal((await send({action:"rollback",targetRevision:0})).status,400);
+ assert.equal((await send({confirm:false})).status,400);
+ assert.equal((await send({revision:6})).status,409);
+ assert.equal((await (await send({providers:{...providers,plan:"claudy"}})).json()).error,"claudy_execution_disabled");
+ assert.equal((await (await send({providers:{...providers,images:"claudy"}})).json()).error,"claudy_model_not_configured");
+ assert.deepEqual(map,before);
+ map.set("agent:charge-hold",{id:"synthetic"});
+ assert.equal((await send()).status,423);
+ map.delete("agent:charge-hold");
+ assert.deepEqual(map,before);
+ map.delete("models:verified-catalogue");
+ assert.equal((await (await send()).json()).error,"unknown_price");
+ before.delete("models:verified-catalogue");
+ assert.deepEqual(map,before);
+});
+
+test("legacy signed model writes without providers preserve the current route",async()=>{
+ const {send,old}=await editorialRouteFixture(true);
+ const response=await send({providers:undefined});
+ assert.equal(response.status,200);
+ assert.deepEqual((await response.json()).requested.providers,old.providers);
+});
