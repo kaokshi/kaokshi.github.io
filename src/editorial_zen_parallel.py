@@ -197,6 +197,8 @@ class _Batch:
         self.cloud, self.token, self.approval = cloud, token, approval
         self.guard, self.account, self.funds, self.transport = guard, account, funds, transport
         self.payer, self.stop = Lock(), Event()
+        self.retry_pins = {}
+        self.saved_stops = {}
 
     def active(self):
         require(not self.stop.is_set(), "batch_shared_stop")
@@ -209,6 +211,41 @@ class _Batch:
                 and plan_hash(plan) == grant.plan_sha256
                 and "providers" not in validate_editorial_settings(plan.get("editorialSettings")))
         return plan, stage
+
+    def recovery_stops(self, c, *, preflight=False):
+        """Read all approved lanes from one ledger snapshot, never claim a retry."""
+        stops, retries = {}, {}
+        for article in self.scope:
+            rows = dict(c.db.execute("SELECT stage,result FROM stages WHERE article=?", (article,)))
+            # The executor writes a prefix of passed stages, at most one
+            # pending stage, and no later results. Never skip a restored gap.
+            require(set(rows) == set(STAGES[:len(rows)]), "batch_recovery_required")
+            for index, stage in enumerate(STAGES[:len(rows)]):
+                raw = rows[stage]
+                saved = checkpoint_record(raw, "batch_recovery_required")
+                status, reason = saved.get("status"), saved.get("reason")
+                if status == "passed":
+                    require(reason is None, "batch_recovery_required")
+                    continue
+                require(index == len(rows) - 1, "batch_recovery_required")
+                if status == "released":
+                    require(reason is None and stage == "images", "batch_recovery_required")
+                    continue
+                require(status in ("blocked", "failed") and isinstance(reason, str), "batch_recovery_required")
+                if reason in LOCAL_FAILURES or (status == "blocked" and stage == "plan"
+                        and SOURCE_HOLDS.get(reason) == article.split("/")[1]):
+                    continue  # dispatch still verifies the exact local blocker
+                # A due, bounded retry can remain in the ledger while its
+                # attempt is running. Only dispatch_one may consume it.
+                if preflight:
+                    step = select_stage(c, article)
+                    if step["status"] == "ready" and step.get("retryReason") == reason:
+                        retries[article] = (stage, raw)
+                        continue
+                elif self.retry_pins.get(article) == (stage, raw):
+                    continue
+                stops[article] = reason if reason in SHARED_REASONS else "unverified"
+        return stops, retries
 
     def exposure(self, c, current=None):
         """Recompute inside the ledger CAS, not just once at process startup."""
@@ -249,9 +286,10 @@ class _Batch:
     def preflight(self, lanes):
         def check(c):
             self.exposure(c)
-            return [(self.plan(c, g), list(c.db.execute("SELECT id,actual FROM spend WHERE article=?",
-                                                       (g.article,)))) for g in self.approval.grants]
-        history = self.cloud.access(check)
+            recovery = self.recovery_stops(c, preflight=True)
+            return recovery, [(self.plan(c, g), list(c.db.execute("SELECT id,actual FROM spend WHERE article=?",
+                                                                 (g.article,)))) for g in self.approval.grants]
+        (self.saved_stops, self.retry_pins), history = self.cloud.access(check)
         self.account_clear()
         for lane, ((plan, _), payments) in zip(lanes, history):
             lane.revision = plan["modeRevision"]
@@ -267,7 +305,8 @@ class _Batch:
             pinned = self.cloud.store.read(path)[0]
             if pinned is None:
                 require(not payments and stage == STAGES[0], "batch_approval_missing")
-                self.cloud.store.immutable(path, proof.encode())
+                if not self.saved_stops:
+                    self.cloud.store.immutable(path, proof.encode())
             else:
                 require(pinned == proof.encode(), "batch_approval_changed")
 
@@ -346,6 +385,10 @@ class _Lane:
                 and amount(q.daily_limit) == c.main, "batch_headroom_unverified")
         hold = self.pending
         free, uncertain = self.batch.exposure(c, hold.operation if hold else None)
+        # A sibling may have durably stopped after preflight. Re-read inside
+        # the reservation CAS and under the claim, without touching any hold.
+        stops, _ = self.batch.recovery_stops(c)
+        require(not stops, "batch_shared_stop")
         if hold:
             row = c.checked_spend(hold.operation)
             require(row and row["article"] == self.grant.article and row["actual"] is None
@@ -521,6 +564,9 @@ def _run_batch(batch):
     with localcontext() as ctx:
         ctx.prec = 64
         batch.preflight(lanes)
+        if batch.saved_stops:
+            # No worker (even a ready sibling) can outrun a known shared stop.
+            return {a: "shared_stop:" + batch.saved_stops.get(a, "unverified") for a in batch.scope}
     with ThreadPoolExecutor(max_workers=len(lanes)) as pool:
         futures = [pool.submit(lane.run) for lane in lanes]
         return {lane.grant.article: future.result() for lane, future in zip(lanes, futures)}

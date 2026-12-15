@@ -202,7 +202,140 @@ def rehearse(Fixture, Store, job, channels):
     return synthetic_setup(Fixture, Store, job, channels, scenario)
 
 
+def verify_saved_stop(Fixture, job, channels):
+    """Real executor, synthetic common balance; force the stopped lane to run last on replay."""
+    from threading import Event
+    from src.editorial_zen_parallel import _Lane
+    from tests.test_editorial_zen_executor import Store
+
+    def scenario(f, stack, scope, articles, review):
+        provider = Provider(f, scope, channels)
+        provider.barrier = None
+        stopped, neighbour = articles[channel], articles[other]
+        run = _Lane.run
+
+        def first(lane):
+            if lane.grant.article != stopped:
+                assert lane.batch.stop.wait(10)
+            return run(lane)
+
+        def empty(key):
+            return replace(provider.funds(key), key_remaining=Decimal(0))
+
+        with patch.object(_Lane, "run", first):
+            outcome = provider.run(funds=empty)
+        reason = "routerai_balance_insufficient"
+        assert outcome[stopped] == "shared_stop:" + reason
+        assert not provider.claims and not provider.calls and not f.sent
+        saved = f.cloud.access(lambda c: c.check_stage(stopped, "plan"))
+        assert json.loads(saved["plan"])["reason"] == reason
+        frozen, quotes = dict(f.store.data), provider.headroom
+
+        # On an unsafe replay the neighbour completes its first paid operation
+        # while the original blocker has not yet been read by its worker.
+        closed = Event()
+
+        def last(lane):
+            if lane.grant.article == stopped:
+                assert closed.wait(10)
+            elif lane.grant.article != neighbour:
+                assert lane.batch.stop.wait(10)
+            return run(lane)
+
+        def account(action, *args):
+            row = provider.account(action, *args)
+            if action == "close":
+                closed.set()
+            return row
+
+        with patch.object(_Lane, "run", last):
+            replay = provider.run(account=account)
+        assert not provider.calls and not provider.claims and not f.sent, (channel, provider.claims)
+        assert replay == outcome and frozen == f.store.data and quotes == provider.headroom
+
+    for index, channel in enumerate(channels):
+        other = channels[(index + 1) % len(channels)]
+        synthetic_setup(Fixture, Store, job, channels, scenario)
+
+    def changing(f, stack, scope, articles, review):
+        # A concurrent worker commits a stop after our admission snapshot.
+        # Either it wins the reservation CAS, or our claim already exists.
+        provider = Provider(f, scope, channels)
+        provider.barrier = None
+        stopped, payer = articles["cinema"], articles["science"]
+        reason = "provider_usage_unavailable"
+        run, write = _Lane.run, f.store.write
+        injected = False
+
+        def stop():
+            nonlocal injected
+            injected = True
+            f.cloud.access(lambda c: c.stage_result(stopped, "plan", {"status": "blocked", "reason": reason}),
+                           change=True)
+
+        def compete(path, raw, previous):
+            if cut == "reserve" and path == STATE and not injected:
+                stop()  # a new revision before compare-and-swap on our proposed reservation
+            return write(path, raw, previous)
+
+        def quote(key):
+            if cut == "claim" and provider.current and not injected:
+                stop()
+            return provider.funds(key)
+
+        def order(lane):
+            if lane.grant.article != payer:
+                assert lane.batch.stop.wait(10)
+            return run(lane)
+
+        with patch.object(f.store, "write", compete), patch.object(_Lane, "run", order):
+            result = provider.run(funds=quote)
+        assert injected and all(v.startswith("shared_stop:") for v in result.values())
+        assert not provider.calls and not provider.closed and not f.sent
+        pending = f.cloud.access(lambda c: list(c.db.execute("SELECT id,actual FROM spend")))
+        frozen = dict(f.store.data)
+        if cut == "claim":
+            assert provider.claims == [payer + "/plan"] and provider.current == provider.claims[0]
+            assert list(map(tuple, pending)) == [(provider.current, None)]
+            with unittest.TestCase().assertRaisesRegex(CoreBlocked, "batch_unsettled"):
+                provider.run()
+        else:
+            assert not provider.claims and not pending
+            assert provider.run()[stopped] == "shared_stop:" + reason
+        assert frozen == f.store.data and not provider.calls
+
+    for cut in ("reserve", "claim"):
+        synthetic_setup(Fixture, Store, job, channels, changing)
+
+    def retry(f, stack, scope, articles, review):
+        # A due, bounded storage retry stays eligible. The preflight scan
+        # itself must not consume one of the dispatcher's retry attempts.
+        from datetime import timedelta
+        scope = replace(scope, grants=(scope.grants[0],))
+        key, reason = scope.grants[0].article, "cloud_storage_rate_limited"
+        provider = Provider(f, scope, channels)
+        instant = f.cloud.clock()
+        with patch.object(f.cloud, "clock", return_value=instant - timedelta(milliseconds=elapsed)):
+            f.cloud.access(lambda c: c.stage_result(key, "plan", {"status": "blocked", "reason": reason}),
+                           change=True)
+        frozen = dict(f.store.data)
+        result = provider.run()
+        count = f.cloud.access(lambda c: c.db.execute("SELECT count FROM recovery_attempts").fetchall())
+        if elapsed < COOLDOWN_MS:
+            assert result == {key: "shared_stop:" + reason} and not count and not provider.calls
+        else:
+            assert result == {key: "sealed"} and list(map(tuple, count)) == [(1,)]
+            assert provider.claims == provider.closed and provider.calls == len(scope.grants[0].steps)
+            frozen = dict(f.store.data)
+        assert provider.run() == result and frozen == f.store.data
+
+    from src.editorial_zen_recovery import COOLDOWN_MS
+    for elapsed in (COOLDOWN_MS - 1, COOLDOWN_MS):
+        synthetic_setup(Fixture, Store, job, channels, retry)
+
+
 def verify_batches(Fixture, job, channels):
+    verify_saved_stop(Fixture, job, channels)
     articles = {ch: f"{job}/{ch}/1" for ch in channels}
 
     def setup(stack):
@@ -435,6 +568,30 @@ class AtomicLimits(unittest.TestCase):
                     self.assertEqual(lane.run(), expected)
                     dispatch.assert_called_once()
                 self.assertEqual(lane.batch.stop.is_set(), expected.startswith("shared_stop:"))
+                self.assertEqual(self.store.data, frozen)
+
+    def test_partial_or_ambiguous_stage_history_cannot_resume_a_sibling(self):
+        article = self.articles[1]
+        for rows in (
+                [("draft", '{"status":"blocked","reason":"routerai_http_429"}')],
+                [("plan", '{"status":"blocked","reason":"routerai_http_429","reason":"editorial_json_invalid"}')],
+                [("plan", '{"status":"blocked","reason":"routerai_http_429","status":"passed"}')],
+                [("plan", '{"status":"passed","reason":"routerai_http_429"}')],
+                [("plan", '{"status":"blocked","reason":"routerai_http_429"}'),
+                 ("draft", '{"status":"passed"}')],
+                [("plan", '{}')]):
+            with self.subTest(rows=rows), patch.dict(self.store.data):
+                def damage(c):
+                    with c.db:
+                        c.db.executemany("INSERT INTO stages VALUES (?,?,?)",
+                                         [(article, stage, raw) for stage, raw in rows])
+                self.cloud.access(damage, change=True)
+                frozen = dict(self.store.data)
+                def forbidden(*args, **kwargs):
+                    self.fail("callback before verifying the common stop")
+                with self.assertRaisesRegex(CoreBlocked, "batch_recovery_required"):
+                    run_private_batch(self.cloud, "fixture", self.scope, guard=forbidden, account=forbidden,
+                                      funds=forbidden, transport=forbidden)
                 self.assertEqual(self.store.data, frozen)
 
     def test_concurrent_compare_and_swap_admits_only_one_hold(self):
