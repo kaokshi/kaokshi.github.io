@@ -263,15 +263,22 @@ def verify_saved_stop(Fixture, job, channels):
         provider = Provider(f, scope, channels)
         provider.barrier = None
         stopped, payer = articles["cinema"], articles["science"]
-        reason = "provider_usage_unavailable"
         run, write = _Lane.run, f.store.write
         injected = False
 
         def stop():
             nonlocal injected
             injected = True
-            f.cloud.access(lambda c: c.stage_result(stopped, "plan", {"status": "blocked", "reason": reason}),
-                           change=True)
+
+            def restore(c):
+                c.stage_result(stopped, "plan", {"status": "blocked", "reason": reason})
+                if reason == "movie_original_title_conflict":
+                    # Even a plausible settled row cannot replace a receipt
+                    # we never saw at admission or closed in this batch.
+                    with c.db:
+                        c.db.execute("INSERT INTO spend VALUES (?,?,?,'plan','new_article',NULL,'1','0','1')",
+                                     (stopped + "/plan", c.day(), stopped))
+            f.cloud.access(restore, change=True)
 
         def compete(path, raw, previous):
             if cut == "reserve" and path == STATE and not injected:
@@ -292,20 +299,27 @@ def verify_saved_stop(Fixture, job, channels):
             result = provider.run(funds=quote)
         assert injected and all(v.startswith("shared_stop:") for v in result.values())
         assert not provider.calls and not provider.closed and not f.sent
-        pending = f.cloud.access(lambda c: list(c.db.execute("SELECT id,actual FROM spend")))
+        pending = f.cloud.access(lambda c: list(map(tuple, c.db.execute("SELECT id,actual FROM spend"))))
+        if reason == "movie_original_title_conflict":
+            pending.remove((stopped + "/plan", "1"))
         frozen = dict(f.store.data)
         if cut == "claim":
             assert provider.claims == [payer + "/plan"] and provider.current == provider.claims[0]
-            assert list(map(tuple, pending)) == [(provider.current, None)]
+            assert pending == [(provider.current, None)]
             with unittest.TestCase().assertRaisesRegex(CoreBlocked, "batch_unsettled"):
                 provider.run()
         else:
             assert not provider.claims and not pending
-            assert provider.run()[stopped] == "shared_stop:" + reason
+            if reason == "movie_original_title_conflict":
+                with unittest.TestCase().assertRaisesRegex(CoreBlocked, "batch_receipt_missing"):
+                    provider.run()
+            else:
+                assert provider.run()[stopped] == "shared_stop:" + reason
         assert frozen == f.store.data and not provider.calls
 
-    for cut in ("reserve", "claim"):
-        synthetic_setup(Fixture, Store, job, channels, changing)
+    for reason in ("provider_usage_unavailable", "movie_original_title_conflict"):
+        for cut in ("reserve", "claim"):
+            synthetic_setup(Fixture, Store, job, channels, changing)
 
     def retry(f, stack, scope, articles, review):
         # A due, bounded storage retry stays eligible. The preflight scan
@@ -346,6 +360,9 @@ def verify_batches(Fixture, job, channels):
         stack.enter_context(patch.dict(os.environ, ZEN_CORE_PRODUCTION_ENABLED="true"))
         return f, Provider(f, approve(f.cloud, articles.values()), channels)
 
+    def forbidden(*args, **kwargs):
+        raise AssertionError("unexpected external action")
+
     # A fresh host must see a damaged financial history before model discovery,
     # account claims, approval pins or a first paid operation in ANY channel.
     with ExitStack() as stack:
@@ -355,9 +372,6 @@ def verify_batches(Fixture, job, channels):
         def lost(c):
             with c.db:
                 c.db.execute("INSERT INTO reconciliations VALUES (?,?)", ("earlier", "a" * 64))
-
-        def forbidden(*args, **kwargs):
-            raise AssertionError("unexpected external action")
 
         f.cloud.access(lost, change=True)
         frozen = f.store.data.copy()
@@ -502,16 +516,38 @@ def verify_batches(Fixture, job, channels):
                     batch.stop.clear()
                 with patch.dict(f.store.data, {receipt: b"{}"}):
                     expect_stop()
+
+                def change(c):
+                    with c.db:
+                        c.db.execute(sql, (key,))
+
                 for sql in ("DELETE FROM stages WHERE article=?",
                             "UPDATE stages SET result='{}' WHERE article=?",
                             "UPDATE spend SET actual=NULL WHERE article=?",
                             "DELETE FROM spend WHERE article=?"):
                     with patch.dict(f.store.data):
-                        def change(c):
-                            with c.db:
-                                c.db.execute(sql, (key,))
                         f.cloud.access(change, change=True)
                         expect_stop()
+                # Replay may schedule a ready neighbour before the cinema
+                # worker. Reject a partial title hold before any callback.
+                for sql in ("UPDATE spend SET stage='draft' WHERE article=?",
+                            "UPDATE spend SET reason='required_check' WHERE article=?",
+                            "UPDATE spend SET slot=1 WHERE article=?",
+                            "UPDATE stages SET result=json_remove(result,'$.checks') WHERE article=?",
+                            "UPDATE stages SET result=json_set(result,'$.blockedAt',0) WHERE article=?",
+                            "UPDATE stages SET result=json_set(result,'$.stage','draft') WHERE article=?",
+                            "INSERT INTO spend SELECT id||'x',day,'other',stage,reason,slot,main,reserve,actual "
+                            "FROM spend WHERE article=?",
+                            "DELETE FROM spend WHERE article=?"):
+                    with patch.dict(f.store.data):
+                        f.cloud.access(change, change=True)
+                        if sql.startswith("DELETE"):
+                            del f.store.data[receipt]
+                            del f.store.data[lane.store.prefix + "requests/plan.json"]
+                        damaged = f.store.data.copy()
+                        with unittest.TestCase().assertRaisesRegex(CoreBlocked, "batch_recovery_required"):
+                            p.run(account=forbidden, guard=forbidden, transport=forbidden, funds=forbidden)
+                        assert damaged == f.store.data
                 assert frozen == (f.store.data, p.claims, pages, p.headroom)
     with ExitStack() as stack:
         f, p = setup(stack)

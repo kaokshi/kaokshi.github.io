@@ -199,6 +199,9 @@ class _Batch:
         self.payer, self.stop = Lock(), Event()
         self.retry_pins = {}
         self.saved_stops = {}
+        # Set only after verifying immutable replies at admission, or
+        # under the payer lock after a fresh plan has actually closed.
+        self.verified_cinema_plan = None
 
     def active(self):
         require(not self.stop.is_set(), "batch_shared_stop")
@@ -211,6 +214,30 @@ class _Batch:
                 and plan_hash(plan) == grant.plan_sha256
                 and "providers" not in validate_editorial_settings(plan.get("editorialSettings")))
         return plan, stage
+
+    def remember_payment(self, op, cost):
+        if op.endswith("/cinema/1/plan"):
+            self.verified_cinema_plan = (op, cost)
+
+    def title_payment(self, c, article, state):
+        # A local rejection can only follow the first settled plan. The
+        # label alone (or an unrelated row with its ID) is not evidence.
+        error = "batch_recovery_required"
+        dates = ("firstRecordedAt", "blockedAt", "recordedAt")
+        require(set(state) == {"status", "reason", "checks", *dates} and state["status"] == "blocked"
+                and state["reason"] == "movie_original_title_conflict" and state["checks"] == {}
+                and all(type(state[k]) is int for k in dates)
+                and 0 < state["firstRecordedAt"] <= state["blockedAt"] <= state["recordedAt"], error)
+        rows = list(c.db.execute("SELECT * FROM spend WHERE article=? OR id GLOB ? LIMIT 2",
+                                 (article, article + "/*")))
+        require(len(rows) == 1, error)
+        row = rows[0]
+        require(row["article"] == article and row["id"] == article + "/plan"
+                and row["day"] == self.approval.day and row["stage"] == "plan"
+                and row["reason"] == "new_article" and row["slot"] is None
+                and row["actual"] is not None and 0 < amount(row["actual"]) == amount(row["main"])
+                and not amount(row["reserve"]), error)
+        return row["id"], row["actual"]
 
     def recovery_stops(self, c, *, preflight=False):
         """Read all approved lanes from one ledger snapshot, never claim a retry."""
@@ -234,6 +261,9 @@ class _Batch:
                 require(status in ("blocked", "failed") and isinstance(reason, str), "batch_recovery_required")
                 if reason in LOCAL_FAILURES or (status == "blocked" and stage == "plan"
                         and SOURCE_HOLDS.get(reason) == article.split("/")[1]):
+                    if reason == "movie_original_title_conflict":
+                        paid = self.title_payment(c, article, saved)
+                        require(preflight or self.verified_cinema_plan == paid, "batch_recovery_required")
                     continue  # dispatch still verifies the exact local blocker
                 # A due, bounded retry can remain in the ledger while its
                 # attempt is running. Only dispatch_one may consume it.
@@ -296,6 +326,8 @@ class _Batch:
             lane.guard(lane.job, "autonomous")
             require(not self.cloud.store.list(lane.store.prefix + "delivery/", require_complete=True))
             lane.store.verify_history(lane.grant.article, payments)
+            for op, cost in payments:
+                self.remember_payment(op, cost)
         # An interrupted batch must resume with exactly the same approved ceiling
         # and operations. No widening by splitting it across new runner processes.
         proof = plan_hash(["private-batch-v1", self.approval.day, str(self.approval.cap),
@@ -441,6 +473,7 @@ class _Lane:
                 and amount(row["actual"]) <= self.pending.bound)
         require(self.batch.account(action, job, operation, outcome).get("closed") is True,
                 "batch_close_unverified")
+        self.batch.remember_payment(operation, row["actual"])
         self.pending = self.quote = None
         self.armed = self.claimed = self.sent = self.owns_payer = False
         self.batch.payer.release()
@@ -471,16 +504,9 @@ class _Lane:
         def snapshot(c):
             require(select_stage(c, article) == step)
             stages = c.check_stage(article, "plan")
-            state = decode_evidence(stages["plan"])
-            require(set(stages) == {"plan"} and state.get("status") == "blocked"
-                    and state.get("reason") == "movie_original_title_conflict")
-            rows = list(c.db.execute("SELECT id,stage,actual,main,reserve,day FROM spend WHERE article=?",
-                                     (article,)))
-            require(len(rows) == 1)
-            op, phase, actual, main, reserve, day = rows[0]
-            require(op == article + "/plan" and phase == "plan" and day == self.batch.approval.day
-                    and actual is not None and 0 < amount(actual) == amount(main) and not amount(reserve))
-            return stages["plan"], (op, actual)
+            require(set(stages) == {"plan"})
+            state = checkpoint_record(stages["plan"], "batch_recovery_required")
+            return stages["plan"], self.batch.title_payment(c, article, state)
 
         before = self.access(snapshot)
         self.store.verify_history(article, [before[1]])
