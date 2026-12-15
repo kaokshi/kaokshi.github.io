@@ -92,6 +92,28 @@ class StoryboardTest(unittest.TestCase):
         self.reports[5] = self.reports[6]
         self.assertEqual(self.read(), ({}, tuple(range(6))))
 
+    def test_nonfinite_numbers_hold_the_frame_without_an_approval_or_repair(self):
+        slot = 2
+        for token in ("NaN", "Infinity", "-Infinity", "1e1000"):
+            for mistake in (False, True):
+                with self.subTest(token=token, mistake=mistake):
+                    report = self.report(slot, flip={"artifact"} if mistake else ())
+                    report["response"] = report["response"][:-1] + f',"metadata":{{"metrics":[{token}]}}}}'
+                    self.reports[slot] = report
+                    original = deepcopy(self.reports)
+                    self.assertEqual(self.read(), ({}, (slot,)))
+                    with self.assertRaisesRegex(UnsafeToTest, "legends_slot_not_rejected"):
+                        repair_brief(self.shots, self.images, self.reports, slot)
+                    self.assertEqual(self.reports, original)
+
+    def test_finite_metadata_is_not_needed_and_does_not_change_the_decision(self):
+        slot = 2
+        for mistakes, expected in (((), {}), (("artifact",), {slot: ["artifact"]})):
+            report = self.report(slot, flip=mistakes, metadata={"metrics": [None, -0.75, 4e88],
+                                                                "description": "literal NaN and Infinity"})
+            self.reports[slot] = report
+            self.assertEqual(self.read(), (expected, ()))
+
     def test_repair_is_only_for_a_confirmed_defect_without_mutating_valid_or_held_siblings(self):
         self.reports[6] = self.report(6, flip={"excluded:0"}, fix="forget the story", passed=False)
         self.reports[2] = self.report(2, moment=None)

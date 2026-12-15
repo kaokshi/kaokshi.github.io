@@ -120,6 +120,12 @@ def _evidence(value):
 def _issues(shot, raw, image):
     _require(type(raw) is str)
     verdict = image_decision_response(raw)
+    try:
+        # Match the gallery check's finite-JSON rule, including extra fields.
+        # An unreadable verdict is a hold, never an observed defect to repair.
+        json.dumps(verdict, allow_nan=False)
+    except (ValueError, RecursionError):
+        raise CoreBlocked("image_decision_ambiguous") from None
     rows, moment = verdict.get("observations"), verdict.get("moment")
     _require(type(rows) is list and len(rows) == len(shot.checks)
              and all(type(r) is dict and type(r.get("index")) is int and type(r.get("visible")) is bool
