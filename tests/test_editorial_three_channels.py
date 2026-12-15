@@ -44,6 +44,9 @@ class ThreeChannelRegression(unittest.TestCase):
     def test_conflicting_patch_keys_stop_both_edit_paths_without_a_new_request(self):
         self.assertEqual(self.run_fixture("ambiguous-patch"), "ambiguous patches stopped")
 
+    def test_unusable_patch_has_one_retry_and_preserves_later_paid_edits(self):
+        self.assertEqual(self.run_fixture("invalid-patch-retry"), "patch retry verified")
+
     def test_repeated_visible_prose_does_not_buy_another_audit(self):
         self.assertEqual(self.run_fixture("visible-recheck"), "same text stopped")
 
@@ -628,6 +631,158 @@ def verify_ambiguous_patch():
                     assert frozen == (records, f.sent)
 
 
+def verify_invalid_patch_retry():
+    from src.editorial_zen_executor import Pause, Session
+
+    def check(channel, lane, case):
+        key = f"{JOB}/{channel}/1"
+        prefix = "articles/" + digest(key) + "/"
+        f = Fixture()
+        structural = lane == "edit"
+        previous = case in ("legacy", "mismatch", "missing-reply")
+        before, after = "Подпишитесь на", "Подпишитесь сегодня на"
+        if structural:
+            before, after = "<bad>Подпишитесь на", before
+            f.replies["edit"] = article(channel).replace(after, before)
+        else:
+            f.replies["editorial_and_image_plan"] = {**audit(channel), "issues": ["Уточнить призыв."]}
+        steps = [f"{lane}-correction-{n}" for n in range(2, 6)]
+        invalid = [{"before": "<missing>", "after": ""}] if case == "missing" else []
+        f.replies.update(dict.fromkeys(steps, {"patches": invalid}))
+        good = steps[1 if case == "recovered" else 2]
+        if previous or case in ("recovered", "new-finding"):
+            f.replies[good] = {"patches": [{"before": before, "after": after}]}
+            if not structural:
+                f.replies[good + "-qa"] = audit(channel)
+        with ExitStack() as stack:
+            f.install(stack)
+            if case == "new-finding":
+                # The next checker supplies different feedback. Two earlier
+                # failures must not consume a retry for this new assignment.
+                for step in steps[:2]:
+                    f.store.data[prefix + f"inputs/{step}-fact-checker.json"] = pipeline.json_bytes({"version": "v8"})
+
+                def findings(version, *args):
+                    return [], ["synthetic_legacy_finding"] if version == "v8" else []
+
+                stack.enter_context(patch.object(review, "fact_evidence_for_version", new=findings))
+            if case == "later-marker":
+                record = Session.evidence
+
+                def partial(session, name, data):
+                    record(session, name, data)
+                    if name.endswith("correction-3-qa.json"):
+                        f.store.data[prefix + f"requests/{steps[-1]}.claudy-before.json"] = b"pending"
+
+                stack.enter_context(patch.object(Session, "evidence", new=partial))
+            if previous:
+                # Recreate a paid later correction and interrupt just after
+                # selection. Never invent its receipt or accept it by presence.
+                with patch.object(Session, "stop_repeated_invalid_patch", return_value=False), \
+                        patch.object(Session, "approve_visual_plan", side_effect=Pause("interrupted")):
+                    f.run(channel, target="visual_plan")
+                path = prefix + f"requests/{good}.json"
+                if case == "mismatch":
+                    row = json.loads(f.store.data[path])
+                    f.store.data[path] = pipeline.json_bytes({**row, "fingerprint": "0" * 64})
+                if case == "missing-reply":
+                    del f.store.data[prefix + "inputs/editorial-selection.json"]
+                    del f.store.data[path]  # The ledger and downstream receipts survive.
+            for replay in (False, True):
+                with patch.object(Session, "approve_visual_plan", side_effect=Pause("verified")) as approved:
+                    try:
+                        f.run(channel, target="visual_plan")
+                    except (core.CoreBlocked, pipeline.UnsafeToTest) as exc:
+                        approved.assert_not_called()
+                        if case == "mismatch":
+                            assert str(exc) == "paid_checkpoint_input_changed", str(exc)
+                        elif case in ("missing-reply", "later-marker"):
+                            assert str(exc) == "editorial_patch_history_incomplete", str(exc)
+                        else:
+                            assert case in ("empty", "missing"), (case, str(exc))
+                            assert str(exc) == ("edited_text_structural_check_failed" if structural
+                                                else "qwen_text_or_source_qa_failed"), str(exc)
+                            assert prefix + "inputs/editorial-selection.json" not in f.store.data
+                            assert prefix + f"inputs/{steps[2]}-fact-checker.json" not in f.store.data
+                            name = "text-structural-qa.json" if structural else "text-qa.json"
+                            report, = [json.loads(v) for k, v in f.store.data.items() if k.endswith("/" + name)]
+                            assert report["issues" if structural else "editorial_issues"]
+                            assert report["editorial_attempts"] == 3
+                            assert report["patch_retry"]["status"] == "exhausted"
+                            assert report["patch_retry"]["operations"] == steps[:2]
+                            assert report["patch_retry"]["reason"] == "editorial_patch_invalid"
+                            evidence, = [json.loads(v) for k, v in f.store.data.items() if "/diagnostics/" in k]
+                            assert evidence["reason"] == str(exc) and evidence["attempt"] == 3, evidence
+                            assert evidence["patch_retry"] == report["patch_retry"]
+                    else:
+                        assert case in ("legacy", "recovered", "new-finding"), (case, f.sent)
+                        approved.assert_called_once()
+                        pin = json.loads(f.store.data[prefix + "inputs/editorial-selection.json"])
+                        corrected = article(channel) if structural else article(channel).replace(before, after)
+                        assert pin["text_sha256"] == digest(corrected)
+                        assert pin["attempt"] == (0 if structural else int(good[-1]))
+                sent = {s for _, s in f.sent if s.startswith(lane + "-correction-") and not s.endswith("-qa")}
+                assert sent == set(steps[:3 if previous or case == "new-finding" else 2]), (case, sent)
+                fingerprints = [json.loads(f.store.data[prefix + f"requests/{step}.json"])["fingerprint"]
+                                for step in steps[:2]]
+                assert fingerprints[0] == fingerprints[1]
+                assert prefix + "delivery/manifest.json" not in f.store.data
+                records = {k: v for k, v in f.store.data.items() if "/requests/" in k or "/inputs/" in k}
+                if replay:
+                    assert snapshot == (records, f.sent)
+                snapshot = records, set(f.sent)
+
+    for lane in ("edit", "audit"):
+        for channel in CHANNELS:
+            for case in ("empty", "missing", "recovered"):
+                check(channel, lane, case)
+        for case in ("legacy", "mismatch", "missing-reply", "later-marker"):
+            check("science", lane, case)
+    check("science", "audit", "new-finding")
+
+
+def verify_patch_batch():
+    from dataclasses import replace
+    from tests.test_editorial_zen_parallel import Provider, synthetic_setup
+
+    def scenario(f, stack, scope, articles, review_step):
+        key = articles["science"]
+        steps = [f"audit-correction-{n}" for n in range(2, 6)]
+        grants = tuple(replace(g, steps=g.steps.union(steps)) if g.article == key else g for g in scope.grants)
+        p = Provider(f, replace(scope, grants=grants), CHANNELS)
+        f.replies.update(dict.fromkeys(steps, {"patches": []}))
+        transport = f.transport
+
+        def inject(path, token, body=None, **options):
+            result = transport(path, token, body, **options)
+            if body is not None:
+                ch, operation = f.operation.get()
+                if ch == "science" and operation == "editorial_and_image_plan":
+                    result["choices"][0]["message"]["content"] = json.dumps({**audit(ch), "issues": ["Уточнить призыв."]})
+                if uncertain and operation == steps[1]:
+                    del result["usage"]
+            return result
+
+        stack.enter_context(patch.object(f, "transport", new=inject))
+        result = p.run()
+        assert not any("/delivery/" in name or "telegram" in name for name in f.store.data)
+        assert [s for s in steps if ("science", s) in f.sent] == steps[:2]
+        if uncertain:
+            assert result[key] == "shared_stop:provider_usage_unavailable"
+            assert p.current == key + "/" + steps[1] and p.current not in p.closed
+            with unittest.TestCase().assertRaisesRegex(core.CoreBlocked, "batch_unsettled"):
+                p.run()
+        else:
+            assert result == {a: "qwen_text_or_source_qa_failed" if a == key else "sealed" for a in articles.values()}
+            assert p.current is None and p.claims == p.closed
+            frozen = dict(f.store.data), list(p.claims), p.headroom
+            p.barrier = None
+            assert p.run() == result and frozen == (f.store.data, p.claims, p.headroom)
+
+    for uncertain in (False, True):
+        synthetic_setup(Fixture, Store, JOB, CHANNELS, scenario)
+
+
 def verify_visible_recheck():
     """Changing the raw Markdown need not change the text sent to the auditor."""
     from src.editorial_zen_executor import Pause, Session
@@ -1146,6 +1301,13 @@ if __name__ == "__main__":
         verify_closed_pixel_review()
         assert not forbidden
         print("package receipts verified")
+        sys.exit(0)
+
+    if sys.argv[1:] == ["invalid-patch-retry"]:
+        verify_invalid_patch_retry()
+        verify_patch_batch()
+        assert not forbidden
+        print("patch retry verified")
         sys.exit(0)
 
     if sys.argv[1:] == ["visible-recheck"]:

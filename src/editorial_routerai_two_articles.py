@@ -3550,24 +3550,59 @@ def evaluate_channel(channel, spend, save, report, index, path, catalogue, prior
         # All five original edit attempts were already paid. Never request a
         # sixth attempt or reconstruct a changed historical correction prompt.
         raise UnsafeToTest("marker_cleanup_structural_check_failed")
+
+    # Permit one retry. Match the proposed request too: for example,
+    # a newer fact checker may supply different findings on resume.
+    invalid_prompts = {}
+
+    def repeated_patch(lane, attempt, prompt):
+        if attempt < 4 or not invalid_prompts:
+            return False
+        pair = [f"{lane}-correction-{n}" for n in (attempt - 2, attempt - 1)]
+        sha = digest(prompt)
+        if (any(invalid_prompts.get(step) != sha for step in pair)
+                or not checkpoints.stop_repeated_invalid_patch(lane, attempt)):
+            return False
+        # Preserve the stage blocker and its remaining findings. This is
+        # exhaustion of one retry, not five edits or an assistant handoff.
+        retry = {"status": "exhausted", "reason": "editorial_patch_invalid",
+                 "operations": pair, "prompt_sha256": sha}
+        checks.update(editorial_attempts=attempt - 1, patch_retry=retry)
+        return True
+
+    def fail_text_qa(reason):
+        status["text_qa"] = "failed"
+        # The transport's last_call.attempt is just its length-retry count.
+        # Record the actual edit position only after the QA report was saved.
+        if "patch_retry" in checks:
+            status["blocker"] = {"stage": report["stage"], "reason": reason,
+                                 "attempt": checks["editorial_attempts"], "patch_retry": checks["patch_retry"],
+                                 "recommended_action": "inspect_repeated_invalid_patches"}
+        raise UnsafeToTest(reason)
+
     if checkpoints and not scoped_marker_recovery:
         for attempt in range(2, 6):
             if not checks["issues"]:
                 break
-            edit_attempts = attempt
             issues_to_fix = checks["issues"]
-            candidate = spend.chat(channel, f"edit-correction-{attempt}", "edit", (
+            prompt = (
                 "Исправь перечисленные проблемы. "
                 + (EDITORIAL_PATCH_INSTRUCTION if patch_contract else "Верни статью целиком. ")
                 + f"{correction_rules}\n{facts}\n"
                 f"Проблемы: {issues_to_fix}\nСтатья:\n{revised}" + title_requirement
-            ), 8000, reserve=reserve)
+            )
+            if repeated_patch("edit", attempt, prompt):
+                break
+            edit_attempts = attempt
+            candidate = spend.chat(channel, f"edit-correction-{attempt}", "edit", prompt, 8000, reserve=reserve)
             if patch_contract:
                 try:
                     candidate = apply_editorial_patches(revised, candidate)
-                except UnsafeToTest:
+                except UnsafeToTest as exc:
                     save(f"{channel}/deepseek-correction-{attempt}-qa.json",
                          json_bytes({"issues": ["editorial_patch_invalid"]}))
+                    if str(exc) == "editorial_patch_invalid":
+                        invalid_prompts[f"edit-correction-{attempt}"] = digest(prompt)
                     continue
             save(f"{channel}/deepseek-correction-{attempt}.md", candidate.encode())
             if marker_cleanup:
@@ -3588,8 +3623,7 @@ def evaluate_channel(channel, spend, save, report, index, path, catalogue, prior
     checks["text_changed"] = digest(draft) != digest(revised)
     save(f"{channel}/text-structural-qa.json", json_bytes(checks))
     if checks["issues"]:
-        status["text_qa"] = "failed"
-        raise UnsafeToTest("edited_text_structural_check_failed")
+        fail_text_qa("edited_text_structural_check_failed")
 
     if checkpoints:
         require_subscription(article, "editorial_and_image_plan")
@@ -3725,6 +3759,8 @@ def evaluate_channel(channel, spend, save, report, index, path, catalogue, prior
             findings = issues + latest_issues
             require_review_input(findings, operation if paid else None)
             require_subscription(article, operation)
+            if repeated_patch("audit", attempt, prompt):
+                break
             edit_attempts = attempt
             if saved_policy is None and not paid:
                 checkpoints.save(policy_key, json_bytes({"version": version}))
@@ -3732,9 +3768,11 @@ def evaluate_channel(channel, spend, save, report, index, path, catalogue, prior
             if patch_contract:
                 try:
                     reviewed = apply_editorial_patches(revised, reviewed)
-                except UnsafeToTest:
+                except UnsafeToTest as exc:
                     save(f"{channel}/audit-correction-{edit_attempts}-qa.json",
                          json_bytes({"issues": ["editorial_patch_invalid"]}))
+                    if str(exc) == "editorial_patch_invalid":
+                        invalid_prompts[operation] = digest(prompt)
                     continue
             save(f"{channel}/deepseek-audit-correction-{edit_attempts}.md", reviewed.encode())
             candidate, candidate_checks = check_text(reviewed, channel, history_text, final=True, strict=True,
@@ -3833,7 +3871,7 @@ def evaluate_channel(channel, spend, save, report, index, path, catalogue, prior
         audit_name = f"{channel}/qwen-visual-plan-{digest(audit_bytes)}.json"
     save(audit_name, audit_bytes)
     if status["text_qa"] != "passed":
-        raise UnsafeToTest("qwen_text_or_source_qa_failed")
+        fail_text_qa("qwen_text_or_source_qa_failed")
     saved_scenes = audit.get("images")
     legacy_visual = (not licensed_photos and bool(resume and "audit" in resume)
                      and isinstance(saved_scenes, list) and bool(saved_scenes)
