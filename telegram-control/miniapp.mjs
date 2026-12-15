@@ -2,6 +2,7 @@ import {HTML,CSS,JS} from "./ui.mjs";
 import {analyticsStub} from "./studio-analytics.mjs";
 import {RELEASE} from "./release.mjs";
 import {coreStub,rssStatus} from "./core.mjs";
+import {ROLES,PROVIDERS} from "./model-settings.mjs";
 import {journalStub,validateDecision} from "./journal.mjs";
 import {buildSnapshot,readPrivateImage} from "./snapshot.mjs";
 const encoder=new TextEncoder();
@@ -64,11 +65,19 @@ export async function miniApp(request,env,getBalance){
  if(path==="/api/release")return Response.json(RELEASE,{headers});
  if(path==="/api/rss")return Response.json(await rssStatus(),{headers});
  if(path==="/api/core"||path.startsWith("/api/core/")){
+  // Omission preserves legacy pins. Never let a partial route map silently
+  // default unspecified roles to RouterAI in the Core normalizer.
+  const providers=path==="/api/core/models/settings"?data.providers:undefined;
+  if(providers!==undefined&&(data.action!=="set"||!providers||typeof providers!=="object"||
+     Array.isArray(providers)||Object.keys(providers).length!==ROLES.length||
+     ROLES.some(({id})=>!Object.hasOwn(providers,id)||!PROVIDERS.includes(providers[id])))){
+   return Response.json({error:"invalid_providers"},{status:400,headers});
+  }
   const stub=coreStub(env);
   if(!stub)return Response.json({error:"core_unavailable"},{status:503,headers});
   try{
    const target="https://core.internal"+(path==="/api/core/agent/settings/write"?"/core/agent/settings":path.slice(4));
-   const r=await stub.fetch(target,(path==="/api/core"||path==="/api/core/agent/settings"||path==="/api/core/agent"||path==="/api/core/developer"||path==="/api/core/jobs"||path==="/api/core/models"||path==="/api/core/budget"||path==="/api/core/ops"||path==="/api/core/memory"||path==="/api/core/diagnostics")?{method:"GET"}:{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({settings:data.settings,version:data.version,text:data.text,id:data.id,consent:data.consent,confirm:data.confirm,budget:data.budget,action:data.action,enabled:data.enabled,mode:data.mode,notes:data.notes,article:data.article,stage:data.stage,observedAt:data.observedAt,modeRevision:data.modeRevision,revision:data.revision,models:data.models,model:data.model,targetRevision:data.targetRevision,dailyRub:data.dailyRub,perCallRub:data.perCallRub,opusDailyRub:data.opusDailyRub,reasoning:data.reasoning})});
+   const r=await stub.fetch(target,(path==="/api/core"||path==="/api/core/agent/settings"||path==="/api/core/agent"||path==="/api/core/developer"||path==="/api/core/jobs"||path==="/api/core/models"||path==="/api/core/budget"||path==="/api/core/ops"||path==="/api/core/memory"||path==="/api/core/diagnostics")?{method:"GET"}:{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({settings:data.settings,version:data.version,text:data.text,id:data.id,consent:data.consent,confirm:data.confirm,budget:data.budget,action:data.action,enabled:data.enabled,mode:data.mode,notes:data.notes,article:data.article,stage:data.stage,observedAt:data.observedAt,modeRevision:data.modeRevision,revision:data.revision,models:data.models,providers,model:data.model,targetRevision:data.targetRevision,dailyRub:data.dailyRub,perCallRub:data.perCallRub,opusDailyRub:data.opusDailyRub,reasoning:data.reasoning})});
    return Response.json(await r.json(),{status:r.status,headers});
   }catch{return Response.json({error:"core_unavailable"},{status:503,headers});}
  }
