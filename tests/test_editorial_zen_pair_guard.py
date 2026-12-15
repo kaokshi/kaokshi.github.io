@@ -231,7 +231,7 @@ def verify_pair(Fixture, Store, job, channels):
             # local finance/history check, not merely a stale ledger SHA.
             original = f.store.data[STATE]
             for mode in ("daily", "rolling", "unbounded", "stage", "extra_lane", "evidence_changed",
-                         "other_owner", "reconciled", "other_order", "lost_charge"):
+                         "other_owner", "reconciled", "orphan_confirmation", "other_order", "lost_charge"):
                 def alter(c):
                     with c.db:
                         if mode == "stage":
@@ -244,6 +244,8 @@ def verify_pair(Fixture, Store, job, channels):
                             c.db.execute("UPDATE spend SET id=? WHERE article=?", (pair[0] + "/plan", older))
                         elif mode == "reconciled":
                             c.db.execute("INSERT INTO reconciliations VALUES (?,?)", (pair[1] + "/edit", "5" * 64))
+                        elif mode == "orphan_confirmation":
+                            c.db.execute("INSERT INTO reconciliations VALUES (?,?)", (older + "/edit", "5" * 64))
                         elif mode == "lost_charge":
                             c.db.execute("DELETE FROM spend WHERE article=?", (older,))
                         elif mode == "other_order":

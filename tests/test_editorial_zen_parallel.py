@@ -346,6 +346,29 @@ def verify_batches(Fixture, job, channels):
         stack.enter_context(patch.dict(os.environ, ZEN_CORE_PRODUCTION_ENABLED="true"))
         return f, Provider(f, approve(f.cloud, articles.values()), channels)
 
+    # A fresh host must see a damaged financial history before model discovery,
+    # account claims, approval pins or a first paid operation in ANY channel.
+    with ExitStack() as stack:
+        from src.editorial_zen_executor import execute
+        f, p = setup(stack)
+
+        def lost(c):
+            with c.db:
+                c.db.execute("INSERT INTO reconciliations VALUES (?,?)", ("earlier", "a" * 64))
+
+        def forbidden(*args, **kwargs):
+            raise AssertionError("unexpected external action")
+
+        f.cloud.access(lost, change=True)
+        frozen = f.store.data.copy()
+        for a in articles.values():
+            with unittest.TestCase().assertRaisesRegex(CoreBlocked, "ledger_billing_history_incomplete"):
+                execute(CloudCore(f.store), a, "fixture", target="plan", guard=lambda *_: 0,
+                        account=forbidden, transport=forbidden, balance=forbidden, claudy=False)
+        with unittest.TestCase().assertRaisesRegex(CoreBlocked, "ledger_billing_history_incomplete"):
+            p.run(account=forbidden, transport=forbidden, funds=forbidden)
+        assert f.store.data == frozen and not p.claims and not p.calls and not f.sent
+
     with ExitStack() as stack:
         f, p = setup(stack)
         p.truncate = ("legends", "article_visual_review")
@@ -593,6 +616,30 @@ class AtomicLimits(unittest.TestCase):
                     run_private_batch(self.cloud, "fixture", self.scope, guard=forbidden, account=forbidden,
                                       funds=forbidden, transport=forbidden)
                 self.assertEqual(self.store.data, frozen)
+
+    def test_second_session_restores_partial_history_during_reservation(self):
+        other, write = CloudCore(self.store), self.store.write
+        restored = {}
+
+        def damage(c):
+            with c.db:
+                c.db.execute("INSERT INTO bounded_uncertain_charges VALUES (?,?,?)",
+                             ("older", "a" * 64, "5"))
+
+        def compete(path, raw, previous):
+            if path == STATE and not restored:
+                with patch.object(self.store, "write", write):
+                    other.access(damage, change=True)
+                restored.update(self.store.data)
+            return write(path, raw, previous)
+
+        with patch.object(self.store, "write", compete):
+            with self.assertRaisesRegex(CoreBlocked, "ledger_billing_history_incomplete"):
+                self.reserve(self.lane())
+        self.assertTrue(restored)
+        with self.assertRaisesRegex(CoreBlocked, "ledger_billing_history_incomplete"):
+            self.reserve(self.lane(1))
+        self.assertEqual(self.store.data, restored)
 
     def test_concurrent_compare_and_swap_admits_only_one_hold(self):
         from concurrent.futures import ThreadPoolExecutor
