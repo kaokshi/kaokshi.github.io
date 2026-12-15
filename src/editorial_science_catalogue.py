@@ -28,6 +28,7 @@ from .editorial_routerai_two_articles import photo_queries
 
 DOMAINS = "config/editorial_production.json"
 CATALOGUE_PATH = "sources/science.json"
+ANGLE_EXCERPT = 4000
 
 # New catalogue entries only. Never change a saved order's prompt or records.
 TIDES_PAGE = "https://oceanservice.noaa.gov/facts/tides.html"
@@ -38,6 +39,38 @@ _TIDE_CAUSE = re.compile(
     r"|\bmoon['’]s (?:gravity|gravitational pull) (?:drives|causes)\s+(?:earth['’]s\s+)?(?:ocean\s+)?tides?\b",
     re.I,
 )
+
+# Keep the lexical match above unchanged for pinned review windows. New
+# catalogue entries need an assertion, not a quoted myth or a question.
+_TIDE_DISPUTE = re.compile(
+    r"""["“”«»‘]|(?<!\w)['’]|['’](?!\w)|"""
+    r"\b(?:myth|misconception|false(?:ly|hood)?|incorrect(?:ly)?|untrue|wrong(?:ly)?|misleading|"
+    r"deny|denies|denied|disputed|unconfirmed|unsupported|debunked|refuted|disprov(?:ed|en))\b|"
+    r"(?:\bnot|n['’]t) (?:true|correct|confirmed|supported)\b", re.I)
+_TIDE_PREMISE = re.compile(
+    r"\b(?:if|unless|whether|suppose|imagine|neither|no|not|never|cannot|doubt|hypothesis|possibility|"
+    r"(?:claim|theory|assumption|idea|statement) that)\b|n['’]t\b", re.I)
+
+
+def _asserts_tide_cause(text, limit):
+    """Narrow publisher drift guard, not a general entailment check."""
+    start = 0
+    # Require the entire sentence, including its punctuation. Look one
+    # character past the cut only to detect a split ending such as !?
+    for stop in re.finditer(r"[.!?！？…]+", text[:limit + 1]):
+        sentence = text[start:stop.start()]
+        start = stop.end()
+        if start > limit or stop[0] not in {".", "!", "！"}:
+            continue
+        for cause in _TIDE_CAUSE.finditer(sentence):
+            # A different explanation can be rejected *before* this one.
+            before = re.split(r";|\bbut\b", sentence[:cause.start()], flags=re.I)[-1]
+            before = re.sub(r"^\s*(?:(?:contrary to|despite) [^,;]+|no),", "", before, flags=re.I)
+            if not (_TIDE_PREMISE.search(before) or _TIDE_DISPUTE.search(before)
+                    or _TIDE_DISPUTE.search(sentence, cause.end())):
+                return True
+    return False
+
 
 # Primary sources already approved for the science channel. Each entry names
 # the publisher page that carries the topic and the second page that confirms
@@ -248,8 +281,8 @@ def build_candidates(domains, source_list=SOURCES, photos=photo_candidates, fetc
                 or any(not isinstance(row, dict) or row.get("status") != "accessible" for row in records)
                 or [row.get("url") for row in records] != urls or not distinct_science_bodies(records)):
             continue
-        if entry["url"] == TIDES_PAGE and not all(
-                (match := _TIDE_CAUSE.search(row["text"])) and match.end() <= WRITER_EXCERPT for row in records):
+        tides = entry["url"] == TIDES_PAGE
+        if tides and not all(_asserts_tide_cause(row["text"], WRITER_EXCERPT) for row in records):
             continue
         try:
             raw = reader(entry["url"]) if reader else fetch_page(entry["url"], domains)
@@ -265,6 +298,9 @@ def build_candidates(domains, source_list=SOURCES, photos=photo_candidates, fetc
         # A page that is still navigation has no topic to offer.
         if not title or len(material) < 400 or looks_like_navigation(material):
             continue
+        # A heading or note outside this region cannot support the angle.
+        if tides and not _asserts_tide_cause(material, ANGLE_EXCERPT):
+            continue
         verified = photos(entry["query"])
         if len(verified) < MIN_VERIFIED:
             continue
@@ -272,7 +308,7 @@ def build_candidates(domains, source_list=SOURCES, photos=photo_candidates, fetc
         candidates.append({
             "title": title,
             "publisher_title": title,
-            "angle_source": material[:4000],
+            "angle_source": material[:ANGLE_EXCERPT],
             "sources": urls,
             "source_records": [{"url": row["url"], "status": row["status"],
                                 "body_sha256": row.get("body_sha256")} for row in records],

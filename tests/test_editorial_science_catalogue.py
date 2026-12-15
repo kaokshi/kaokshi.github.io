@@ -68,6 +68,82 @@ class ScienceCatalogueTest(unittest.TestCase):
                     ask.assert_not_called()
                     store.assert_not_called()
 
+    def test_tides_require_an_assertion_before_photo_lookup_or_model_work(self):
+        from src.editorial_review import WRITER_EXCERPT
+        from src.editorial_science_catalogue import SOURCES, TIDES_PAGE
+        entry = next(row for row in SOURCES if row["url"] == TIDES_PAGE)
+        primary = page("Tides", "", "Tides are caused by the gravitational pull of the moon. " * 12)
+        cause = "The Moon's gravity drives ocean tides"
+        edge = "x" * (WRITER_EXCERPT - len(cause) - 2) + ". " + cause
+        for line in (cause + "?", "If " + cause + ", check the readings.",
+                     "It is not true that " + cause + ".", "There is no evidence that " + cause + ".",
+                     "The statement that " + cause + " is false.", "Myth: " + cause + ".",
+                     "“" + cause + "” is a misconception.", "Whether " + cause + " remains unclear.",
+                     "The claim that " + cause + " is not supported.", cause + " on Earth?",
+                     "The statement that tides are caused by gravitational pull of the moon is false.",
+                     "That " + cause + " is not correct.", cause + " isn't true.", cause + " was not confirmed.",
+                     "The authors deny that " + cause + ".", "That " + cause + " was disproved.",
+                     "‘" + cause + ".’ This is incorrect.", "'" + cause + ".' This is false.",
+                     edge + " is incorrect.", edge + "?", edge[1:] + "!?"):
+            other = page("Fixture", "", line + " Additional observations." * 30)
+            for pages in ([primary, other], [other, primary]):
+                with (self.subTest(ending=line[-65:], page=pages.index(other)),
+                      patch("src.editorial_review.request", side_effect=pages) as read,
+                      patch("src.editorial_science_catalogue.commons_photos",
+                            return_value=[self.photo(1), self.photo(2)]) as photos):
+                    ask, store = Mock(return_value=self.model_reply()), Mock()
+                    store.return_value.read.return_value = (None, None)
+                    report = refresh_catalogue(DOMAINS, token="fixture", source_list=[entry],
+                                               ask=ask, open_store=store)
+                    self.assertEqual(read.call_count, 2)
+                    photos.assert_not_called()
+                    ask.assert_not_called()
+                    store.assert_not_called()
+                    self.assertEqual(report, {"candidates": 0, "written": 0, "topics": []})
+
+    def test_tides_an_independent_assertion_can_neighbour_a_question_or_rebut_another_myth(self):
+        from src.editorial_science_catalogue import SOURCES, TIDES_PAGE
+        entry = next(row for row in SOURCES if row["url"] == TIDES_PAGE)
+        cause = "The Moon’s gravity drives Earth’s tides"
+        primary = page("Fixture A", "", "What causes tides? Tides are caused by the gravitational pull "
+                                         "of the moon and sun. " + "Additional observations. " * 24)
+        for passage in (cause + "? " + cause + ".",
+                        "The wind explanation is false. " + cause + ". Is there another factor?",
+                        "It is not the wind but " + cause + ".",
+                        "Contrary to a popular myth, " + cause + ".",
+                        "Wind is not the cause; " + cause + ".",
+                        cause + ", not the wind."):
+            second = page("Fixture B", "", passage + " Supporting observations." * 24)
+            with (self.subTest(passage=passage),
+                  patch("src.editorial_review.request", side_effect=[primary, second]) as read):
+                photos = Mock(return_value=[{}, {}])
+                rows = build_candidates(DOMAINS, [entry], photos=photos)
+                self.assertEqual([r["sources"] for r in rows], [[entry["url"], entry["confirm"]]])
+                self.assertEqual(read.call_count, 2)
+                photos.assert_called_once_with(entry["query"])
+
+    def test_tides_reject_a_cause_only_outside_the_material_for_the_angle(self):
+        from src.editorial_science_catalogue import SOURCES, TIDES_PAGE
+        entry = next(row for row in SOURCES if row["url"] == TIDES_PAGE)
+        cause = "Tides are caused by the gravitational pull of the moon."
+        confirm = page("Second", "", "The Moon’s gravity drives ocean tides on Earth. " * 13)
+        # sources() exposes the leading note to the writer, but the angle
+        # model sees only the first 4000 characters of the publisher region.
+        edge = "x" * (4000 - len(cause) - 2) + ". " + cause
+        for article, expected in (("What if " + cause[:-1] + "?", 0), ("Details. " * 450 + cause, 0),
+                                  ("x" + edge, 0), (edge, 1)):
+            primary = page("First", "", article + " Observations." * 45)
+            primary = primary.replace(b"<body>", b"<body><p>" + cause.encode() + b"</p>")
+            with (self.subTest(length=len(article)),
+                  patch("src.editorial_review.request", side_effect=[primary, confirm]) as read):
+                photos = Mock(return_value=[{}, {}])
+                rows = build_candidates(DOMAINS, [entry], photos=photos)
+                self.assertEqual(len(rows), expected)
+                self.assertEqual(read.call_count, 2)
+                self.assertEqual(photos.call_count, expected)
+                if expected:
+                    self.assertEqual(rows[0]["angle_source"], edge)
+
     def test_hidden_source_text_cannot_supply_a_new_record_or_a_catalogue_angle(self):
         entry = {"url": "https://science.nasa.gov/synthetic/a", "confirm": "https://www.nps.gov/other",
                  "query": "synthetic", "title": "Approved fallback"}
