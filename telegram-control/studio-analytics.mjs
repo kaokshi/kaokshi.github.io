@@ -84,6 +84,16 @@ function snapshot(raw, channel, expectedId, now) {
   observedAt: timestamp(now), all: clean(raw.all, METRICS), dzen: raw.dzen === null && raw.start === raw.end ? null : clean(raw.dzen, METRICS.slice(0, 4))};
 }
 
+function sameExport(saved, incoming) {
+ const sameMetrics = (one, other, keys) => one === null || other === null
+  ? one === other : keys.every(key => one?.[key] === other?.[key]);
+ return saved.channel === incoming.channel && saved.channelId === incoming.channelId
+  && saved.digest === incoming.digest && saved.start === incoming.start && saved.end === incoming.end
+  && typeof saved.observedAt === "string" && Number.isFinite(Date.parse(saved.observedAt))
+  && sameMetrics(saved.all, incoming.all, METRICS)
+  && sameMetrics(saved.dzen, incoming.dzen, METRICS.slice(0, 4));
+}
+
 export function analyticsStub(env) {
  const namespace = env.REVIEW_JOURNAL;
  return namespace?.get(namespace.idFromName("zen-studio-analytics-v1"));
@@ -240,6 +250,7 @@ export class AnalyticsHandler {
      }
      const rows = Array.isArray(data.reports) ? data.reports : [];
      let clean;
+     const existing = new Map();
      if (!error) {
       try {
        if (!lease.reserved || rows.length !== expected.length ||
@@ -261,6 +272,11 @@ export class AnalyticsHandler {
         if (state.latest[item.channel]?.channelId && state.latest[item.channel].channelId !== item.channelId
             || Object.values(state.latest).some(old => old.channel !== item.channel && old.channelId === item.channelId))
          throw Error();
+        if (!item.empty) {
+         const previous = await tx.get("history:" + item.channel + ":" + item.digest);
+         if (previous && !sameExport(previous, item)) throw Error();
+         existing.set(item.channel, previous);
+        }
        }
       } catch { error = "workbook_invalid"; }
      }
@@ -271,23 +287,32 @@ export class AnalyticsHandler {
         state.emptyDates[item.channel] = item.end;
         continue;
        }
-       delete state.emptyDates[item.channel];
-       // A refresh may revise the same day. Keep one result per calendar
-       // date, independently of the twelve most recent export versions.
-       if (item.start === item.end) {
-        state.daily ||= {};
-        const days = new Map();
-        for (const row of [item, ...(state.daily[item.channel] || []), ...(state.recent?.[item.channel] || [])]) {
-         if (row.channelId === item.channelId && row.start === row.end && !days.has(row.end)) days.set(row.end,row);
-        }
-        state.daily[item.channel] = [...days.values()].sort((a,b)=>b.end.localeCompare(a.end)).slice(0,31);
-       }
-       const key = "history:" + item.channel + ":" + item.digest;
-       const previous = await tx.get(key);
+       const previous = existing.get(item.channel);
+       // A repeated historical workbook is not proof of fresh data, and an
+       // older report says nothing about a newer day's explicit absence.
+       if (!previous && item.start === item.end && state.emptyDates[item.channel] === item.end)
+        delete state.emptyDates[item.channel];
        if (!previous) {
+        const key = "history:" + item.channel + ":" + item.digest;
         await tx.put(key, item);
         state.recent ||= {};
         state.recent[item.channel] = [item, ...(state.recent[item.channel] || [])].slice(0, 12);
+       }
+       if (item.start === item.end) {
+        state.daily ||= {};
+        const existingDays = state.daily[item.channel] || [];
+        const days = new Map();
+        for (const row of [...(state.recent?.[item.channel] || []), ...existingDays]) {
+         if (row.channelId !== item.channelId || row.start !== row.end) continue;
+         const stored = days.get(row.end);
+         if (!stored || row.observedAt > stored.observedAt)
+          days.set(row.end, row);
+        }
+        // Only a newly archived workbook can supersede an existing daily
+        // value. A replay may backfill a missing day with its stored time.
+        if (!previous || !days.has(item.end)) days.set(item.end, previous || item);
+        else if (days.get(item.end).digest === previous.digest) days.set(item.end, previous);
+        state.daily[item.channel] = [...days.values()].sort((a,b)=>b.end.localeCompare(a.end)).slice(0,31);
        }
        if (!state.latest[item.channel] || !previous && item.end >= state.latest[item.channel].end)
         state.latest[item.channel] = previous || item;
