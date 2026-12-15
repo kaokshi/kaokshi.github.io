@@ -14,6 +14,7 @@ class LegendsPilot(unittest.TestCase):
         self.assertEqual(ThreeChannelRegression.run_fixture(self, "legends-pilot"), "legends pilot verified")
 
 
+
 def verify_storyboards(Fixture, Store, job, channels, paragraph, channel_title):
     # Imported in the guarded subprocess only. No keys, real stores or HTTP clients.
     from src import editorial_images as images, editorial_routerai_two_articles as pipeline
@@ -41,11 +42,13 @@ def verify_storyboards(Fixture, Store, job, channels, paragraph, channel_title):
         scene["subject"] = f"Synthetic scene {i}"
     shots = storyboard(article, audit)
 
-    def case(mode):
+    def case(mode, invalid_number=None):
         def scenario(f, stack, scope, articles, _):
             key = articles["legends"]
             pin = next(g for g in scope.grants if g.article == key)
-            steps = fixture_steps(key) | (trial_repair if mode in ("approved", "shortfall") else set())
+            steps = fixture_steps(key) | (
+                trial_repair if mode in ("approved", "shortfall") or invalid_number is not None else set())
+            ambiguous_stage = "image-06-attempt-1-qas"
             provider = Provider(f, replace(scope, grants=(replace(pin, steps=steps),)), channels)
             if mode == "crop":
                 from io import BytesIO
@@ -131,7 +134,7 @@ def verify_storyboards(Fixture, Store, job, channels, paragraph, channel_title):
                 slot, attempt = map(int, match.groups())
                 assert len(kwargs["pictures"]) == 1
                 previews[slot] = base64.b64decode(kwargs["pictures"][0].split(",")[1], validate=True)
-                problem = slot == 6 and attempt == 1 and mode not in ("clean", "crop")
+                problem = slot == 6 and attempt == 1 and mode not in ("clean", "crop", "nonfinite")
 
                 def visible(code, expected):
                     # A different angle is advisory under the existing policy.
@@ -145,6 +148,11 @@ def verify_storyboards(Fixture, Store, job, channels, paragraph, channel_title):
                 f.replies[stage] = {"passed": True, "issues": [], "evidence": "Synthetic visible action",
                                     "moment": None if problem and mode == "unknown" else slot,
                                     "observations": observations}
+                if invalid_number is not None and stage == ambiguous_stage:
+                    # Keep outer provider JSON valid: only the text of the settled
+                    # verdict contains the numeric lexeme, exactly as received.
+                    f.replies[stage] = (json.dumps(f.replies[stage])[:-1]
+                                        + f',"metadata":{{"metrics":[{invalid_number}]}}}}')
                 # Preserve existing section/pixel, cover, policy and provenance instructions.
                 # Replace the old response schema only; no second model call for observations.
                 instructions, divider, old = prompt.partition("Для каждого обязательного признака верни запись")
@@ -184,7 +192,7 @@ def verify_storyboards(Fixture, Store, job, channels, paragraph, channel_title):
             provider.barrier = None
             result = provider.run()
             expected = {"crop": "image_decision_ambiguous", "denied": "batch_step_not_approved",
-                        "unknown": "image_decision_ambiguous",
+                        "unknown": "image_decision_ambiguous", "nonfinite": "image_decision_ambiguous",
                         "shortfall": "shared_stop:routerai_balance_insufficient"}.get(mode, "sealed")
             assert result == {key: expected}, (mode, result, sorted(calls))
             assert crop_hints == ([(1, 6)] if mode == "crop" else [])
@@ -197,6 +205,15 @@ def verify_storyboards(Fixture, Store, job, channels, paragraph, channel_title):
                 assert not trial_repair.intersection(calls)
                 assert [p for p in f.store.data if p.startswith("private-batches/")] == [
                     "private-batches/" + digest(key) + "/approval.sha256"]
+            prefix = "articles/" + digest(key) + "/"
+            if invalid_number is not None:
+                saved = json.loads(f.store.data[prefix + "requests/" + ambiguous_stage + ".json"])
+                assert saved["answer"]["choices"][0]["message"]["content"] == f.replies[ambiguous_stage]
+                assert key + "/" + ambiguous_stage in provider.closed
+                assert sorted(p for p in f.store.data if p.startswith(prefix + "accepted/")) == [
+                    prefix + f"accepted/{i}.json" for i in range(6)]
+                assert "article_visual_review" not in calls
+                assert not fixes
             frozen, count = dict(f.store.data), provider.calls
             resume = provider.run()
             assert count == provider.calls
@@ -204,8 +221,7 @@ def verify_storyboards(Fixture, Store, job, channels, paragraph, channel_title):
             assert resume == result
             if expected == "sealed":
                 assert frozen == f.store.data
-            prefix = "articles/" + digest(key) + "/legends/images/"
-            files = [prefix + f"image-{i:02d}.jpg" for i in range(7)]
+            files = [prefix + f"legends/images/image-{i:02d}.jpg" for i in range(7)]
             return calls, [digest(f.store.data[p]) for p in files if p in f.store.data]
 
         return synthetic_setup(Fixture, Store, job, channels, scenario)
@@ -219,6 +235,9 @@ def verify_storyboards(Fixture, Store, job, channels, paragraph, channel_title):
     for mode in ("denied", "unknown", "shortfall"):
         failed, kept = case(mode)
         assert len(failed) == 18 and kept == original[:6]
+    for token in ("NaN", "Infinity", "1e1000"):
+        held, kept = case("nonfinite", token)
+        assert len(held) == 18 and kept == original[:6]
     cropped, held = case("crop")
     assert len(cropped) == 18 and len(held) == 7 and held[:6] == original[:6]
     corrected, updated = case("approved")
