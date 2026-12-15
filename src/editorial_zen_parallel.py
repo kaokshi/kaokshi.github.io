@@ -202,6 +202,7 @@ class _Batch:
         # Set only after verifying immutable replies at admission, or
         # under the payer lock after a fresh plan has actually closed.
         self.verified_cinema_plan = None
+        self.saved_title_hold = None
 
     def active(self):
         require(not self.stop.is_set(), "batch_shared_stop")
@@ -241,7 +242,7 @@ class _Batch:
 
     def recovery_stops(self, c, *, preflight=False):
         """Read all approved lanes from one ledger snapshot, never claim a retry."""
-        stops, retries = {}, {}
+        stops, retries, title_hold = {}, {}, None
         for article in self.scope:
             rows = dict(c.db.execute("SELECT stage,result FROM stages WHERE article=?", (article,)))
             # The executor writes a prefix of passed stages, at most one
@@ -264,6 +265,7 @@ class _Batch:
                     if reason == "movie_original_title_conflict":
                         paid = self.title_payment(c, article, saved)
                         require(preflight or self.verified_cinema_plan == paid, "batch_recovery_required")
+                        title_hold = (article, raw)
                     continue  # dispatch still verifies the exact local blocker
                 # A due, bounded retry can remain in the ledger while its
                 # attempt is running. Only dispatch_one may consume it.
@@ -275,7 +277,10 @@ class _Batch:
                 elif self.retry_pins.get(article) == (stage, raw):
                     continue
                 stops[article] = reason if reason in SHARED_REASONS else "unverified"
-        return stops, retries
+        # No autonomous transition may clear or replace a terminal title
+        # rejection admitted on restart. Other lanes may progress freely.
+        require(self.saved_title_hold is None or title_hold == self.saved_title_hold, "batch_recovery_required")
+        return stops, retries, title_hold
 
     def exposure(self, c, current=None):
         """Recompute inside the ledger CAS, not just once at process startup."""
@@ -319,7 +324,7 @@ class _Batch:
             recovery = self.recovery_stops(c, preflight=True)
             return recovery, [(self.plan(c, g), list(c.db.execute("SELECT id,actual FROM spend WHERE article=?",
                                                                  (g.article,)))) for g in self.approval.grants]
-        (self.saved_stops, self.retry_pins), history = self.cloud.access(check)
+        (self.saved_stops, self.retry_pins, self.saved_title_hold), history = self.cloud.access(check)
         self.account_clear()
         for lane, ((plan, _), payments) in zip(lanes, history):
             lane.revision = plan["modeRevision"]
@@ -419,7 +424,7 @@ class _Lane:
         free, uncertain = self.batch.exposure(c, hold.operation if hold else None)
         # A sibling may have durably stopped after preflight. Re-read inside
         # the reservation CAS and under the claim, without touching any hold.
-        stops, _ = self.batch.recovery_stops(c)
+        stops, _, _ = self.batch.recovery_stops(c)
         require(not stops, "batch_shared_stop")
         if hold:
             row = c.checked_spend(hold.operation)

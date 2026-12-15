@@ -321,6 +321,67 @@ def verify_saved_stop(Fixture, job, channels):
         for cut in ("reserve", "claim"):
             synthetic_setup(Fixture, Store, job, channels, changing)
 
+    def restored_title(f, stack, scope, articles, review):
+        from src import editorial_routerai_two_articles as pipeline
+
+        cinema, science = articles["cinema"], articles["science"]
+        reason = "movie_original_title_conflict"
+        run = _Lane.run
+
+        def mismatch(proposal, registry, **kwargs):
+            return f.film({**proposal, "original_title": "An unrelated original"}, registry, **kwargs)
+
+        def one(lane):
+            return run(lane) if lane.grant.article == active else "paused"
+
+        # Start from an authentic paid local hold and two untouched siblings.
+        active = cinema
+        first = Provider(f, scope, channels)
+        first.barrier = None
+        with patch.object(_Lane, "run", one), patch.object(pipeline, "film_evidence", side_effect=mismatch):
+            assert first.run()[cinema] == reason and first.claims == first.closed == [cinema + "/plan"]
+        sent = set(f.sent)
+        active = science
+        for sql in ("DELETE FROM stages WHERE article=?",
+                    "UPDATE stages SET result=json_set(result,'$.reason','cinema_review_title_outside_excerpt') "
+                    "WHERE article=?",
+                    "UPDATE spend SET main='0.025',actual='0.025' WHERE article=?"):
+            for claimed in (False, True):
+                with patch.dict(f.store.data), patch.object(_Lane, "run", one):
+                    provider = Provider(f, scope, channels)
+                    provider.barrier = None
+                    injected = False
+
+                    def restore(c):
+                        with c.db:
+                            c.db.execute(sql, (cinema,))
+
+                    def funds(token):
+                        nonlocal injected
+                        if not injected and bool(provider.current) == claimed:
+                            injected = True
+                            f.cloud.access(restore, change=True)
+                        return provider.funds(token)
+
+                    assert provider.run(funds=funds)[science].startswith("shared_stop:")
+                    assert injected and not provider.calls and not provider.closed and f.sent == sent
+                    assert provider.claims == ([science + "/plan"] if claimed else [])
+                    pending = f.cloud.access(lambda c: c.checked_spend(science + "/plan"))
+                    if claimed:
+                        assert pending["actual"] is None and provider.current == science + "/plan"
+                    else:
+                        assert pending is None and provider.current is None
+
+        # The checkpoint pins only the rejected plan, not the entire journal.
+        # Both valid siblings can still advance through their ordinary stages.
+        resumed = Provider(f, scope, channels)
+        resumed.barrier = None
+        expected = {a: reason if a == cinema else "sealed" for a in articles.values()}
+        assert resumed.run() == expected and resumed.claims == resumed.closed and resumed.calls == 31
+        assert cinema + "/plan" not in resumed.claims
+
+    synthetic_setup(Fixture, Store, job, channels, restored_title)
+
     def retry(f, stack, scope, articles, review):
         # A due, bounded storage retry stays eligible. The preflight scan
         # itself must not consume one of the dispatcher's retry attempts.
