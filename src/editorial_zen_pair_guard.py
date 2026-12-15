@@ -254,12 +254,13 @@ class _Pair(_Batch):
                 active = [lane for lane in self.lanes if lane.claimed and lane.sent and lane.pending]
                 require(len(active) == 1)
                 lane = active[0]
-                require(lane.pending.bound + lane.pending.hold <= cloud.access(lane.available),
-                        "batch_budget_exhausted")
+                self.check_send(lane)
                 _window(m)
             return transport(path, key, payload, **options)
 
         super().__init__(cloud, token, approval, verify, account, funds, route)
+
+    final_check_in_route = True
 
     def verify_admission(self):
         require(self.cloud.store is self.store)

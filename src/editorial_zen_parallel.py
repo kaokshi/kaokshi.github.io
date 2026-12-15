@@ -225,6 +225,8 @@ class _PrivateStore:
 
 
 class _Batch:
+    final_check_in_route = False
+
     def __init__(self, cloud, token, approval, guard, account, funds, transport):
         require(token and all(callable(x) for x in (guard, account, funds, transport)))
         require(type(approval) is Approval and type(approval.grants) is tuple
@@ -390,6 +392,14 @@ class _Batch:
                 uncertain += total  # retain the full documented hold, including prior days
         require(used <= amount(a.cap), "batch_cap_exceeded")
         return min(amount(a.cap) - used, amount(b["mainRemainingRub"]), amount(b["rollingRemainingRub"])), uncertain
+
+    def check_send(self, lane):
+        # The final control callback follows the claimed balance check and
+        # can take time. Reuse its quote, but read the journal once more.
+        require(lane.pending.bound + lane.pending.hold <= self.cloud.access(lane.available),
+                "batch_budget_exhausted")
+        self.active()  # another lane could have stopped during the read
+        require(_fresh(lane.quote.observed_ms), "batch_headroom_unverified")
 
     def account_clear(self):
         row = self.account("status")
@@ -580,6 +590,8 @@ class _Lane:
         else:
             require(path in ("/chat/completions", "/images") and self.pending and self.claimed
                     and self.owns_payer and self.armed and not self.sent and _fresh(self.quote.observed_ms))
+            if not self.batch.final_check_in_route:
+                self.batch.check_send(self)
             self.sent = True
         answer = self.batch.transport(path, token, payload, **kwargs)
         if payload is not None:
