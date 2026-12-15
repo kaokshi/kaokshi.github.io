@@ -102,6 +102,10 @@ NEGATIVE = (
     (RU, EN, EN + " This explanation is false."),
     (RU, EN, EN + " That claim was debunked."),
     (RU, EN, EN + " It was not established."),
+    (RU, EN, EN + " We surveyed independent observations. This explanation was disproved."),
+    (RU, EN, "Myth\n" + EN),
+    (RU, EN, "The claim is disputed:\n" + EN),
+    (RU, EN, EN + " " + EN[:-1] + " is not true."),
 )
 
 
@@ -134,7 +138,8 @@ class ScienceClaimPreviewTest(TestCase):
             self.assertEqual(preview(text, audit(claim, EN), [document(EN)]).status, "confirmed_relation")
         changed = RU[:-1] + " только в одном заливе."
         script = RU[:-1] + "\nне подтверждено."
-        for text in (changed, script, RU + " Это утверждение неверно."):
+        for text in (changed, script, RU + " Это утверждение неверно.", "Миф\n" + RU,
+                     RU + " Однако это неверно."):
             result = preview(text, audit(RU[:-1], EN), [document(EN)])
             self.assertEqual((result.status, result.verified), ("held", ()))
 

@@ -42,11 +42,15 @@ _EN_CAUSE = re.compile(
     r"(?: (?P<place>on earth|along the coast|in the ocean))?"
 )
 _RETRACTION = re.compile(
-    r"^(?:this|that|it|the (?:claim|statement|assertion|explanation|hypothesis)|"
+    r"^(?:(?:however|однако|но),? )?(?:this|that|it|the (?:claim|statement|assertion|explanation|hypothesis)|"
     r"эта (?:гипотеза|версия)|это|данное утверждение)\b[^.!?]{0,80}"
     r"\b(?:(?:not|never) (?:true|correct|established|confirmed|supported|shown|proved)|"
     r"false|untrue|unsupported|wrong|refuted|debunked|disproved|a myth|a mistake|"
     r"неверн[а-яё]*|ложн[а-яё]*|опровергн[а-яё]*|не подтвержд[а-яё]*)\b"
+)
+_NON_ASSERTIVE_HEADING = re.compile(
+    r"^(?:myth|misconception|hypothesis|false|disputed|the claim is disputed|"
+    r"миф|заблуждение|гипотеза|опровержение)\b"
 )
 _AFFIRMATIVE = (".", "!", "！")
 _PLACE = {"у берегов": "along the coast", "в океане": "in the ocean", "на земле": "on earth"}
@@ -92,6 +96,15 @@ def _literal(quote, source):
     return bool(re.search(r"(?<!\w)" + re.escape(quote) + r"(?!\w)", _text(source)))
 
 
+def _context_uncertain(utterances, i):
+    # When a heading or nearby paragraph withdraws a claim, keep the match
+    # uncertain. Do not propagate a myth heading through an entire document.
+    if i and utterances[i - 1][1].isspace():
+        if _NON_ASSERTIVE_HEADING.search(_text(utterances[i - 1][0]).casefold()):
+            return True
+    return any(_RETRACTION.search(_text(sentence).casefold()) for sentence, _ in utterances[i + 1:i + 3])
+
+
 def _linked(quote, source, claim):
     # A true-looking fragment inside a question, quotation, conditional,
     # refutation or incomplete end-of-window is not an affirmative assertion.
@@ -99,12 +112,13 @@ def _linked(quote, source, claim):
     if not support:
         return False
     utterances = list(_utterances(source))
-    occurrences = [i for i, (sentence, _) in enumerate(utterances) if _literal(quote, sentence)]
+    # Also inspect occurrences that differ only by a clipped terminal mark:
+    # selecting a period must not hide a second mention that is a refutation.
+    phrase = quote.rstrip(".!！").strip().casefold()
+    occurrences = [i for i, (sentence, _) in enumerate(utterances) if _literal(phrase, sentence.casefold())]
     for i in occurrences:
         sentence, ending = utterances[i]
-        following = (i + 1 < len(utterances)
-                     and _RETRACTION.search(_text(utterances[i + 1][0]).casefold()))
-        if ending not in _AFFIRMATIVE or not _source_asserts(sentence) or following:
+        if ending not in _AFFIRMATIVE or not _source_asserts(sentence) or _context_uncertain(utterances, i):
             return False
     if support["verb"] == "affects" and not any(
             term in claim["body"] for term in (" влияет на ", " воздействует на ")):
@@ -118,7 +132,6 @@ def _oversized(row):
     parts = row.get("quote")
     parts = parts[:3] if type(parts) is list else (parts,)
     return any(type(part) is str and len(part) > WRITER_EXCERPT for part in (row.get("claim"), *parts))
-
 
 
 def preview_science_claims(text, audit, *, visible_records, profile):
@@ -159,9 +172,8 @@ def preview_science_claims(text, audit, *, visible_records, profile):
         # or a negation. A question or a cut after a multiline clause is held.
         literal_claim = sentence.rstrip(".!！").strip()
         claim = _RU_CAUSE.fullmatch(_text(literal_claim).casefold())
-        following = (i + 1 < len(utterances)
-                     and _RETRACTION.search(_text(utterances[i + 1][0]).casefold()))
-        if not claim or following or (ending not in _AFFIRMATIVE and (ending or text.strip() != sentence)):
+        complete = ending in _AFFIRMATIVE or not ending and text.strip() == sentence
+        if not claim or not complete or _context_uncertain(utterances, i):
             findings.append(f"{_DUNNO}: {sentence[:240]}")
             continue
         rows = [r for r in (claims if type(claims) is list else ())
