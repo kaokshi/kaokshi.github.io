@@ -88,7 +88,10 @@ def verify_plan_hold_state(state, reason):
     require(set(state) == {"status", "reason", "checks", *dates} and state["status"] == "blocked"
             and state["reason"] == reason and state["checks"] == {}
             and all(type(state[k]) is int for k in dates)
-            and 0 < state["firstRecordedAt"] <= state["blockedAt"] <= state["recordedAt"], "batch_recovery_required")
+            # Core samples blockedAt before writing the first record; for
+            # a later block, firstRecordedAt can instead be the earlier one.
+            and 0 < state["blockedAt"] <= state["recordedAt"]
+            and 0 < state["firstRecordedAt"] <= state["recordedAt"], "batch_recovery_required")
 
 
 def plan_hash(plan):
@@ -619,12 +622,14 @@ class _Lane:
             self.batch.verify_source_payments(article, paid)
             return raw, paid
 
-        hold = self.access(snapshot)
-        # Preserve a newly observed hold for this run as well as a restored one.
-        # Publish one snapshot; funds checks need no extra storage calls.
-        pinned = self.batch.saved_source_holds.get(article)
-        require(pinned is None or hold == pinned, "batch_recovery_required")
-        self.batch.saved_source_holds[article] = hold
+        # Publish the verified hold under the same fence as reservation
+        # snapshots. Never compare a just-published pin to an older snapshot.
+        with self.batch.payer:
+            self.batch.active()
+            hold = self.access(snapshot)
+            pinned = self.batch.saved_source_holds.get(article)
+            require(pinned is None or hold == pinned, "batch_recovery_required")
+            self.batch.saved_source_holds[article] = hold
 
     def dispatch(self, article):
         try:

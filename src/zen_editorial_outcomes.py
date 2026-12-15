@@ -60,10 +60,20 @@ def analyze(report, metadata):
     suggestions = []
     for dimension in ("topic", "hour", "cover", "headline"):
         metric = "ctr" if dimension in ("cover", "headline") else "completionRate"
-        eligible = [r for r in rows if r["dimension"] == dimension and r["publications"] >= 5 and r[metric] is not None]
-        if len(eligible) >= 2 and max(r[metric] for r in eligible) > min(r[metric] for r in eligible):
+        dimension_rows = [r for r in rows if r["dimension"] == dimension]
+        # Missing metadata or labels cannot silently restrict the comparison to
+        # a subset of the channel report. The groups are still descriptive.
+        if sum(r["publications"] for r in dimension_rows) != len(sheet["publications"]):
+            continue
+        eligible = [r for r in dimension_rows if r["publications"] >= 5]
+        # An otherwise comparable group without a verified rate must not
+        # be dropped to make a different group look like the winner.
+        if len(eligible) < 2 or any(r[metric] is None for r in eligible):
+            continue
+        best = max(eligible, key=lambda r: r[metric])
+        if best[metric] > min(r[metric] for r in eligible):
             suggestions.append({"dimension": dimension, "metric": metric,
-                                "candidateForExperiment": max(eligible, key=lambda r: r[metric])["group"]})
+                                "candidateForExperiment": best["group"]})
     return {"channel": report["channel"], "groups": rows, "experiments": suggestions,
             "publicationAuthorized": False, "productionModified": False}
 
