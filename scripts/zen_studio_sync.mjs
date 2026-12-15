@@ -14,6 +14,7 @@ const CAP = 60000;
 const KEEP_ALIVE = 10000;
 const WORK = 33000;
 const STATS_VIEW = "?statType=publications";
+const NAVIGATION_MS = 9000;
 // The owner sees the daily figure by default, not the three-month window.
 const PERIOD_DAYS = 1;
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
@@ -69,7 +70,7 @@ export function routeConfig(env, mode) {
  return {selected, path, name};
 }
 
-export async function assertStudio(page, route) {
+export async function assertStudio(page, route, exactUrl = null) {
  const where = new URL(page.url());
  const authOrigin = /^https:\/\/(?:passport\.yandex\.(?:ru|com)|id\.yandex\.ru|id\.vk\.(?:com|ru))$/.test(where.origin);
  const body = page.locator("body");
@@ -79,13 +80,16 @@ export async function assertStudio(page, route) {
   throw Error("challenge");
  const login = page.getByRole("button", {name: "Войти", exact: true})
   .or(page.getByRole("link", {name: "Войти", exact: true})).filter({visible: true});
- if (authOrigin || (where.origin === ORIGIN &&
+ // A recovered document must not be a login gate on its expected origin.
+ const loginOrigin = exactUrl ? new URL(exactUrl).origin : ORIGIN;
+ if (authOrigin || (where.origin === loginOrigin &&
      (/\/auth(?:\/|$)|\/login(?:\/|$)/i.test(where.pathname) ||
      /войти в дзен|войти с яндекс id|введите номер телефона/i.test(text) || await login.count() > 0)))
   throw Error("auth_expired");
  // Dzen appends view parameters (?statType=...) to the statistics page; the channel
  // identity is the exact origin and path, so compare those and ignore the query.
- if (where.origin + where.pathname !== route.url || where.username || where.password) throw Error("channel_mismatch");
+ if (where.origin + where.pathname !== route.url || where.username || where.password
+     || (exactUrl && (where.href !== exactUrl || page.url() !== exactUrl))) throw Error("channel_mismatch");
 }
 
 async function takeWorkbook(cdp, event) {
@@ -293,34 +297,79 @@ export async function cloudSession({client, state, states, routes, scan, now = D
  return {attempted, allocated: !!sessionId, closed: closed && elapsedMs <= CAP, elapsedMs, rows: error ? [] : rows, error};
 }
 
+// A DOMContentLoaded timeout can occur after the correct main document
+// has committed (e.g. a stalled script). Never issue another network GET.
+export async function openStudioReport(page, route, step) {
+ const url = route.url + STATS_VIEW;
+ let count = 0, document = null;
+ const observe = response => {
+  try {
+   const request = response.request();
+   if (!request.isNavigationRequest() || request.resourceType() !== "document"
+       || request.frame() !== page.mainFrame()) return;
+   count++;
+   if (response.url() === url && response.status() === 200 && request.method() === "GET"
+       && !request.redirectedFrom() && !response.fromServiceWorker()
+       && /^text\/html(?:;|$)/i.test(response.headers()["content-type"] || "")) document = response;
+  } catch {
+   // A response without a resolvable frame cannot prove the document.
+   count++;
+  }
+ };
+ let response, recovered = false;
+ page.on("response", observe);
+ try {
+  response = await step(() => page.goto(url, {waitUntil: "domcontentloaded", timeout: NAVIGATION_MS}));
+ } catch (failure) {
+  if (failure?.name !== "TimeoutError" || !failure.message?.startsWith("page.goto: Timeout " + NAVIGATION_MS + "ms exceeded.")
+      || count !== 1 || !document || page.url() !== url) throw failure;
+  response = document;
+  recovered = true;
+ } finally {
+  page.off("response", observe);
+ }
+ await step(() => assertStudio(page, route, recovered ? url : null));
+ if (!response?.ok()) throw Error("channel_mismatch");
+ // Stay inside the original session and its remaining deadline.
+ return recovered;
+}
+
 async function scanStudio(context, {selected, path, name}, step, contextFor = {}) {
  const pages = await Promise.all(Object.entries(selected).map(async ([channel, route]) => {
   const page = await step(() => (contextFor[channel] || context).newPage());
   // The bare statistics route opens the subscribers tab; the XLSX report lives on the publications tab.
-  const response = await step(() => page.goto(route.url + STATS_VIEW, {waitUntil: "domcontentloaded", timeout: 9000}));
-  await step(() => assertStudio(page, route));
-  if (!response?.ok()) throw Error("channel_mismatch");
-  return {channel, route, page};
+  const recovered = await openStudioReport(page, route, step);
+  return {channel, route, page, recovered};
  }));
- return Promise.all(pages.map(async ({channel, route, page}) => {
+ return Promise.all(pages.map(async ({channel, route, page, recovered}) => {
   let bytes,target;
+  const exactUrl = recovered ? route.url + STATS_VIEW : null;
   try {
-   await step(() => dismissOverlays(page));
-   await step(() => page.getByText(PERIOD_CONTROL).first().waitFor({state:"visible",timeout:6000}));
+   // No extra overlay actions on a page that did not finish loading.
+   if (!recovered) await step(() => dismissOverlays(page));
+   const control = page.getByText(PERIOD_CONTROL).first();
+   if (!recovered) await step(() => control.waitFor({state:"visible",timeout:6000}));
+   else if (!await step(() => control.isVisible())) throw Error("period_not_selectable");
    const hint=page.getByText(/Данные в таблице за период по/i).first();
    const title=await step(()=>hint.innerText({timeout:2000}).catch(()=>""));
-   target=reportDate(title);
+   // If the original document has not finished loading, do not infer a
+   // fresh day from the runner clock when Studio's own period is absent.
+   target=reportDate(title, Date.now(), {requireWatermark: recovered});
    await step(()=>chooseReportDay(page,target));
+   if (recovered) await step(() => assertStudio(page, route, exactUrl));
    try { bytes = await step(() => workbook(page.context(), page, path, name)); }
    catch (failure) {
     // An onboarding dialog can appear after the page is ready and cover the control.
     // Retry once, only if a dialog was actually found and closed.
-    if (failure?.message !== "export_unverified" || !await step(() => dismissOverlays(page))) throw failure;
+    if (recovered || failure?.message !== "export_unverified" || !await step(() => dismissOverlays(page))) throw failure;
     bytes = await step(() => workbook(page.context(), page, path, name));
    }
   }
-  catch (error) { await step(() => assertStudio(page, route)); throw error; }
-  await step(() => assertStudio(page, route));
+  catch (error) {
+   if (!recovered) await step(() => assertStudio(page, route));
+   throw error;
+  }
+  await step(() => assertStudio(page, route, exactUrl));
   const row=await step(() => importWorkbook(bytes, channel, route.id, PERIOD_DAYS));
   if(row.start!==target || row.end!==target)throw Error("workbook_invalid");
   console.log(JSON.stringify(row.empty ? {studio_empty_day:target} : {verifiedDailyReport:target}));
@@ -557,10 +606,13 @@ export async function selectDailyPeriod(page, {labels = dailyPeriodLabels(), pau
 // The publications table can lag by several days. Use its own watermark,
 // never the date of the GitHub runner or the upload timestamp.
 const months = ["январ", "феврал", "март", "апрел", "ма", "июн", "июл", "август", "сентябр", "октябр", "ноябр", "декабр"];
-export function reportDate(text, now = Date.now()) {
+export function reportDate(text, now = Date.now(), {requireWatermark = false} = {}) {
  const today = UTC(now + 3 * 3600000);
  const m = /Данные в таблице за период по\s+(\d{1,2})\s+([а-яё]+)(?:[ \u00a0]+(20\d\d))?/iu.exec(text);
- if (!m) return UTC(now + 3 * 3600000 - 86400000);
+ if (!m) {
+  if (requireWatermark) throw Error("period_not_selectable");
+  return UTC(now + 3 * 3600000 - 86400000);
+ }
  const month = months.findIndex(prefix => m[2].toLowerCase().startsWith(prefix));
  if (month < 0) throw Error("period_not_selectable");
  let year = Number(m[3] || today.slice(0, 4));
