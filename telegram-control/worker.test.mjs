@@ -65,7 +65,11 @@ test("Mini App rejects altered, foreign, expired and duplicate Telegram initData
 test("public shell has no balance, unsigned API returns 401",async()=>{
  const page=await worker.fetch(new Request("https://example.test/app"),env);
  assert.equal(page.status,200);
- assert.match(await page.text(),/ZEN CONTROL/);
+ const html=await page.text();
+ assert.match(html,/ZEN CONTROL/);
+ const sdk=html.match(/<script src="https:\/\/telegram\.org\/js\/telegram-web-app\.js"[^>]*>/)?.[0];
+ assert.ok(sdk&&/\sasync(?:\s|>)/.test(sdk)&&sdk.includes('id="telegram-sdk"'));
+ assert.match(html,/<script src="\/app\.js[^"]*" defer>/);
  const result=await worker.fetch(new Request("https://example.test/api/dashboard",{method:"POST",body:JSON.stringify({initData:"fake"})}),env);
  assert.equal(result.status,401);
 });

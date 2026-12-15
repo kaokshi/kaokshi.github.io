@@ -1,5 +1,7 @@
 import { chromium } from "playwright";
 import assert from "node:assert/strict";
+import {createHmac} from "node:crypto";
+import worker from "../telegram-control/worker.mjs";
 import {HTML,CSS,JS} from "../telegram-control/ui.mjs";
 const browser=await chromium.launch({headless:true});
 const fixtures={model:"anthropic/claude-sonnet-5.5",reasoning:"medium",perCall:5,limit:50,chargedOrReserved:0,calls:0,enabled:true,messages:[{id:"synthetic",text:"Тест истории",reply:"Тестовый ответ",status:"complete",cost:0}]};
@@ -122,5 +124,67 @@ try{
   assert.deepEqual(errors,[]);
   console.log(JSON.stringify({width,visible,syntheticHistoryLoadMs:elapsed,paidPosts:0,errors}));
   await page.close();
+ }
+ // Exercise the real shell and Worker signature checks. Only the SDK and
+ // network are local fixtures; no real token, Telegram or upstream requests.
+ const env={TELEGRAM_BOT_TOKEN:"synthetic-offline",TELEGRAM_OWNER_ID:"123"};
+ const fields=new URLSearchParams({auth_date:String(Math.floor(Date.now()/1000)),user:JSON.stringify({id:123})});
+ const key=createHmac("sha256","WebAppData").update(env.TELEGRAM_BOT_TOKEN).digest();
+ const signed=[...fields].map(([k,v])=>k+"="+v).join("\n");
+ fields.set("hash",createHmac("sha256",key).update(signed).digest("hex"));
+ const valid=fields.toString();
+ for(const mode of ["hash","late","invalid","timeout"]){
+  const page=await browser.newPage({viewport:{width:375,height:800},serviceWorkers:"block"});
+  const errors=[],sessions=[];
+  page.on("pageerror",err=>errors.push(err.message));
+  let releaseSDK,releaseReply;
+  const sdk=new Promise(resolve=>{releaseSDK=resolve;});
+  const reply=new Promise(resolve=>{releaseReply=resolve;});
+  await page.route("**/*",async route=>{
+   const req=route.request(),url=new URL(req.url());
+   if(url.href==="https://telegram.org/js/telegram-web-app.js"){
+    await sdk;
+    return route.fulfill({contentType:"application/javascript",body:
+     'window.Telegram={WebApp:{initData:'+JSON.stringify(valid)+',colorScheme:"dark",ready(){window.sdkReady=true},expand(){},requestFullscreen(){}}}'});
+   }
+   if(url.origin!=="https://zen-ui.test"||!["/app","/app.js","/app.css","/api/dashboard","/api/core","/api/core/budget","/api/core/ops"].includes(url.pathname)){
+    errors.push(url.pathname);
+    return route.abort();
+   }
+   if(url.pathname==="/api/dashboard"){
+    sessions.push(req.postDataJSON().initData);
+    if(mode==="timeout"&&sessions.length===1)await reply;
+   }
+   const res=await worker.fetch(new Request(url,{method:req.method(),body:req.postData()}),env);
+   return route.fulfill({status:res.status,headers:Object.fromEntries(res.headers),body:await res.text()});
+  });
+  try{
+   const raw=mode==="late"?"":mode==="invalid"?valid+"&extra=1":valid;
+   await page.goto("https://zen-ui.test/app"+(raw?"#tgWebAppData="+encodeURIComponent(raw):""),{waitUntil:"domcontentloaded",timeout:6000});
+   await page.locator("#home h1").first().waitFor({state:"visible",timeout:3000});
+   const auth=label=>page.waitForFunction(value=>document.querySelector("#auth").textContent===value,label,{timeout:5000});
+   if(mode==="timeout"){
+    await page.locator("#notice").filter({hasText:"20 секунд"}).waitFor({timeout:25000});
+    assert.equal(await page.locator("#refresh").isEnabled(),true);
+   }
+   const before=mode==="late"?"Нет входа":mode==="hash"?"Владелец":"Не подтверждён";
+   await auth(before);
+   assert.deepEqual(sessions,raw?[raw]:[]);
+   releaseSDK();
+   await page.waitForFunction(()=>window.sdkReady&&document.documentElement.dataset.theme==="dark"&&!document.querySelector("#fullscreen").hidden,null,{timeout:5000});
+   await auth(mode==="late"?"Владелец":before);
+   assert.deepEqual(sessions,[raw||valid],"late SDK must not replay a submitted session");
+   if(mode==="timeout"){
+    releaseReply();
+    await page.locator("#refresh").click();
+    await auth("Владелец");
+    assert.deepEqual(sessions,[valid,valid],"only an explicit retry follows timeout");
+   }
+   assert.deepEqual(errors,[]);
+   console.log(JSON.stringify({mode,dashboardChecks:sessions.length,errors}));
+  }finally{
+   releaseSDK();releaseReply();
+   await page.close();
+  }
  }
 }finally{await browser.close();}
