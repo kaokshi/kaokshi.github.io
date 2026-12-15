@@ -977,6 +977,10 @@ class Session:
 
         def initial_state(ledger):
             plan, stage = ledger.article_work(article)
+            if stage is not None and stage != "package":
+                # Reject incomplete restores before model discovery. reserve_call
+                # rechecks the budget on each new transaction, including CAS retries.
+                ledger.check_billing_links()
             media = dict(ledger.db.execute("SELECT slot,evidence FROM images WHERE article=?", (article,)))
             if (stage == "qa" and article.split("/")[1] == "legends" and len(media) in (7, 8)
                     and set(media) == set(range(len(media)))):

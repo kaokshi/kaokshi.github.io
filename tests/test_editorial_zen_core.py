@@ -52,6 +52,68 @@ class CoreTest(unittest.TestCase):
                 operation(op, *args)
             self.assertEqual(self.core.db.serialize(), saved)
 
+    def test_partial_billing_links_stop_admission_without_rebuilding_history(self):
+        article = "test/legends/1"
+        op = article + "/plan"
+        self.core.reserve_call(op, article, "plan", "new_article", "5")
+        initial = self.core.db.serialize()
+        for case in ("missing_bound", "missing_settled", "missing_both", "null_bound",
+                     "null_settlement", "null_spend", "empty_spend", "unsettled_confirmation",
+                     "null_evidence", "broken_bound_evidence"):
+            with self.subTest(case=case):
+                c = Core(":memory:", checkpoint=initial, clock=lambda: self.now + timedelta(days=31))
+                self.addCleanup(c.db.close)
+                if case in ("missing_bound", "missing_both", "unsettled_confirmation", "broken_bound_evidence"):
+                    c.retain_bounded_uncertain(op, "4", "a" * 64)
+                if case in ("missing_settled", "missing_both", "null_settlement",
+                            "unsettled_confirmation", "null_evidence"):
+                    c.reconcile(op, "3", "b" * 64)
+                elif case in ("null_spend", "empty_spend"):
+                    c.settle(op, "3")  # no secondary rows; only the spend key is missing
+                with c.db:
+                    if case.startswith("missing_"):
+                        c.db.execute("DELETE FROM spend WHERE id=?", (op,))
+                    elif case == "null_bound":
+                        # NULL in a NOT IN subquery otherwise hides unrelated pending charges.
+                        c.db.execute("INSERT INTO bounded_uncertain_charges VALUES (NULL,?,?)", ("c" * 64, "1"))
+                    elif case == "null_evidence":
+                        c.db.execute("UPDATE reconciliations SET evidence_sha=NULL")
+                    elif case == "broken_bound_evidence":
+                        c.db.execute("UPDATE bounded_uncertain_charges SET evidence_sha=?", ("x" * 64,))
+                    elif case == "null_settlement":
+                        c.db.execute("UPDATE reconciliations SET request=NULL")
+                    elif case in ("null_spend", "empty_spend"):
+                        c.db.execute("UPDATE spend SET id=?", (None if case == "null_spend" else "",))
+                    else:
+                        c.db.execute("UPDATE spend SET actual=NULL")
+                frozen = c.db.serialize()
+                # A missing pointer gives neither a confirmed cost nor permission to retry.
+                request = op + "-length-retry" if c.checked_spend(op) else op
+                with self.assertRaisesRegex(CoreBlocked, "ledger_billing_history_incomplete"):
+                    c.reserve_call(request, article, "plan", "new_article", "3")
+                for check in (lambda: c.budget(c.day()), lambda: c.unsettled_in("legends"),
+                              c.outstanding_charge_bound):
+                    with self.assertRaisesRegex(CoreBlocked, "ledger_billing_history_incomplete"):
+                        check()
+                self.assertEqual(c.db.serialize(), frozen)
+
+    def test_old_opaque_bound_can_still_be_reconciled_without_double_counting(self):
+        c, article = self.core, "test/legends/1"
+        c.reserve_call("opaque", article, "plan", "new_article", "5")
+        c.retain_bounded_uncertain("opaque", "4", "a" * 64)
+        held = c.budget(c.day())
+        self.assertEqual((held["boundedUncertainRub"], held["meteredRub"]), ("5", "0"))
+        c.reconcile("opaque", "3", "b" * 64)
+        c.reserve_call("zero", article, "plan", "new_article", "2")
+        c.reconcile("zero", "0", "c" * 64)
+        frozen = c.db.serialize()
+        budget = c.budget(c.day())
+        self.assertEqual((budget["boundedUncertainRub"], budget["meteredRub"]), ("0", "3"))
+        self.assertEqual(c.outstanding_charge_bound(), 0)
+        self.assertFalse(c.unsettled_in("legends"))
+        self.assertEqual(c.db.serialize(), frozen)
+        c.reserve_call("next", article, "plan", "new_article", "1")
+
     def test_rejects_new_work_on_extra_reserve_and_accounts_correction(self):
         article = self.started()
         self.core.reserve_call("image", article, "images", "missing_image", "300", slot=4)

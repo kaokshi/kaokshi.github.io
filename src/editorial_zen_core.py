@@ -579,7 +579,29 @@ class Core:
             encoded = json.dumps(payload, sort_keys=True, ensure_ascii=False)
             self.db.execute("INSERT OR REPLACE INTO stages VALUES (?, ?, ?)", (article, stage, encoded))
 
+    def check_billing_links(self):
+        """A surviving billing reference is not permission to rebuild a lost reservation."""
+        # Include older days: operation IDs do not expire with the rolling limit.
+        # SQLite allows NULL in a TEXT PRIMARY KEY; one NULL in the bounds
+        # table would hide unrelated pending calls from NOT IN checks.
+        if self.db.execute("SELECT 1 FROM spend WHERE id IS NULL OR id = '' LIMIT 1").fetchone():
+            raise CoreBlocked("ledger_billing_history_incomplete")
+        # A retained bound can outlive reconciliation; a reconciliation must
+        # point to a confirmed amount (including zero). Never infer either.
+        links = self.db.execute("""
+            SELECT s.id, b.evidence_sha FROM bounded_uncertain_charges b
+            LEFT JOIN spend s ON s.id = b.request
+            UNION ALL
+            SELECT s.id, r.evidence_sha FROM reconciliations r
+            LEFT JOIN spend s ON s.id = r.request AND s.actual IS NOT NULL
+        """)
+        for request, evidence in links:
+            if (not isinstance(request, str) or not isinstance(evidence, str)
+                    or not re.fullmatch(r"[a-f0-9]{64}", evidence)):
+                raise CoreBlocked("ledger_billing_history_incomplete")
+
     def budget(self, day):
+        self.check_billing_links()
         rows = self.db.execute("SELECT * FROM spend WHERE day=? ORDER BY rowid", (day,)).fetchall()
         main_used = sum((amount(r["main"]) for r in rows), Decimal(0))
         reserve_used = sum((amount(r["reserve"]) for r in rows), Decimal(0))
@@ -613,6 +635,7 @@ class Core:
     def unsettled_in(self, channel):
         """An unknown charge stops its own channel lane (owner decision 2026-11-29:
         channels run in parallel). Budget reservations still count for every lane."""
+        self.check_billing_links()
         rows = self.db.execute(
             "SELECT article FROM spend WHERE actual IS NULL AND id NOT IN (SELECT request FROM bounded_uncertain_charges)")
         return any(row[0].split("/")[1:2] == [channel] for row in rows)
@@ -692,6 +715,7 @@ class Core:
                             (request_id, day, article, stage, reason, slot, str(quoted_main), str(quoted_reserve)))
 
     def outstanding_charge_bound(self):
+        self.check_billing_links()
         rows = self.db.execute(
             "SELECT main,reserve FROM spend WHERE actual IS NULL AND id NOT IN "
             "(SELECT request FROM bounded_uncertain_charges)").fetchall()
