@@ -37,6 +37,7 @@ from .editorial_marker_cleanup import RECOVERY_ARTICLE, RECOVERY_REASON, release
 # Only fixed internal codes are suitable for a private receipt. No arbitrary
 # exception messages, provider responses, URLs, credentials or article text.
 PREFLIGHT_REASONS = frozenset({
+    "science_visual_saved_evidence_unverified", "science_visual_assets_require_revision",
     "resume_ledger_changed", "resume_control_or_hold",
     "marker_cleanup_scope_invalid", "marker_cleanup_state_changed",
     "marker_cleanup_paid_scope_changed", "marker_cleanup_source_changed",
@@ -171,7 +172,7 @@ def preflight(store, row, secret, *, bridge=bridge_read, guard_factory=control_g
                 releases.append(f"{name}:visual_plan:{LEGENDS_VISUAL_REASON}")
             elif row["schema"] == SCIENCE_REVIEW_SCHEMA:
                 reason = recovery_status(core, article).get("reason")
-                release_archived_science_visual(core, article)
+                release_archived_science_visual(core, article, store=store)
                 releases.append(f"{name}:qa:{reason}")
             elif row["schema"] == MARKER_RETRY_SCHEMA:
                 release_recovery(store, core, article)

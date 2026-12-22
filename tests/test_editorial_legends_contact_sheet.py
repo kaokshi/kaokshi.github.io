@@ -245,6 +245,7 @@ def verify_contact_sheet_review(Fixture, job, prose, paragraph):
             with ExitStack() as stack:
                 f.install(stack)
                 stack.enter_context(patch("time.time", return_value=1796126400.0))
+                stack.enter_context(patch("src.editorial_zen_executor.monotonic", return_value=133.0))
                 if not new_parser:
                     stack.enter_context(patch.object(pipeline, "legends_contact_sheet_response",
                                                     side_effect=lambda text, count: pipeline.object_response(text)))

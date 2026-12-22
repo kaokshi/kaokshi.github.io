@@ -10,6 +10,10 @@ on:
         description: SHA-256 of the exact private QA report file to check
         type: string
         required: true
+      legends_reuse:
+        description: Optional read-only gallery triage for an unpublished legends package (no release approval)
+        type: boolean
+        default: false
 permissions:
   contents: read
 concurrency:
@@ -30,8 +34,14 @@ jobs:
       - name: Install only document dependencies
         run: python -m pip install python-docx==1.2.0 Pillow
       - name: Verify the private preflight contract
-        run: python -m unittest tests.test_editorial_rss_preflight tests.test_editorial_rss_body -q
+        run: python -m unittest tests.test_editorial_rss_preflight tests.test_editorial_rss_body tests.test_editorial_legends_reuse -q
       - name: Check one private article without publishing it
         env:
           EDITORIAL_PRIVATE_TOKEN: ${{ secrets.EDITORIAL_PRIVATE_TOKEN }}
-        run: python -u telegram-control/rss_preflight.py --article "${{ inputs.article }}" --quality "${{ inputs.quality }}"
+          ARTICLE: ${{ inputs.article }}
+          QUALITY: ${{ inputs.quality }}
+          LEGENDS_REUSE: ${{ inputs.legends_reuse }}
+        run: |
+          args=(--article "$ARTICLE" --quality "$QUALITY")
+          if [[ "$LEGENDS_REUSE" == 'true' ]]; then args+=(--legends-reuse); fi
+          python -u telegram-control/rss_preflight.py "${args[@]}"

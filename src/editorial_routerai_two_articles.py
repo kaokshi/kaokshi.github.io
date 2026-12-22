@@ -2642,6 +2642,29 @@ def contact_sheet(previews, *, numbered=False):
     return "data:image/jpeg;base64," + base64.b64encode(buffer.getvalue()).decode()
 
 
+def science_ordered_mismatch_slots(review, count):
+    """Report only explicit mismatches in a complete one-to-one slot review.
+
+    The list is diagnostic: global quality or cover objections still block
+    release even when there is no safe per-slot recommendation.
+    """
+    matches = review.get("matches")
+    if not isinstance(matches, list) or len(matches) != count:
+        return []
+    seen, mismatches = set(), []
+    for row in matches:
+        if not isinstance(row, dict):
+            return []
+        slot, match, evidence = (row.get(k) for k in ("slot", "match", "evidence"))
+        if (type(slot) is not int or not 0 <= slot < count or slot in seen
+                or type(match) is not bool or not isinstance(evidence, str) or not evidence.strip()):
+            return []
+        seen.add(slot)
+        if not match:
+            mismatches.append(slot)
+    return sorted(mismatches)
+
+
 def science_ordered_visual_review(spend, article, title, rows, previews, reserve):
     expected = list(range(len(article["sections"]) + 1))
     if (len(rows) != len(expected) or len(previews) != len(expected)
@@ -2656,7 +2679,7 @@ def science_ordered_visual_review(spend, article, title, rows, previews, reserve
                 "kind": row["kind"], "scene": row["scene"]}
                for slot, section, row in zip(expected, sections, rows)]
     try:
-        result = object_response(spend.chat("science", SCIENCE_ORDERED_VISUAL_REVIEW, "draft", (
+        result = image_decision_response(spend.chat("science", SCIENCE_ORDERED_VISUAL_REVIEW, "draft", (
             "Проверь весь набор иллюстраций в уже заданном порядке. На каждом изображении контактного "
             "листа напечатан номер Slot. Сопоставляй его только с записью с тем же номером. Slot 0 — обложка, "
             "а номера 1 и выше — разделы. Для каждой пары проверь соответствие видимого содержания заголовку "
@@ -4239,6 +4262,10 @@ def evaluate_channel(channel, spend, save, report, index, path, catalogue, prior
                              if ordered_review is not None else "article_visual_review_rejected"),
                              "model": getattr(spend, "last_call", {}).get("model"), "attempt": 1,
                              "recommended_action": "review_contact_sheet_findings"}
+        if ordered_review is not None:
+            mismatch_slots = science_ordered_mismatch_slots(ordered_review, len(rows))
+            if mismatch_slots:
+                status["blocker"]["slots"] = mismatch_slots
         return
     if checkpoints:
         title_issues = audit.get("issues", [])

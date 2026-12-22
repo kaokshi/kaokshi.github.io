@@ -57,7 +57,7 @@ def archived_science_visual_release_reason(plan, article, stage, reason):
             and reason in SCIENCE_VISUAL_REVIEW_REASONS)
 
 
-def release_archived_science_visual(core, article):
+def release_archived_science_visual(core, article, *, store=None):
     """Owner-confirmed replay of completed legacy image sets, not new orders."""
     plan, stage = core.article_work(article)
     state = recovery_status(core, article)
@@ -66,7 +66,7 @@ def release_archived_science_visual(core, article):
             or reason not in SCIENCE_VISUAL_REVIEW_REASONS
             or state.get("acceptedImageSlots") != list(range(7))):
         raise CoreBlocked("recovery_reason_not_releasable")
-    return release_blocked_stage(core, article, "qa", reason, confirm=True)
+    return release_blocked_stage(core, article, "qa", reason, confirm=True, store=store)
 
 
 def recovery_status(core, article):
@@ -162,7 +162,7 @@ OWNER_FORCE_RELEASE = {"quality_gate_incomplete"}
 # They require an explicit owner release after the blocker is verifiably gone.
 OWNER_RELEASE = (TRANSIENT - AUTO_RETRY) | OWNER_ONLY
 
-def release_blocked_stage(core, article, stage, reason, *, confirm=False):
+def release_blocked_stage(core, article, stage, reason, *, confirm=False, store=None):
     """Explicit owner release of a transient blocker that nothing else can clear.
 
     No provider call, no charge and no pass: the stage becomes unattempted again
@@ -193,6 +193,12 @@ def release_blocked_stage(core, article, stage, reason, *, confirm=False):
     if (state.get("status") != expected or state.get("stage") != stage
             or state.get("reason") != reason):
         raise CoreBlocked("recovery_state_changed")
+    if reason in SCIENCE_VISUAL_REVIEW_REASONS:
+        from .editorial_science_replay import check_science_replay
+        plan, _ = core.article_work(article)
+        if not archived_science_visual_release_reason(plan, article, stage, reason) or state["acceptedImageSlots"] != list(range(7)):
+            raise CoreBlocked("recovery_reason_not_releasable")
+        check_science_replay(store, core, article, plan, reason)
     advisories = _budget_advisories(core, article, stage, reason)
     released = core.clear_blocked_stage(article, stage, reason)
     return {**released, "advisories": advisories}

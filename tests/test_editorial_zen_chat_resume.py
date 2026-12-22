@@ -351,11 +351,9 @@ class ChatResumeTest(unittest.TestCase):
                 core.db.execute("UPDATE jobs SET intent=? WHERE id=?", (json.dumps(intent), JOB))
             ledger = core.db.serialize()
             store = Store(row, ledger)
-            payload = preflight(store, row, "", bridge=bridge, guard_factory=guard)
-            self.assertEqual(payload["inputs"]["release_stages"],
-                             "science/1:qa:article_visual_review_rejected")
-            self.assertEqual(payload["inputs"]["resume_ledger_revision"], REV)
-            self.assertEqual(payload["inputs"]["pilot_passes"], "auto")
+            # A ledger state and seven slots alone do not prove a reusable review.
+            with self.assertRaisesRegex(CoreBlocked, "science_visual_saved_evidence_unverified"):
+                preflight(store, row, "", bridge=bridge, guard_factory=guard)
             self.assertEqual(store.data[STATE], ledger)
             with core.db:
                 core.db.execute("DELETE FROM images WHERE article=? AND slot=6", (article,))
@@ -381,10 +379,8 @@ class ChatResumeTest(unittest.TestCase):
                 intent["lengthPolicy"] = "v1"
                 core.db.execute("UPDATE jobs SET intent=? WHERE id=?", (json.dumps(intent), JOB))
             guard = lambda *a: lambda *b: 0
-            payload = preflight(Store(row, core.db.serialize()), row, "",
-                                bridge=bridge, guard_factory=guard)
-            self.assertEqual(payload["inputs"]["release_stages"],
-                             "science/1:qa:article_ordered_visual_review_rejected")
+            with self.assertRaisesRegex(CoreBlocked, "science_visual_saved_evidence_unverified"):
+                preflight(Store(row, core.db.serialize()), row, "", bridge=bridge, guard_factory=guard)
 
     def test_scoped_paid_legends_replay(self):
         row = request(schema=LEGENDS_RETRY_SCHEMA, command="replay_legends_plan",

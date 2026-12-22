@@ -311,6 +311,8 @@ class TestCycle(unittest.TestCase):
             with (patch.dict(os.environ, env, clear=True), redirect_stdout(output),
                   patch.object(runner, "GitHubStore", return_value=self.store),
                   patch.object(runner, "CloudCore", return_value=cloud),
+                  patch.object(runner, "pull", return_value={"fixture": True}),
+                  patch.object(runner, "push_receipt"),
                   patch.object(runner, "owner_budget", return_value="125"),
                   patch.object(runner, "configured_guard"), patch.object(runner, "configured_account"),
                   patch.object(runner, "dispatch_passes", side_effect=passes),
@@ -372,6 +374,170 @@ class TestCycle(unittest.TestCase):
             receipt.assert_called_once()
             self.assertEqual(len(receipts), 1)
             self.assertEqual(receipts[0][2], {"schema": "zen-core/receipt-v1"})
+
+    def test_scoped_cinema_does_not_consume_unrelated_orders_or_cursor(self):
+        pilot = "agent:00000000-0000-4000-8000-000000000001"
+        job = {"id": pilot, "items": [{"channel": "cinema", "count": 1}],
+               "articles": [{"id": pilot + "/cinema/1"}]}
+        class FakeCore:
+            store = self.store
+            imported = False
+            def access(self, fn, **kwargs):
+                return fn(self)
+            def snapshot(self):
+                return {"publicationAuthorized": False, "rssEnabled": False,
+                        "executionEnabled": True, "jobs": [job] if self.imported else []}
+        cloud = FakeCore()
+        env = {"ZEN_CORE_INTAKE_ENDPOINT": runner.ENDPOINT, "ZEN_CORE_INTAKE_SECRET": "a" * 64,
+               "EDITORIAL_PRIVATE_TOKEN": "fixture", "ROUTERAI_API_KEY": "fixture",
+               "ZEN_CORE_PRODUCTION_ENABLED": "true", "ZEN_CORE_CHANNEL": "cinema",
+               "ZEN_CORE_PILOT_JOB": pilot, "ZEN_CORE_PILOT_ARTICLES": "cinema/1"}
+        def accept(core, envelope, expected, **kwargs):
+            self.assertEqual((envelope, expected), ({"fixture": True}, pilot))
+            self.assertEqual(kwargs, {"production": True, "enforce_future_models": True})
+            core.imported = True
+        receipts = []
+        with (patch.dict(os.environ, env, clear=True),
+              patch.object(runner, "GitHubStore", return_value=self.store),
+              patch.object(runner, "CloudCore", return_value=cloud),
+              patch.object(runner, "owner_budget", return_value="300"),
+              patch.object(runner, "pull", return_value={"fixture": True}) as pull,
+              patch.object(runner, "accept", side_effect=accept),
+              patch.object(runner, "build_receipt", return_value={"schema": "zen-core/receipt-v1"}) as receipt,
+              patch.object(runner, "push_receipt", side_effect=lambda *args: receipts.append(args)) as push,
+              patch.object(runner, "accept_cycle") as intake,
+              patch.object(runner, "dispatch_passes", return_value={}),
+              patch.object(runner, "configured_guard", return_value=None),
+              patch.object(runner, "configured_account", return_value=None)):
+            runner.main()
+            pull.assert_called_once_with(runner.ENDPOINT, "a" * 64, pilot)
+            intake.assert_not_called()
+            # The Worker keeps a confirmed order queued until it sees a receipt.
+            receipt.assert_called_once()
+            self.assertEqual(len(receipts), 1)
+            self.assertEqual(receipts[0][2], {"schema": "zen-core/receipt-v1"})
+
+    def test_named_pilot_lost_ack_and_conflict_replays_never_duplicate_billing(self):
+        # Real local intake, CAS ledger, reserve/settle, stage state and receipt.
+        # Only the owner API, acknowledgement transport and provider are synthetic.
+        import hashlib
+        from urllib.error import HTTPError
+        from src.editorial_zen_core import settings_canonical
+        job = "agent:00000000-0000-4000-8000-000000000033"
+        article = job + "/cinema/1"
+        op = article + "/plan"
+        models = self.cloud.access(lambda c: c.policy["future_order_models"])
+        levels = {k: ("off" if k == "images" else "low") for k in models}
+        pin = hashlib.sha256(settings_canonical(models, levels).encode()).hexdigest()
+        envelope = {"schema": "zen-core/intake-v1", "mode": "intents_only",
+                    "publicationAuthorized": False, "executionEnabled": False, "rssEnabled": False,
+                    "editorialSettings": {"models": {"revision": 1, "value": models, "hash": pin}, "reasoning": levels},
+                    "intent": {"id": job, "releaseAt": None, "mode": "autonomous",
+                               "plan": {"day": None, "instructions": "synthetic",
+                                        "items": [{"channel": "cinema", "count": 1}]}}}
+        env = {"ZEN_CORE_INTAKE_ENDPOINT": runner.ENDPOINT, "ZEN_CORE_INTAKE_SECRET": "a" * 64,
+               "EDITORIAL_PRIVATE_TOKEN": "fixture", "ROUTERAI_API_KEY": "fixture",
+               "ZEN_CORE_PRODUCTION_ENABLED": "true", "ZEN_CORE_CHANNEL": "cinema",
+               "ZEN_CORE_PILOT_JOB": job, "ZEN_CORE_PILOT_ARTICLES": "cinema/1"}
+        paid = []
+        def substitute_passes(*args, **kwargs):
+            def first(c):
+                if json.loads(c.check_stage(article,"plan").get("plan","{}")).get("status") == "passed":
+                    return
+                c.reserve_call(op,article,"plan","new_article","1")
+                paid.append(op)
+                c.settle(op,"0.50")
+                c.stage_result(article,"plan",{"status":"passed","checks":{"fixture":"passed"}})
+            self.cloud.access(first,change=True)
+            return {}
+        conflict = HTTPError("https://example.invalid",409,"synthetic",{},None)
+        acked = []
+        outcomes = iter([TimeoutError("synthetic lost ACK"),conflict,True,True])
+        def send(endpoint, secret, receipt):
+            acked.append(receipt["jobId"])
+            result = next(outcomes)
+            if result is not True:
+                raise result
+        with (patch.dict(os.environ,env,clear=True),
+              patch.object(runner,"GitHubStore",return_value=self.store),
+              patch.object(runner,"owner_budget",return_value="300"),
+              patch.object(runner,"accept_cycle",side_effect=AssertionError("foreign queue scan")) as intake,
+              patch.object(runner,"pull",return_value=envelope) as pull,
+              patch.object(runner,"push_receipt",side_effect=send),
+              patch.object(runner,"configured_guard"),patch.object(runner,"configured_account"),
+              patch.object(runner,"dispatch_passes",side_effect=substitute_passes)):
+            with self.assertRaises(TimeoutError): runner.main()
+            self.assertEqual(paid,[])
+            runner.main()
+            runner.main()
+            self.assertEqual(paid,[op])
+            intake.assert_not_called()
+            self.assertEqual(acked,[job]*4)
+            self.assertEqual([x.args[2] for x in pull.call_args_list],[job]*4)
+            def rows(c):
+                return (c.db.execute("SELECT COUNT(*) FROM jobs WHERE id=?", (job,)).fetchone()[0],
+                        c.db.execute("SELECT COUNT(*),MAX(actual) FROM spend WHERE id=?", (op,)).fetchone()[:])
+            self.assertEqual(self.cloud.access(rows),(1,(1,"0.50")))
+            self.assertEqual(self.store.read(runner.CHECKPOINT),(None,None))
+
+    def test_pack_only_is_exact_scope_and_preserves_ordinary_delivery(self):
+        from unittest.mock import Mock
+        job = "agent:00000000-0000-4000-8000-000000000033"
+        article = job + "/cinema/1"
+        snap = {"publicationAuthorized":False,"rssEnabled":False,"executionEnabled":True,
+                "jobs":[{"id":job,"items":[{"channel":"cinema","count":1}],"articles":[{"id":article}]}]}
+        cloud=Mock(store=self.store)
+        cloud.access.return_value=snap
+        env={"ZEN_CORE_INTAKE_ENDPOINT":runner.ENDPOINT,"ZEN_CORE_INTAKE_SECRET":"a"*64,
+             "EDITORIAL_PRIVATE_TOKEN":"fixture","ROUTERAI_API_KEY":"fixture","ZEN_CORE_PRODUCTION_ENABLED":"true",
+             "ZEN_CORE_CHANNEL":"cinema","ZEN_CORE_PILOT_JOB":job,"ZEN_CORE_PILOT_ARTICLES":"cinema/1",
+             "ZEN_CORE_TELEGRAM_DOCX_JOB":"different-scheduled-job"}
+        def go(*args,deliver,**kwargs): deliver(snap);return {}
+        with (patch.dict(os.environ,env,clear=True),
+              patch.object(runner,"CloudCore",return_value=cloud),patch.object(runner,"GitHubStore",return_value=self.store),
+              patch.object(runner,"owner_budget",return_value="300"),patch.object(runner,"pull",return_value={}),
+              patch.object(runner,"push_receipt"),patch.object(runner,"configured_guard"),
+              patch.object(runner,"configured_account"),patch.object(runner,"dispatch_passes",side_effect=go) as dispatch,
+              patch.object(runner,"deliver_single_articles",return_value={"sent":1,"alreadySent":0,"unconfirmed":0}) as telegram):
+            runner.main()  # Defaults keep all regular owner deliveries.
+            self.assertEqual(telegram.call_count,1)
+            os.environ["ZEN_CORE_PACK_ONLY"]="false"
+            runner.main()
+            self.assertEqual(telegram.call_count,2)
+            os.environ["ZEN_CORE_PACK_ONLY"]="true"
+            runner.main()
+            self.assertEqual(dispatch.call_count,3)
+            self.assertEqual(telegram.call_count,2)
+            for k,value in (("ZEN_CORE_PILOT_ARTICLES",""), ("ZEN_CORE_PILOT_JOB",""),
+                            ("ZEN_CORE_PACK_ONLY","yes")):
+                with patch.dict(os.environ,{k:value}):
+                    with self.assertRaisesRegex(CoreBlocked,"pack_only_requires_scoped_pilot"): runner.main()
+            self.assertEqual(dispatch.call_count,3)
+            self.assertEqual(telegram.call_count,2)
+
+    def test_scoped_pilot_does_not_settle_or_close_foreign_hold(self):
+        job = "agent:fixture"
+        article = job + "/legends/1"
+        from unittest.mock import Mock
+        for other, held in (("agent:other","agent:other/legends/1/plan"),
+                            (job,job+"/legends/2/plan")):
+            account = Mock(return_value={"productionLanes":{"legends":{"id":other,"operation":held}}})
+            with patch.object(self.store,"read",side_effect=AssertionError("foreign artifact")):
+                with self.assertRaisesRegex(CoreBlocked,"account_hold_outside_pilot_scope"):
+                    runner.dispatch_cycle(self.cloud,runner.ENDPOINT,"fixture","fixture",
+                        guard=None,account=account,channel="legends",job_scope=job,article_scope={article})
+            self.assertEqual([x.args[0] for x in account.call_args_list],["status"])
+
+    def test_malformed_pilot_cannot_drain_global_queue(self):
+        env = {"ZEN_CORE_INTAKE_ENDPOINT": runner.ENDPOINT,"ZEN_CORE_INTAKE_SECRET":"a"*64,
+               "EDITORIAL_PRIVATE_TOKEN":"fixture","ROUTERAI_API_KEY":"fixture","ZEN_CORE_PRODUCTION_ENABLED":"true",
+               "ZEN_CORE_CHANNEL":"cinema","ZEN_CORE_PILOT_JOB":"bad-id"}
+        with (patch.dict(os.environ,env,clear=True),
+              patch.object(runner,"GitHubStore",return_value=self.store),patch.object(runner,"owner_budget",return_value="300"),
+              patch.object(runner,"accept_cycle") as intake,patch.object(runner,"dispatch_passes") as dispatch):
+            with self.assertRaisesRegex(CoreBlocked,"invalid_production_pilot_job"): runner.main()
+            intake.assert_not_called()
+            dispatch.assert_not_called()
 
     def test_saved_response_settles_without_transport(self):
         operation = self.article + "/plan"
