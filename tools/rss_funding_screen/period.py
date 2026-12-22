@@ -1,0 +1,168 @@
+"""One read-only daily-key observation. Never grants spending authority."""
+import io
+import json
+import os
+import re
+import sys
+import time
+from contextlib import redirect_stderr, redirect_stdout
+from datetime import datetime, timezone
+from decimal import Decimal as D, localcontext
+from http.client import HTTPSConnection
+from pathlib import Path
+from zoneinfo import ZoneInfo
+
+# screen.py is imported only from the same reviewed checkout; -I excludes HOME/PYTHONPATH.
+sys.path.insert(0,str(Path(__file__).resolve().parent))
+import screen as base
+
+NOTE='private-finance/rss-launch-30-20261222/key-period-v1.json'
+VERSIONS={'2025-03-26','2025-06-18','2025-11-25'}
+TOTAL_WORDS=re.compile(r'lifetime|all[ -]time|total usage|total spend|за вс[её] время|суммарн.*расход|израсходовано всего',re.I)
+PERIOD_WORDS=re.compile(r'daily|today|per day|weekly|monthly|period|сегодн|сутк|день|дневн|недел|месяц|период',re.I)
+
+
+def require(value):
+    if not value: raise ValueError('unverified')
+
+
+def parse(raw):
+    require(isinstance(raw,(str,bytes)) and 0<len(raw)<=524288)
+    # Reject duplicate fields anywhere and any NaN/Infinity, even in unrelated metadata.
+    return json.loads(raw,parse_float=D,object_pairs_hook=base.unique,parse_constant=lambda _:require(False))
+
+
+def rub(value, *, string=False):
+    if type(value) is str and string:
+        require(len(value)<=64 and re.fullmatch(r'[0-9]+(?:\.[0-9]+)?',value));value=D(value)
+    require(type(value) in (D,int));n=D(value)
+    require(n.is_finite() and 0<=n<=D('1e15') and -36<=n.as_tuple().exponent<=16 and len(n.as_tuple().digits)<=55)
+    return n
+
+
+def wire(key,op,version='2025-03-26',sid=None,*,connection=HTTPSConnection):
+    # No arbitrary route, RPC method, tool name, arguments, or URL can reach the wire.
+    require(type(key) is str and re.fullmatch(r'[!-~]{8,512}',key) and not key.startswith('rmcp_'))
+    require(version in VERSIONS and (sid is None or re.fullmatch(r'[!-~]{1,180}',sid)))
+    fixed={'key':None,'credits':None,
+           'start':('initialize',1,{'protocolVersion':version,'capabilities':{},'clientInfo':{'name':'editorial-read-only','version':'1'}}),
+           'ack':('notifications/initialized',None,{}),'list':('tools/list',2,{}),
+           'balance':('tools/call',3,{'name':'get_balance','arguments':{}})}
+    require(op in fixed);spec=fixed[op];headers={'Authorization':'Bearer '+key,'Accept':'application/json','Cache-Control':'no-store'}
+    path='/api/v1/'+(op if spec is None else 'mcp');body=None
+    if spec:
+        headers.update({'Content-Type':'application/json','Accept':'application/json, text/event-stream','MCP-Protocol-Version':version})
+        if sid:headers['Mcp-Session-Id']=sid
+        rpc={'jsonrpc':'2.0','method':spec[0],'params':spec[2]}
+        if spec[1] is not None:rpc['id']=spec[1]
+        body=json.dumps(rpc).encode()
+    conn=connection('routerai.ru',timeout=12)
+    try:
+        conn.request('GET' if spec is None else 'POST',path,body=body,headers=headers)
+        resp=conn.getresponse();ns=resp.getheader('Mcp-Session-Id') or sid
+        require(ns is None or (re.fullmatch(r'[!-~]{1,180}',ns) and sid in (None,ns)))
+        if op=='ack':require(resp.status in (200,202,204));return {},ns
+        require(resp.status==200);mime=(resp.getheader('Content-Type') or '').split(';')[0].strip().lower();lim=524288 if spec else 65536
+        if spec and mime=='text/event-stream':
+            for _ in range(64):
+                b=resp.readline(lim+1);lim-=len(b);require(b and lim>=0)
+                if b.startswith(b'data:'):raw=b[5:];break
+            else:raise ValueError('unverified')
+        else:
+            require(mime=='application/json');raw=resp.read(lim+1);require(len(raw)<=lim)
+        row=parse(raw);require(type(row) is dict and 'error' not in row)
+        if not spec:return row['data'],ns
+        require(row.get('jsonrpc')=='2.0' and type(row.get('id')) is int and row['id']==spec[1] and type(row.get('result')) is dict)
+        return row['result'],ns
+    finally:conn.close()
+
+
+def schema_total(t):
+    result=[]
+    def walk(v,depth):
+        require(depth<=32)
+        if type(v) is list:
+            for x in v:walk(x,depth+1)
+        elif type(v) is dict:
+            props=v.get('properties')
+            if type(props) is dict and 'usage_rub' in props:
+                result.append(props['usage_rub'].get('description',''))
+            for x in v.values():walk(x,depth+1)
+    walk(t,0)
+    return bool(result) and all(type(d) is str and TOTAL_WORDS.search(d) and not PERIOD_WORDS.search(d) and not re.search(r'\b(?:not|except|excluding|maybe|unknown|не|кроме)\b',d,re.I) for d in result)
+
+
+def same(a,b):
+    if type(a) is dict:
+        return type(b) is dict and a.keys()==b.keys() and all(same(v,b[k]) for k,v in a.items())
+    if type(a) is list:
+        return type(b) is list and len(a)==len(b) and all(same(v,w) for v,w in zip(a,b))
+    if type(a) in (int,D):return type(b) in (int,D) and a==b
+    return type(a) is type(b) and a==b
+
+
+def decode_meter(tool):
+    require(tool.get('isError',False) is False)
+    a=tool.get('structuredContent');t=tool.get('content')
+    if t is not None:
+        require(type(t) is list and len(t)==1 and t[0].get('type')=='text');b=parse(t[0]['text'])
+        require(a is None or same(a,b));a=b
+    require(type(a) is dict and not a.get('isError') and 'error' not in a)
+    require(('key' in a)^('key_limit_rub' in a));k=a.get('key',a.get('key_limit_rub'))
+    require(type(k) is dict and 'error' not in k)
+    return tuple(rub(x,string=True) for x in (a['balance_rub'],k['limit_rub'],k['limit_remaining_rub'],k['usage_rub']))
+
+
+def collect(key,*,request=wire):
+    def direct():
+        k,_=request(key,'key');c,_=request(key,'credits')
+        require(type(k) is dict and type(c) is dict and k.get('disabled') is False and k.get('limit_reset')=='daily')
+        limit,remaining,usage,credits=(rub(k['limit']),rub(k['limit_remaining']),rub(k['usage']),rub(c['credits']))
+        require(0<limit and remaining<=limit)
+        day=rub(k['usage_daily']) if 'usage_daily' in k else None
+        return credits,limit,remaining,usage,day
+    direct1=direct()
+    start,sid=request(key,'start');v=start.get('protocolVersion');require(v in VERSIONS)
+    _,sid=request(key,'ack',v,sid);catalog,sid=request(key,'list',v,sid);tools=catalog.get('tools');require(type(tools) is list and not catalog.get('nextCursor'))
+    balanced=[t for t in tools if t.get('name')=='get_balance'];require(len(balanced)==1);t=balanced[0]
+    require(type(t.get('inputSchema')) is dict and not t['inputSchema'].get('required') and t.get('annotations',{}).get('readOnlyHint',True) is True)
+    total=schema_total(t.get('outputSchema'))
+    result,_=request(key,'balance',v,sid);mirror=decode_meter(result)
+    require(direct1==direct());credits,limit,remaining,usage,day=direct1
+    matched=(credits,limit,remaining,usage)==mirror
+    status=('hold_meter_disagrees' if not matched else 'hold_usage_scope_unknown' if not total else
+            'hold_daily_reading_missing' if day is None else
+            'hold_daily_reading_conflicts' if day!=limit-remaining or day>usage else 'daily_readings_agree')
+    return {'status':status,'dailyFieldPresent':day is not None,'mirrorMatches':matched,'schemaDeclaresTotal':total,
+            'creditsRub':str(credits),'declaredDayLimitRub':str(limit),'reportedRemainingRub':str(remaining),
+            'usageRub':str(usage),'usageDailyRub':None if day is None else str(day),
+            'verifiedPeriodRemainderRub':str(min(remaining,limit-day)) if status=='daily_readings_agree' else None}
+
+
+def persist(store,digest,source,probe,*,now=time.time):
+    require(re.fullmatch(r'[a-f0-9]{40}',source) and store.branch=='main')
+    def empty():return store.verified_path(NOTE)==base.ROOT+'/'+NOTE and store.read(NOTE)==(None,None)
+    require(empty());start=int(now());data=probe();end=int(now());require(0<=end-start<120)
+    for tz in (timezone.utc,ZoneInfo('Europe/Moscow')):
+        require(datetime.fromtimestamp(start,tz).date()==datetime.fromtimestamp(end,tz).date())
+    require(empty());raw=json.dumps({'schema':'rss-key-period-evidence-v1','workflowRevision':source,'inference':False,
+        'approval':False,'budgetChanged':False,'observedStart':start,'observedEnd':end,**data},sort_keys=True,allow_nan=False).encode()
+    require(len(raw)<2400 and store.write(NOTE,raw,None)==digest(raw) and store.read(NOTE)==(raw,digest(raw)))
+
+
+def live(env):
+    base.authorized(env);p=Path.cwd()/'baseline';require((p/'src/editorial_zen_cloud.py').is_file());sys.path.insert(0,str(p))
+    from src.editorial_zen_cloud import GitHubStore,REPO,ROOT,blob_sha
+    require(REPO==base.PRIVATE_REPO and ROOT==base.ROOT);store=GitHubStore(env['EDITORIAL_PRIVATE_TOKEN'])
+    persist(store,blob_sha,env['GITHUB_SHA'],lambda:collect(env['ROUTERAI_API_KEY']))
+
+
+def cli():
+    try:
+        with redirect_stdout(io.StringIO()),redirect_stderr(io.StringIO()),localcontext() as ctx:
+            ctx.prec=96;live(os.environ)
+    except Exception:
+        print('private_period_observation=not_confirmed');return 1
+    print('private_period_observation=recorded');return 0
+
+if __name__=='__main__':raise SystemExit(cli())
