@@ -4,7 +4,7 @@ import {readFile} from "node:fs/promises";
 import {createHmac} from "node:crypto";
 import {pathToFileURL} from "node:url";
 import {activeDeployment, latestVersion, readBridgeProbe, rollbackBody, verifyDeployedAssets} from "./deploy-guard.mjs";
-import {HTML, CSS, JS} from "./ui.mjs";
+import {HTML, CSS, JS} from "./dot-orders-ui.mjs";
 
 const SCRIPT = "zen-editorial-control";
 const BASE = "c6ec6392aa617f52e6115a1dd36875ba3c6145f6";
@@ -33,6 +33,13 @@ export async function readModules(response) {
 }
 
 export async function studioUpload(live, base, candidate, recovery = false) {
+ // This legacy updater cannot install delegated authority. An ordinary owner
+ // release must first have installed the matching inbox, adapter and grant UI.
+ if(candidate.get("worker.mjs")?.includes('from "./dot-orders.mjs"')){
+  for(const name of ["core.mjs","adapter.mjs","dot-orders.mjs","dot-orders-ui.mjs"]){
+   const f=live.get(name);verify(f&&(await f.text())===await readFile(new URL("./"+name,import.meta.url),"utf8"),"ordinary_deploy_required_for_dot_orders");
+  }
+ }
  const upload = new FormData();
  upload.set("metadata", JSON.stringify({main_module: MAIN}));
  for (const [name, body] of live) {
