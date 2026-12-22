@@ -1,0 +1,10 @@
+export const GRANT_HTML='<details><summary>Заказы через GitHub</summary><p>Разрешить аккаунту владельца в приватном репозитории создавать заказы без оплаты и публикации. Семь суток; до 4 заказов, 10 новых статей на канал, не больше 3 на канал за заказ. Запуск производства отдельно.</p><button type="button" id="dot-grant-status">Проверить</button> <button type="button" id="dot-grant-activate">Разрешить на 7 дней</button> <button type="button" id="dot-grant-revoke">Отозвать</button><output id="dot-grant-result" aria-live="polite"></output></details>';
+export const GRANT_JS=`(function(){const out=document.getElementById("dot-grant-result");if(!out)return;
+async function send(action,version){const initData=window.Telegram?.WebApp?.initData;if(!initData)throw Error("Откройте ZEN CONTROL из личного Telegram-бота.");const r=await fetch("/api/core/dot-grant",{method:"POST",cache:"no-store",headers:{"Content-Type":"application/json"},body:JSON.stringify({initData,action,version,confirm:action!=="status"})});if(!r.ok)throw Error("Не применено: проверьте состояние и настройку webhook.");return r.json();}
+for(const action of ["status","activate","revoke"]){document.getElementById("dot-grant-"+action).addEventListener("click",async()=>{try{let v=await send("status");if(action!=="status"){const text=action==="activate"?"Разрешить создание только приватных заказов до 10 статей на каждый канал на 7 дней?":"Отозвать разрешение и отменить ещё не подтверждённые заказы этой версии?";if(!window.confirm(text))return;v=await send(action,v.version);}out.textContent=(v.active?"Активно":"Неактивно")+" · версия "+v.version+" · заказов "+v.jobs+" · по каналам "+v.used.join("/")+(v.configured===false?" · ключ webhook ещё не настроен":"");}catch(e){out.textContent=e.message;}});}})();`;
+
+// Single source of asset bytes for the HTTP responses and both deploy verification paths.
+import {HTML as base,CSS,JS as baseJS} from "./ui.mjs";
+export {CSS};
+export const HTML=base.replace('<div id="coreorders"',GRANT_HTML+'<div id="coreorders"');
+export const JS=baseJS+";"+GRANT_JS;

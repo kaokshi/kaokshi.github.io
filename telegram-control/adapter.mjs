@@ -23,6 +23,11 @@ export async function previewJob(storage,id,now,validateJob,stages){
   if((await tx.get("ops:state"))?.stopped===true)return {status:409,body:{error:"emergency_paused"}};
   const key="production:job:"+id,job=await tx.get(key);
   if(!job)return {status:404,body:{error:"job_missing"}};
+  // Private delegated jobs require this independent owner preview before normal intake.
+  if(job.origin==="dot-delegated"&&!job.preview){
+   const grant=await tx.get("dot:grant");
+   if(grant?.state!=="active"||grant.version!==job.delegation?.version||!Number.isFinite(grant.until)||now>=grant.until)return {status:409,body:{error:"delegation_inactive"}};
+  }
   if(job.status!=="blocked_prelaunch"||job.executed||job.publicationAuthorized)return {status:409,body:{error:"job_not_previewable"}};
   const plan=buildDryRun(job,validateJob,stages);
   if(!plan)return {status:409,body:{error:"invalid_or_paused_channel"}};

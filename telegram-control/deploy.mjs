@@ -4,7 +4,7 @@ import {readFile} from "node:fs/promises";
 import {createHash,createHmac} from "node:crypto";
 import {buildSnapshot,snapshotBindings} from "./snapshot.mjs";
 import {activeDeployment,latestVersion,readBridgeProbe,verifyDeployedAssets,rollbackBody} from "./deploy-guard.mjs";
-import {HTML,CSS,JS} from "./ui.mjs";
+import {HTML,CSS,JS} from "./dot-orders-ui.mjs";
 import {compareChatBalances} from "./account.mjs";
 import {applyApprovedModels} from "./model-cutover.mjs";
 const SCRIPT="zen-editorial-control";
@@ -139,7 +139,7 @@ async function main(){
  const form=new FormData();
  form.set("metadata",new Blob([JSON.stringify({main_module:"entry.mjs",compatibility_date:"2026-11-24",bindings,...migrations,observability:{enabled:false}})],{type:"application/json"}));
  form.set("worker.mjs",new Blob([code],{type:"application/javascript+module"}),"worker.mjs");
- for(const module of ["entry.mjs","miniapp.mjs","ui.mjs","solar.mjs","ui-models.mjs","snapshot.mjs","journal.mjs","core.mjs","editorial-channels.mjs","developer.mjs","agent.mjs","agent-settings.mjs","model-settings.mjs","model-prices.mjs","settings-sync.mjs","production.mjs","budget.mjs","ops.mjs","adapter.mjs","intake.mjs","receipt.mjs","memory.mjs","notifications.mjs","diagnostics.mjs","recovery.mjs","account.mjs","release.mjs","probe.mjs","stage-intent.mjs","studio-analytics.mjs","studio-auth.mjs","studio-channels.mjs","claudy-adapter.mjs","claudy-monitor.mjs","claudy-preflight.mjs","claudy-role-keys.mjs","claudy-admission.mjs","claudy-coordinator.mjs","claudy-agent-preview.mjs","claudy-chat.mjs"]){
+ for(const module of ["entry.mjs","miniapp.mjs","dot-orders.mjs","dot-orders-ui.mjs","ui.mjs","solar.mjs","ui-models.mjs","snapshot.mjs","journal.mjs","core.mjs","editorial-channels.mjs","developer.mjs","agent.mjs","agent-settings.mjs","model-settings.mjs","model-prices.mjs","settings-sync.mjs","production.mjs","budget.mjs","ops.mjs","adapter.mjs","intake.mjs","receipt.mjs","memory.mjs","notifications.mjs","diagnostics.mjs","recovery.mjs","account.mjs","release.mjs","probe.mjs","stage-intent.mjs","studio-analytics.mjs","studio-auth.mjs","studio-channels.mjs","claudy-adapter.mjs","claudy-monitor.mjs","claudy-preflight.mjs","claudy-role-keys.mjs","claudy-admission.mjs","claudy-coordinator.mjs","claudy-agent-preview.mjs","claudy-chat.mjs"]){
   const source=await readFile(new URL("./"+module,import.meta.url),"utf8");
   form.set(module,new Blob([source],{type:"application/javascript+module"}),module);
  }

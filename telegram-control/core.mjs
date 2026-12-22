@@ -3,6 +3,7 @@ import {opsState,opsView,updateOps,notifyTimer} from "./ops.mjs";
 import {readBudget,writeBudget,ownerBudgetView,initialBudget} from "./budget.mjs";
 import {readClaudyStatus,balanceMovement} from "./claudy-monitor.mjs";
 import {claudyRoleKey} from "./claudy-role-keys.mjs";
+import {admit,ownerGrant,validSecret} from "./dot-orders.mjs";
 import {saveJob,jobsView,cancelJob,productionReadiness,validateJob,STAGES} from "./production.mjs";
 import {previewJob} from "./adapter.mjs";
 import {intakeView,controlView,queueView,accountView} from "./intake.mjs";
@@ -147,6 +148,8 @@ export class CoreHandler {
   }
   if(request.method!=="POST")return new Response("Not found",{status:404});
   const d=await request.json();
+  if(url.pathname==="/core/dot-grant")return ownerGrant(this.storage,d,now,validSecret(this.env.DOT_ORDER_GITHUB_WEBHOOK_SECRET));
+  if(url.pathname==="/core/dot-inbox")return admit(this.storage,d,now);
   if(url.pathname==="/core/developer/action"){const result=await developerAction(this.storage,d,now);return Response.json(result,{status:result.status??200});}
   if(url.pathname=="/core/models/settings"){await refreshCatalogue(this.storage,this.env,defaultCatalogue().map(m=>m.id),now);
    // The owner changes the requested model policy; existing orders keep their own pin.
