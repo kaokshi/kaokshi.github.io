@@ -46,6 +46,8 @@ jobs:
         with:
           node-version: '22'
       - name: Offline authorization tests
+        env:
+          PYTHONPATH: ${{ github.workspace }}
         run: node --test ./*.test.mjs
       - name: Preflight or explicitly update existing Worker
         env:
