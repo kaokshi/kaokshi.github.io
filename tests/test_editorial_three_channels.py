@@ -160,6 +160,11 @@ class Fixture:
             settings = mixed_settings(providers=providers, models=self.models, reasoning=reasoning)
         job = {"id": JOB, "mode": "autonomous", "editorialSettings": settings,
                "plan": {"items": [{"channel": ch, "count": 1} for ch in CHANNELS], "day": None, "instructions": ""}}
+        # Original synthetic owner intent, independent of the serialized executor ledger.
+        self.owner_envelope = {"schema": "zen-core/intake-v1", "mode": "intents_only",
+                               "executionEnabled": False, "publicationAuthorized": False, "rssEnabled": False,
+                               "intent": {k: job[k] for k in ("id", "plan", "mode")} | {"releaseAt": None},
+                               "editorialSettings": settings}
         self.cloud.access(lambda c: c.submit(job), change=True)
         self.store.data["sources/science.json"] = json.dumps([
             {"title": TITLES["science"], "angle": "Вымышленная линза.", "sources": SCIENCE}]).encode()
