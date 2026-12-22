@@ -33,7 +33,7 @@ from .editorial_http import Blocked, ProviderError, request
 from .editorial_length import active_policy
 from .editorial_plan_contract import (ASSIGNMENT_MAX, STYLE_MAX, SUBJECT_MAX, BRIEF_MAX, FIX_MAX,
                                       checkpoint_record, has_request_marker)
-from . import editorial_review
+from . import editorial_review, editorial_science_source_contract as sci_context
 from .editorial_review import (
     RULES, STRICT_RULES, rules as policy_rules, strict_rules as policy_strict_rules, canonical, fact_evidence, grammar, parse_article, source_context, sources,
     structural_checks,
@@ -3310,6 +3310,7 @@ def evaluate_channel(channel, spend, save, report, index, path, catalogue, prior
     scoped_marker_recovery = getattr(checkpoints, "article", None) == RECOVERY_ARTICLE
     marker_cleanup = bool(not resume and pin_contract(checkpoints, active_policy()))
     name = CHANNELS[channel]
+    science_context = not resume and sci_context.pinned(checkpoints, channel)
     reader_headings = 0 if resume else pinned_reader_heading_contract(checkpoints)
     science_templates = (pinned_science_templates(checkpoints)
                          if channel in SCIENCE_CHANNELS and not resume else None)
@@ -3419,6 +3420,8 @@ def evaluate_channel(channel, spend, save, report, index, path, catalogue, prior
             else:
                 pinned = checkpoint_record(frozen, "cinema_review_options_invalid", kind=list)
                 film_options = checked_film_options(pinned, film_options)
+    if science_context:
+        mode += " Подготовь план письменной статьи для читателя. Не заказывай сценарий видео, хронометраж, кадры или реплики."
     if channel in SCIENCE_CHANNELS and not resume:
         catalogue = science_plan_options(channel, catalogue, history_titles, queued=bool(checkpoints))
     options = json.dumps([{"title": row["title"], "angle": row["angle"]} for row in catalogue],
@@ -3517,6 +3520,12 @@ def evaluate_channel(channel, spend, save, report, index, path, catalogue, prior
             raise UnsafeToTest("science_primary_sources_unavailable")
         if not checkpoints and not editorial_review.distinct_science_bodies(records):
             raise UnsafeToTest("science_distinct_sources_unconfirmed")
+    science_context = science_context and sci_context.is_profile(records)
+    if science_context:
+        records = sci_context.views(records)
+    def scoped_facts(text, audit, records, version=None):
+        base = fact_evidence if version is None else partial(editorial_review.fact_evidence_for_version, version)
+        return sci_context.fact_review(base, text, audit, records) if science_context else base(text, audit, records)
     if checkpoints:
         checkpoints.pass_stage("plan")
     evidence = ("\n\n".join(f"S{i} {row['url']}\n{row['text'][:editorial_review.CINEMA_WRITER_EXCERPT]}"
@@ -3527,6 +3536,10 @@ def evaluate_channel(channel, spend, save, report, index, path, catalogue, prior
     facts = ("Подтверждай утверждения только предоставленными первичными материалами. "
              "Не вставляй URL в текст и не добавляй непроверяемых чисел.\n" + evidence
              if records else "Поддерживай рамку художественного вымысла.")
+    if science_context:
+        facts += ("\nПри расхождении источников не выбирай число наугад. Различай солнечные и звёздные сутки, "
+                  "сопоставляй одинаковые единицы и точно указывай, какая величина к чему относится. "
+                  "Если источники не подкрепляют точное число, откажись от него; не отказывайся от главного объяснения.")
     if cinema_source_contract:
         facts = ("Для событий фильма используй данные предоставленных студийных материалов и проверяемые "
                  "описания сцен в редакционных источниках. Не заимствуй их оценки и формулировки. "
@@ -3802,8 +3815,8 @@ def evaluate_channel(channel, spend, save, report, index, path, catalogue, prior
             verify_base = len(bases) > 1 or (len(versions) > 1 and matches is not None)
             for base, version in product(bases, versions):
                 text, story, _, findings = base
-                _, replay_facts = (editorial_review.fact_evidence_for_version(
-                    version, canonical(story), audit, records) if records else ([], []))
+                _, replay_facts = (scoped_facts(
+                    canonical(story), audit, records, version) if records else ([], []))
                 prompt = ("Исправь только обнаруженные проблемы. Сохрани подтверждённые факты. "
                           + (EDITORIAL_PATCH_INSTRUCTION if patch_contract else "Верни всю статью. ")
                           + f"{correction_rules}\n{facts}\n"
@@ -3867,8 +3880,8 @@ def evaluate_channel(channel, spend, save, report, index, path, catalogue, prior
             if not isinstance(fresh_issues, list) or any(not isinstance(x, str) for x in fresh_issues):
                 raise UnsafeToTest("text_audit_invalid")
             latest_issues = fresh_issues
-            _, fresh_facts = (editorial_review.fact_evidence_for_version(
-                version, canonical(candidate), fresh, records) if records else ([], []))
+            _, fresh_facts = (scoped_facts(
+                canonical(candidate), fresh, records, version) if records else ([], []))
             save(f"{channel}/audit-correction-{edit_attempts}-qa.json", json_bytes({
                 **candidate_checks, "issues": fresh_issues, "fact_issues": fresh_facts}))
             # Retain a passing paid candidate for current QA. Historical replay
@@ -3878,7 +3891,7 @@ def evaluate_channel(channel, spend, save, report, index, path, catalogue, prior
                 pinned_replay = replay_candidate
             cleared = legends_clear_verdict(channel, fresh_issues)
             if (paid and not selection and not prose_locked and (not fresh_issues or cleared)
-                    and (not records or not fact_evidence(canonical(candidate), fresh, records)[1])):
+                    and (not records or not scoped_facts(canonical(candidate), fresh, records)[1])):
                 passing_replay = replay_candidate
             # Reconstruct later paid prompts against the historical version.
             # A fresh clean recheck can finish immediately, even after one real issue.
@@ -3892,7 +3905,7 @@ def evaluate_channel(channel, spend, save, report, index, path, catalogue, prior
                 checks["text_changed"] = digest(draft) != digest(revised)
         if selection and pinned_replay is None:
             raise UnsafeToTest("editorial_selection_checkpoint_invalid")
-        if pinned_replay is None and passing_replay is not None and (issues or (records and fact_evidence(
+        if pinned_replay is None and passing_replay is not None and (issues or (records and scoped_facts(
                 canonical(article), audit, records)[1])):
             pinned_replay = passing_replay
         if pinned_replay is not None:
@@ -3901,7 +3914,7 @@ def evaluate_channel(channel, spend, save, report, index, path, catalogue, prior
             checks["grammar"] = grammar(canonical(article))
             checks["edited_from_sha256"] = digest(draft)
             checks["text_changed"] = digest(draft) != digest(revised)
-    claims, fact_issues = fact_evidence(canonical(article), audit, records) if records else ([], [])
+    claims, fact_issues = scoped_facts(canonical(article), audit, records) if records else ([], [])
     acceptance = issues == audit.get("issues") and legends_clear_verdict(channel, issues)
     checks.update(editorial_issues=[] if acceptance else issues,
                   editorial_verdict=issues[0] if acceptance else None,
