@@ -102,4 +102,72 @@ class Cases(unittest.TestCase):
         t=ast.parse(Path(__file__).with_name("screen.py").read_text())
         names=[z.func.attr for z in ast.walk(t) if isinstance(z,ast.Call) and isinstance(z.func,ast.Attribute)]
         self.assertEqual(names.count("write"),1); self.assertNotIn("dispatch",names); self.assertNotIn("submit",names)
+class Diagnoses(unittest.TestCase):
+    def test_scaled_zero_in_unsettled_hold_uses_exact_storage_arithmetic(self):
+        import sqlite3
+        from types import SimpleNamespace
+        from contextlib import closing
+        with closing(sqlite3.connect(":memory:")) as db:
+            db.executescript("CREATE TABLE spend(id TEXT,main TEXT,reserve TEXT,actual TEXT); CREATE TABLE bounded_uncertain_charges(request TEXT);")
+            bound=D("2.12345678901234567"); main=min(bound,D("100")); reserve=bound-main
+            self.assertEqual(str(reserve),"0E-17")
+            db.execute("INSERT INTO spend VALUES ('fake',?,?,NULL)",(str(main),str(reserve)))
+            db.execute("INSERT INTO bounded_uncertain_charges VALUES ('fake')")
+            self.assertEqual(s.aggregate_holds(SimpleNamespace(db=db)),(1,1,bound))
+            self.assertEqual(db.total_changes,2)
+    def test_boundary_does_not_relax_ordinary_nonzero_or_provider_fields(self):
+        for value in ("0E-7","0E-17","0E-28","0E-64"):
+            self.assertEqual(s.exact(value),D("0"))
+        for value in ("-0E-17","0e-17","0E-0007","0E+7","0E-65","1E-17","1e3","NaN"," 0E-17",0,None):
+            with self.subTest(value=value),self.assertRaises(s.Blocked): s.exact(value)
+        with self.assertRaises(s.Blocked): s.provider_amount("0E-17")
+    def assert_code(self,call,label):
+        def execute(env): call()
+        buf=io.StringIO()
+        with patch.object(s,"live",execute),redirect_stdout(buf),redirect_stderr(buf): self.assertEqual(s.cli(),1)
+        self.assertEqual(buf.getvalue(),"private_funding_receipt=not_confirmed\nprivate_funding_stage="+label+"\n")
+    def test_private_provider_error_cannot_enter_logs(self):
+        for path,expected in [("key","provider_key"),("credits","provider_credits")]:
+            with self.subTest(path=path):
+                class Bad(Opener):
+                    def open(self,req,timeout):
+                        if req.full_url.endswith("/"+path):
+                            print("private-test-token; balance=999; fake@example.invalid")
+                            raise RuntimeError("private-test-token\n::notice::arbitrary")
+                        return super().open(req,timeout)
+                obj=Store();self.assert_code(lambda:run(obj,opener=Bad()),expected);self.assertEqual(obj.writes,[])
+    def test_wrong_public_label_never_exposes_untrusted_detail(self):
+        def bad(env): raise s.StageFailure("private-test-token\n::notice::arbitrary")
+        buf=io.StringIO()
+        with patch.object(s,"live",bad),redirect_stdout(buf),redirect_stderr(buf):self.assertEqual(s.cli(),1)
+        self.assertEqual(buf.getvalue(),"private_funding_receipt=not_confirmed\n")
+    def test_distinguishes_control_read_contract_hold_and_destination(self):
+        def badctrl(cmd): raise ValueError("private-test-url")
+        def wrong_status(cmd): return badctrl(cmd) if cmd=="get_status" else control(cmd)
+        def invalid(cmd):
+            data=control(cmd)
+            if cmd=="get_budget": data["budget"]["rollingRemainingRub"]="1E-20"
+            return data
+        for f,stage_name in [(lambda o:run(o,ctrl=badctrl),"budget_read"),
+                             (lambda o:run(o,ctrl=wrong_status),"status_read"),
+                             (lambda o:run(o,ctrl=invalid),"budget_contract"),
+                             (lambda o:run(o,holds=(1,3,D(0))),"held_totals")]:
+            with self.subTest(stage_name=stage_name):
+                obj=Store();self.assert_code(lambda:f(obj),stage_name);self.assertEqual(obj.writes,[])
+        obj=Store();obj.verified_path=lambda p:"somewhere-else";self.assert_code(lambda:run(obj),"private_destination")
+    def test_distinguishes_failed_write_from_unverified_write(self):
+        class Reject(Store):
+            def write(self,*args):raise PermissionError("private-test-secret")
+        class Mismatch(Store):
+            def read(self,p):return (b"wrong",SHA) if p==s.PROOF and self.writes else super().read(p)
+        a=Reject();b=Mismatch();self.assert_code(lambda:run(a),"private_write");self.assert_code(lambda:run(b),"private_verify")
+        self.assertEqual(a.writes,[]);self.assertEqual(b.writes,[s.PROOF])
+    def test_scaled_zero_without_hold_is_not_a_release_and_does_not_increase_provider_funds(self):
+        def ctrl(k):
+            v=control(k)
+            if k=="get_budget":v["budget"]["mainRemainingRub"]="0E-17"
+            return v
+        r,obj=run(ctrl=ctrl);self.assertEqual(r["mainRemainingRub"],"0");self.assertFalse(r["approval"])
+        self.assertEqual(obj.writes,[s.PROOF]);self.assertEqual(D(r["availableAfterHoldsRub"]),D("9.12337887864764832"))
+
 if __name__=="__main__":unittest.main()
