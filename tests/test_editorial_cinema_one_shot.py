@@ -73,7 +73,7 @@ class Dispatch(unittest.TestCase):
             self.assertEqual(path,'/models');return {'data':[{'id':s.MODEL,'pricing':dict(self.rates),'pricing_units':dict.fromkeys(self.rates,'token')}]}
         self.assertEqual((path,body['model']),('/chat/completions',s.MODEL));self.sends.append(body)
         if self.failure=='ambiguous_provider':raise OSError('POST uncertainty')
-        options['on_generation_id']('rai-fixture-002')
+        if self.failure!='no_generation_header':options['on_generation_id']('rai-fixture-002')
         return {'model':s.MODEL,'usage':{'cost':'0.12'},'choices':[]}
     def invoke(self,env=ENV):
         return s.run(env,live=self.store,frozen=lambda r:self.snapshot,meter=lambda _:self.meter,
@@ -106,6 +106,13 @@ class Dispatch(unittest.TestCase):
         self.store.data[s.STATE]=self.snapshot.data[s.STATE]
         with self.assertRaises(CoreBlocked):self.invoke()
         self.assertEqual(len(self.sends),1);self.assertEqual(len(self.events),1)
+    def test_no_attested_generation_keeps_reservation_open_and_cannot_retry(self):
+        self.failure='no_generation_header'
+        with self.assertRaisesRegex(CoreBlocked,'revision_receipt_unverified'):self.invoke()
+        self.assertIsNone(self.cloud.access(lambda c:c.checked_spend(OP)['actual']))
+        with self.assertRaises(CoreBlocked):self.invoke()
+        self.assertEqual(len(self.sends),1);self.assertEqual([x[0] for x in self.events],['claim'])
+        self.assertFalse(any('/revisions/' in f for f in self.store.data))
     def test_bad_reply_does_not_create_candidate_or_repeat(self):
         self.failure='bad_intro'
         with self.assertRaises(CoreBlocked):self.invoke()

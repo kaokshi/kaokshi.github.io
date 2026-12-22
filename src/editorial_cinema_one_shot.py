@@ -16,7 +16,7 @@ from . import editorial_cinema_scoped_receipt as cinema
 from .editorial_blocked_revision import prepare_basis
 from .editorial_memory import digest
 from .editorial_routerai import call
-from .editorial_routerai_receipts import recorded_cost, reply_proof, decode_evidence
+from .editorial_routerai_receipts import recorded_cost, reply_proof, decode_evidence, verified_reply
 from .editorial_routerai_two_articles import json_bytes
 from .editorial_zen_chat_mailbox import read_data
 from .editorial_zen_cloud import CloudCore, GitHubStore, STATE, blob_sha
@@ -150,10 +150,15 @@ def run(env, *, live, frozen, meter, control, account, budget, token, router=cal
     proof=reply_proof(op,MODEL,fp,answer,generation)
     response=json.dumps({'fingerprint':fp,'answer':answer,'transport_seconds':round(monotonic()-started,3),**proof},
                         ensure_ascii=False,default=str).encode();live.immutable(name+'.json',response)
-    paid=amount(recorded_cost(response,answer['usage'])); cloud.access(lambda c:c.settle(op,paid),change=True)
-    account('close',job,op,'settled');require(0<paid<=bound<=CAP,'provider_overrun');require(generation is not None)
+    # No confirmed generation header or no authenticated matching saved receipt:
+    # never convert the pending charge to an actual amount or close the account.
+    # Preserve the returned body for reconciliation; never make another POST.
     real, gen=live.read(name+'.json')[0],live.read(name+'.generation.json')[0]
-    require(real==response and decode_evidence(gen)['generationId']==generation)
+    require(generation is not None and real==response and type(gen) is bytes
+            and verified_reply(decode_evidence(real),gen,op,MODEL,fp)
+            and decode_evidence(gen)['generationId']==generation,'revision_receipt_unverified')
+    paid=amount(recorded_cost(real,answer['usage'])); cloud.access(lambda c:c.settle(op,paid),change=True)
+    account('close',job,op,'settled');require(0<paid<=bound<=CAP,'provider_overrun')
     settled=cloud.access(lambda c:dict(c.checked_spend(op)))
     candidate=cinema.verify_candidate(read_at,b,MODEL,reply=real,generation=gen,charge=settled,max_rub=bound)
     original=read_at(ref,prefix+'cinema/deepseek-edited.md')[0]
@@ -179,7 +184,7 @@ def cli():
                'unbounded_charge','insufficient_provider_room','insufficient_day_room','resume_ledger_changed',
                'revision_already_claimed','owner_dispatch_required','blocked_revision_basis_unverified',
                'control_blocked','control_mode_changed','account_claim_rejected','account_gate_unavailable',
-               'provider_overrun','actual_exceeds_reservation','cinema_scoped_revision_receipt_or_reply_invalid',
+               'provider_overrun','revision_receipt_unverified','actual_exceeds_reservation','cinema_scoped_revision_receipt_or_reply_invalid',
                'cinema_scoped_revision_candidate_blocked'}
         reason=str(exc) if type(exc) is CoreBlocked and str(exc) in known else 'revision_unconfirmed'
         print('Private intro revision stopped: '+reason+'. No automatic retry.');return 1
