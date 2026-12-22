@@ -16,6 +16,7 @@ sys.path.insert(0, str(__import__("pathlib").Path(__file__).resolve().parents[1]
 
 from src.editorial_rss_preflight import PreflightBlocked, inspect_private
 from src.editorial_zen_cloud import GitHubStore
+from src.editorial_legends_reuse import inspect_legend_reuse, ReuseBlocked
 
 ARTICLE_RE = r"agent:[a-f0-9-]{36}/(?:science|legends|cinema)/[1-9]"
 SHA_RE = r"[0-9a-f]{64}"
@@ -49,6 +50,8 @@ def main(argv=None):
                         help="Article identifier, e.g. agent:<uuid>/science/1")
     parser.add_argument("--quality", required=True,
                         help="SHA-256 of the exact private QA report file to check")
+    parser.add_argument("--legends-reuse", action="store_true",
+                        help="Only audit unpublished legends gallery metadata; never authorize reuse or publication")
     args = parser.parse_args(argv)
     article, quality = args.article.strip(), args.quality.strip()
     if not re.fullmatch(ARTICLE_RE, article) or not re.fullmatch(SHA_RE, quality):
@@ -56,8 +59,12 @@ def main(argv=None):
         return 1
     store = GitHubStore(os.environ.get("EDITORIAL_PRIVATE_TOKEN"))
     try:
+        if args.legends_reuse:
+            triage = inspect_legend_reuse(store, article, quality)
+            print(json.dumps(triage, sort_keys=True), flush=True)
+            return 1 if triage["findings"] else 0
         result = inspect_private(store, article, quality)
-    except PreflightBlocked as exc:
+    except (PreflightBlocked, ReuseBlocked) as exc:
         print("RSS_PREFLIGHT_BLOCKED_" + str(exc), flush=True)
         return 1
     except Exception:

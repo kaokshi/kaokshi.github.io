@@ -1907,6 +1907,7 @@ class Session:
             section = row.get("section")
             if type(section) is not int or section != max(1, slot):
                 raise CoreBlocked("accepted_image_section_invalid")
+        return legacy
 
     def image(self, slot, path):
         name = f"accepted/{slot}.json"
@@ -1931,7 +1932,17 @@ class Session:
         if prior is None:
             raise CoreBlocked("accepted_image_manifest_missing")
         row = checkpoint_record(prior, "accepted_image_immutable")
-        self._verify_image_row(slot, row, self.registered_images[slot])
+        legacy = self._verify_image_row(slot, row, self.registered_images[slot])
+        if self.channel == "legends" and legacy and not recovering:
+            # Old registrations pin pixels but not the scene/rights/credit metadata.
+            # Both saved copies must agree before the old marker is reused for
+            # another paid stage. Agreement is not itself a license grant.
+            sidecar = self.read(f"legends/images/image-{slot:02d}.json")
+            if sidecar is None:
+                raise CoreBlocked("accepted_image_manifest_missing")
+            other = checkpoint_record(sidecar, "accepted_image_immutable")
+            if metadata_sha256(row) != metadata_sha256(other):
+                raise CoreBlocked("accepted_image_immutable")
         raw = self.read(f"{self.channel}/images/{row['file']}")
         if raw is None or digest(raw) != row["sha256"]:
             raise CoreBlocked("accepted_image_integrity_failed")
@@ -2265,7 +2276,7 @@ def main():
             if not args.stage or not args.reason:
                 raise CoreBlocked("release_arguments_required")
             result = core.access(lambda c: release_blocked_stage(
-                c, args.value, args.stage, args.reason, confirm=args.confirm), change=True)
+                c, args.value, args.stage, args.reason, confirm=args.confirm, store=core.store), change=True)
             print(json.dumps(result, ensure_ascii=False))
             return 0
         elif args.command == "advance":

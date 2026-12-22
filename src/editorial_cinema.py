@@ -483,6 +483,17 @@ _EDITION_YEAR = re.compile(rf"\(\s*{_EDITION_DATE}\s*\)|\[\s*{_EDITION_DATE}\s*\
 _PART_NUMBER = re.compile(r"[0-9]{1,3}|ii|iii|iv|vi{0,3}|ix|xi{0,3}")
 _PART_LABEL = re.compile(r"part|chapter|episode|vol(?:ume)?|часть|глава|эпизод|том")
 
+# Restrict written ordinals and ambiguous "I" to explicit consecutive
+# installment labels before a parenthesized release year. A sentence break
+# or metadata separator before the label must not disqualify an earlier title.
+_LABELLED_INSTALLMENT = re.compile(
+    r"(?<=\w)(?:[ \t]*[:\-–—][ \t]*|[ \t]+)"
+    r"(?:part|chapter|episode|vol(?:ume)?|часть|глава|эпизод|том)[ \t]+"
+    r"(?:i|one|two|three|four|five|six|seven|eight|nine|ten|"
+    r"перв(?:ый|ая)|втор(?:ой|ая)|трет(?:ий|ья)|четв[её]рт(?:ый|ая))$",
+    re.I,
+)
+
 
 def _conflicting_editions(text, year):
     """Word ends belonging to another explicit edition, not an entire review."""
@@ -504,6 +515,8 @@ def _conflicting_editions(text, year):
             blocked.add(end - 1)
             if len(words) > 1 and _PART_LABEL.fullmatch(words[-2]):
                 blocked.add(end - 2)
+        elif len(words) >= 3 and _PART_LABEL.fullmatch(words[-2]) and _LABELLED_INSTALLMENT.search(prefix):
+            blocked.add(end - 2)
     return blocked
 
 

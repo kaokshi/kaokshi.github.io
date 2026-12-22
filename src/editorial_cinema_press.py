@@ -461,6 +461,15 @@ def _disney_carousel_records(body, visible):
     return result
 
 
+def _disney_frame_key(url):
+    # Canonical Disney image plus an optional documented region is the same
+    # photograph. Keep its actual URL intact for fetch/hashing/provenance.
+    # Do not extend this equivalence to unknown CDN queries or other origins.
+    if DISNEY_FRAME_URL.fullmatch(url):
+        return ("disney_original", url.partition("?")[0])
+    return url
+
+
 def parse_gallery(html, *, pending_labels=None):
     """Film title, copyright year (if stated) and landscape film stills of a gallery page."""
     visible = _visible_markup(html)
@@ -481,7 +490,15 @@ def parse_gallery(html, *, pending_labels=None):
             src, alt = map(unescape, image.groups())
             slides.append((ident, unescape(caption), src, alt, False))
     linked = _disney_carousel_records(html, visible)
-    keys = {asset: ("disney_asset", ident) for ident, _, asset, _ in linked}
+    # Carousel IDs validated against original filenames can also identify
+    # legacy-form slides showing a different crop of the same original.
+    keys = {_disney_frame_key(asset): ("disney_asset", ident) for ident, _, asset, _ in linked}
+
+    def key_for(src):
+        base = _disney_frame_key(src)
+        return keys.get(base, base)
+
+    labels_by_key = {}
     for ident, caption, asset, alt in linked:
         years.update(int(y) for y in re.findall(r"©\s*((?:19|20)\d{2})", caption))
         slides.append((ident, caption, asset, alt, True))
@@ -492,12 +509,11 @@ def parse_gallery(html, *, pending_labels=None):
     year = next(iter(years), None)
     stills, disputed = [], set()
     for ident, caption, src, alt, carousel in slides:
-        key = keys.get(src, src)
+        key = key_for(src)
         name = urlsplit(src).path.rsplit("/", 1)[-1]
         if (NOT_STILL.search(" ".join((caption, alt, name))) or not press_scene_candidate(src, caption, alt)
                 or not still_title_consistent(title, caption, year) or not still_title_consistent(title, alt, year)
-                or name.lower().endswith(".png")
-                or not landscape(src)):
+                or name.lower().endswith(".png")):
             disputed.add(key)
             continue
         if carousel:
@@ -511,10 +527,24 @@ def parse_gallery(html, *, pending_labels=None):
                 continue
         if year is None and pending_labels is not None:
             # Keep every unabridged label, not just the last duplicate.
-            pending_labels.setdefault(src, []).extend((caption, alt))
+            labels_by_key.setdefault(key, []).extend((caption, alt))
+        if not landscape(src):
+            # Preserve the existing strict numbered-carousel behavior. On
+            # legacy slides, a portrait crop alone is not evidence against a
+            # different (landscape) crop; both still need consistent labels.
+            if isinstance(key, tuple) and key[0] == "disney_asset":
+                disputed.add(key)
+            continue
         stills.append({"id": ident, "asset_url": src, "scene": (caption.split(" | ")[0].strip() or alt)[:300]})
-    unique = list({keys.get(row["asset_url"], row["asset_url"]): row for row in stills
-                   if keys.get(row["asset_url"], row["asset_url"]) not in disputed}.values())
+    seen = {}
+    for row in stills:
+        key = key_for(row["asset_url"])
+        if key not in disputed:
+            seen.setdefault(key, row)
+    unique = list(seen.values())
+    if year is None and pending_labels is not None:
+        for key, row in seen.items():
+            pending_labels[row["asset_url"]] = labels_by_key[key]
     if len(unique) < 7:
         return None
     return {"original_title": title, "year": year, "stills": unique}

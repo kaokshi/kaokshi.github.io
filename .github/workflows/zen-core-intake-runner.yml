@@ -17,6 +17,10 @@ on:
         description: 'Optional subset of the approved order, e.g. cinema/1,legends/2,science/1.'
         type: string
         default: ''
+      private_pack_only:
+        description: 'Optional: this exact owner-confirmed article subset stays private. No automatic Telegram documents for this pilot run.'
+        type: boolean
+        default: false
       pilot_channel:
         description: Restrict the pilot to one channel; all retains the existing behavior.
         type: choice
@@ -133,6 +137,7 @@ jobs:
           ZEN_CORE_RELEASE: ${{ github.ref == 'refs/heads/main' && inputs.pilot_job != '' && inputs.release_stages || '' }}
           ZEN_CORE_RESUME_LEDGER_REVISION: ${{ github.ref == 'refs/heads/main' && inputs.resume_ledger_revision || '' }}
           OMP_NUM_THREADS: '2'
+          ZEN_CORE_PACK_ONLY: ${{ github.ref == 'refs/heads/main' && inputs.private_pack_only && 'true' || 'false' }}
           ZEN_CORE_TELEGRAM_DOCX_JOB: ${{ github.ref == 'refs/heads/main' && vars.ZEN_CORE_TELEGRAM_DOCX_JOB || '' }}
           TELEGRAM_BOT_TOKEN: ${{ github.ref == 'refs/heads/main' && secrets.TELEGRAM_BOT_TOKEN || '' }}
           TELEGRAM_OWNER_ID: ${{ github.ref == 'refs/heads/main' && secrets.TELEGRAM_OWNER_ID || '' }}

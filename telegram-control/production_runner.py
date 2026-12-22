@@ -48,7 +48,7 @@ def accept_cycle(core, endpoint, secret, production, *, consume=partial(drain, e
     return result
 
 
-def recover_recorded_response(core, account, lane=None):
+def recover_recorded_response(core, account, lane=None, *, job_scope=None, article_scope=None):
     state = account("status")
     hold = state.get("production") if lane is None else (state.get("productionLanes") or {}).get(lane)
     if not hold:
@@ -63,6 +63,9 @@ def recover_recorded_response(core, account, lane=None):
     article, stage = op.rsplit("/", 1)
     if article.split("/")[0] != hold.get("id"):
         raise CoreBlocked("account_hold_invalid")
+    if (job_scope is not None and hold.get("id") != job_scope
+            or article_scope is not None and article not in article_scope):
+        raise CoreBlocked("account_hold_outside_pilot_scope")
     prefix = "articles/" + digest(article) + "/requests/" + stage
     raw, _ = core.store.read(prefix + ".json")
     if raw is None:
@@ -122,7 +125,7 @@ def _save_dispatch_position(store, key, article, revision):
 
 def dispatch_cycle(core, endpoint, secret, token, *, guard, account, job_scope=None,
                    advance=dispatch_one, deliver=push_receipt, executor=execute, per_cycle=2, channel=None, article_scope=None):
-    recover_recorded_response(core, account, channel)
+    recover_recorded_response(core, account, channel, job_scope=job_scope, article_scope=article_scope)
     jobs = core.access(lambda c: c.snapshot())["jobs"]
     candidates = sorted(a["id"] for j in jobs if not job_scope or j["id"] == job_scope for a in j["articles"]
                         if any(s["status"] != "passed" for s in a["stages"])
@@ -238,7 +241,7 @@ def owner_releases(core, raw, job_scope, channel=None, article_scope=None):
         article = f"{job_scope}/{match[1]}/{match[2]}"
         if article_scope is not None and article not in article_scope:
             raise CoreBlocked("release_outside_pilot_scope")
-        result = core.access(lambda c: release_blocked_stage(c, article, match[3], match[4], confirm=True), change=True)
+        result = core.access(lambda c: release_blocked_stage(c, article, match[3], match[4], confirm=True, store=core.store), change=True)
         done.append({"article": article.split("/", 1)[1], "stage": result["stage"],
                      "releasedReason": result["releasedReason"]})
     return done
@@ -318,7 +321,7 @@ def chat_cinema_releases(core, raw, revision, job_scope, channel, article_scope,
                 result = release_recovery(core.store, c, article)
             elif channel == "science":
                 from src.editorial_zen_recovery import release_archived_science_visual
-                result = release_archived_science_visual(c, article)
+                result = release_archived_science_visual(c, article, store=core.store)
             else:
                 result = (release_paid_legends_visual(core.store, c, article) if visual_replay else
                           release_paid_legends_plan(core.store, c, article) if channel == "legends" else
@@ -410,6 +413,12 @@ def main():
             or snapshot["executionEnabled"] is not production):
         raise CoreBlocked("execution_gate_mismatch")
     settings_only = os.getenv("ZEN_CORE_SETTINGS_ONLY") == "true"
+    pack_only = os.getenv("ZEN_CORE_PACK_ONLY", "false")
+    if (pack_only not in ("true", "false")
+            or pack_only == "true" and (not production or settings_only
+                or not os.getenv("ZEN_CORE_PILOT_ARTICLES")
+                or not re.fullmatch(r"agent:[a-f0-9-]{36}", os.getenv("ZEN_CORE_PILOT_JOB", "")))):
+        raise CoreBlocked("pack_only_requires_scoped_pilot")
     if settings_only and (production or os.getenv("ZEN_CORE_PILOT_JOB")
                           or os.getenv("ZEN_CORE_PILOT_PASSES", "1") not in ("1", "auto")):
         raise CoreBlocked("settings_only_requires_execution_disabled")
@@ -426,47 +435,53 @@ def main():
     if production:
         # Owner daily budget from ZEN CONTROL, applied to every ledger access in this run.
         os.environ["ZEN_CORE_OWNER_MAIN_DAILY_RUB"] = owner_budget(endpoint, secret)
-    # Owner decision 2026-11-29: a pilot runs as three parallel channel jobs. Only the
-    # cinema (or unscoped) job accepts intents; each job dispatches its own channel.
+    # A named pilot must never collect or ACK unrelated orders. Import the
+    # exact owner-confirmed intent and obtain its Worker ACK on every launch:
+    # committing the local ledger is not proof the previous receipt arrived.
     channel = os.getenv("ZEN_CORE_CHANNEL", "") or None
     if channel not in (None, "cinema", "legends", "science"):
         raise CoreBlocked("invalid_runner_channel")
-    intake = (accept_cycle(core, endpoint, secret, production) if channel in (None, "cinema")
-              else {"delivered": 0})
     pilot = os.getenv("ZEN_CORE_PILOT_JOB", "")
+    if channel is not None and not pilot:
+        raise CoreBlocked("channel_requires_pilot_job")
     job = None
     if pilot:
         if not production or not re.fullmatch(r"agent:[a-f0-9-]{36}", pilot):
             raise CoreBlocked("invalid_production_pilot_job")
-        jobs = core.access(lambda c: c.snapshot())["jobs"]
-        job = next((job for job in jobs if job["id"] == pilot), None)
-        if job is None and channel in ("legends", "science"):
-            # A single-channel workflow has no cinema intake job. Fetch only the
-            # explicitly scoped confirmed intent; do not race the shared cursor.
+        # A concurrent lane can submit a newer report first. Re-read only the
+        # named intent after a conflict; this loop never calls a model or resets
+        # a stage, reservation, queue cursor or receipt. Stop if not confirmed.
+        for attempt in range(2):
             envelope = pull(endpoint, secret, pilot)
             core.access(lambda c: accept(c, envelope, pilot, production=True,
                                          enforce_future_models=True), change=True)
-            # The Worker keeps a confirmed order queued until it sees a receipt.
-            # Without this acknowledgement the accepted job would never leave
-            # the queue and no progress report would ever reach the owner.
-            receipt = core.access(lambda c: build_receipt(c, pilot, production=True))
-            push_receipt(endpoint, secret, receipt)
-            jobs = core.access(lambda c: c.snapshot())["jobs"]
-            job = next((job for job in jobs if job["id"] == pilot), None)
+            command = (envelope.get("stageIntent") or {}).get("id")
+            receipt = core.access(lambda c: build_receipt(c, pilot, production=True, command_id=command))
+            try:
+                push_receipt(endpoint, secret, receipt)
+                break
+            except HTTPError as exc:
+                if exc.code != 409 or attempt:
+                    raise
+        intake = {"delivered": 1}
+        jobs = core.access(lambda c: c.snapshot())["jobs"]
+        job = next((job for job in jobs if job["id"] == pilot), None)
         # The confirmed order can hold the three-channel pilot or the nine-article follow-up.
         counts = {row["channel"]: row["count"] for row in job["items"]} if job else {}
         if (job is None or not counts or set(counts) - {"cinema", "legends", "science"}
                 or any(type(n) is not int or not 1 <= n <= MAX_ARTICLES_PER_ORDER for n in counts.values())
                 or sum(counts.values()) > MAX_ARTICLES_PER_ORDER):
             raise CoreBlocked("confirmed_pilot_order_required")
+    else:
+        if os.getenv("ZEN_CORE_PILOT_ARTICLES", ""):
+            raise CoreBlocked("article_scope_requires_pilot_job")
+        intake = accept_cycle(core, endpoint, secret, production)
     scope = pilot_scope(job, os.getenv("ZEN_CORE_PILOT_ARTICLES", ""))
     if scope is not None:
         # A scoped pilot must respect both the current owner setting and its approval ceiling.
         approved_main = min(amount(os.environ["ZEN_CORE_OWNER_MAIN_DAILY_RUB"]), SCOPED_PILOT_MAIN_CEILING)
         os.environ["ZEN_CORE_OWNER_MAIN_DAILY_RUB"] = str(approved_main)
         print(json.dumps({"pilotMainDailyRub": str(approved_main), "pilotReserveDailyRub": "50"}), flush=True)
-    if channel is not None and not pilot:
-        raise CoreBlocked("channel_requires_pilot_job")
     waive = os.getenv("ZEN_CORE_WAIVE_LANE", "")
     if production and channel is not None and waive == channel:
         # Owner-confirmed write-off of this lane's single unsettled charge whose reply
@@ -494,7 +509,8 @@ def main():
         count = str(PILOT_AUTO_PASSES) if pilot else "1"
     if not re.fullmatch(r"[1-9]|[1-3][0-9]|40", count) or (count != "1" and not pilot):
         raise CoreBlocked("invalid_production_pilot_passes")
-    delivery_job = pilot or os.getenv("ZEN_CORE_TELEGRAM_DOCX_JOB", "")
+    # Default owner delivery is unchanged. Never suppress a scheduled or unscoped job.
+    delivery_job = "" if pack_only == "true" else (pilot or os.getenv("ZEN_CORE_TELEGRAM_DOCX_JOB", ""))
     documents = {"sent": 0, "unconfirmed": 0}
     # A pilot can revisit the same immutable output on every pass. Remember
     # only IDs within this invocation, never files, credentials or proof.
