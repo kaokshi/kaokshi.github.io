@@ -1,4 +1,6 @@
 export {ReviewJournal} from "./journal.mjs";
+import {authenticatedCommand} from "./dot-orders.mjs";
+import {coreStub} from "./core.mjs";
 import {miniApp} from "./miniapp.mjs";
 import {bridgeRequest} from "./intake.mjs";
 import {studioBridge} from "./studio-analytics.mjs";
@@ -68,6 +70,15 @@ export default {async scheduled(controller,env) {
  const r=await stub.fetch("https://core.internal/core/watchdog",{method:"POST",body:"{}"});
  if(!r.ok)throw Error("watchdog_failed");
 },async fetch(request,env) {
+ if(new URL(request.url).pathname==="/webhooks/dot-order"){
+  try{
+   const {response,cmd}=await authenticatedCommand(request,env.DOT_ORDER_GITHUB_WEBHOOK_SECRET);
+   if(response)return response;
+   const stub=coreStub(env);
+   if(!stub)return Response.json({error:"not_admitted"},{status:503});
+   return await stub.fetch("https://core.internal/core/dot-inbox",{method:"POST",body:JSON.stringify(cmd)});
+  }catch{return Response.json({error:"not_admitted"},{status:503,headers:{"Cache-Control":"no-store"}});}
+ }
  const studio=await studioBridge(request,env);if(studio)return studio;
  const bridge=await bridgeRequest(request,env);if(bridge)return bridge;
  const app=await miniApp(request,env,balanceValue);
