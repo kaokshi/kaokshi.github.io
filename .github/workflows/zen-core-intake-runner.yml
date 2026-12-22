@@ -14,13 +14,9 @@ on:
         type: string
         default: ''
       pilot_articles:
-        description: 'Optional subset of the approved order, e.g. cinema/1,legends/2,science/1.'
+        description: 'Approved subset: cinema/1,legends/2. Prefix with private: for private packaging without Telegram.'
         type: string
         default: ''
-      private_pack_only:
-        description: 'Optional: this exact owner-confirmed article subset stays private. No automatic Telegram documents for this pilot run.'
-        type: boolean
-        default: false
       pilot_channel:
         description: Restrict the pilot to one channel; all retains the existing behavior.
         type: choice
@@ -76,6 +72,7 @@ jobs:
         if: inputs.settings_only && (inputs.pilot_job != '' || inputs.pilot_articles != '' || (inputs.pilot_passes != '1' && inputs.pilot_passes != 'auto'))
         run: exit 1
       - name: Validate single-channel scope before production setup
+        id: pilot_scope
         env:
           CHANNEL: ${{ inputs.pilot_channel }}
           ARTICLES: ${{ inputs.pilot_articles }}
@@ -84,12 +81,30 @@ jobs:
           python - <<'PY'
           import os, re
           channel = os.environ.get('CHANNEL', '')
+          raw = os.environ.get('ARTICLES', '')
+          private = raw.startswith('private:')
+          if private:
+              raw = raw[len('private:'):]
+              if (os.environ.get('GITHUB_EVENT_NAME') != 'workflow_dispatch' or
+                      os.environ.get('GITHUB_REF') != 'refs/heads/main' or
+                      not re.fullmatch(r'agent:[a-f0-9-]{36}', os.environ.get('PILOT', ''))):
+                  raise SystemExit('private packaging requires a main manual pilot')
+              subset = raw.split(',')
+              if (not 1 <= len(subset) <= 9 or len(set(subset)) != len(subset) or
+                      any(not re.fullmatch(r'(?:science|cinema|legends)/[1-9]', a) for a in subset)):
+                  raise SystemExit('invalid private article scope')
           if channel not in ('', 'all', 'science', 'cinema', 'legends'):
               raise SystemExit('invalid pilot channel')
           if channel not in ('', 'all'):
-              articles = os.environ.get('ARTICLES', '').split(',')
+              articles = raw.split(',')
               if not os.environ.get('PILOT') or not 1 <= len(articles) <= 9 or len(set(articles)) != len(articles) or any(not re.fullmatch(channel + r'/[1-9]', a) for a in articles):
                   raise SystemExit('invalid single-channel pilot scope')
+          # Never copy untrusted free text into GITHUB_OUTPUT. An unprefixed
+          # legacy selector is passed through using the existing workflow input.
+          with open(os.environ['GITHUB_OUTPUT'], 'a', encoding='utf-8') as out:
+              print('private=' + ('true' if private else 'false'), file=out)
+              if private:
+                  print('articles=' + raw, file=out)
           PY
       - uses: actions/checkout@v4
         with:
@@ -128,7 +143,7 @@ jobs:
           ZEN_CORE_SETTINGS_ONLY: ${{ github.ref == 'refs/heads/main' && inputs.settings_only == true }}
           ZEN_CORE_SETTINGS_SYNC_ENABLED: ${{ github.ref == 'refs/heads/main' && vars.ZEN_CORE_SETTINGS_SYNC_ENABLED == 'true' }}
           ZEN_CORE_PILOT_JOB: ${{ github.ref == 'refs/heads/main' && inputs.pilot_job || '' }}
-          ZEN_CORE_PILOT_ARTICLES: ${{ github.ref == 'refs/heads/main' && inputs.pilot_articles || '' }}
+          ZEN_CORE_PILOT_ARTICLES: ${{ github.ref == 'refs/heads/main' && (steps.pilot_scope.outputs.articles || inputs.pilot_articles) || '' }}
           ZEN_CORE_PILOT_PASSES: ${{ inputs.pilot_passes || 'auto' }}
           ZEN_CORE_CHANNEL: ${{ matrix.channel }}
           ZEN_CORE_PROFILE: ${{ github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && !inputs.settings_only && inputs.pilot_job != '' && inputs.pilot_channel != 'all' && matrix.channel != '' && inputs.profile_performance == true }}
@@ -137,7 +152,7 @@ jobs:
           ZEN_CORE_RELEASE: ${{ github.ref == 'refs/heads/main' && inputs.pilot_job != '' && inputs.release_stages || '' }}
           ZEN_CORE_RESUME_LEDGER_REVISION: ${{ github.ref == 'refs/heads/main' && inputs.resume_ledger_revision || '' }}
           OMP_NUM_THREADS: '2'
-          ZEN_CORE_PACK_ONLY: ${{ github.ref == 'refs/heads/main' && inputs.private_pack_only && 'true' || 'false' }}
+          ZEN_CORE_PACK_ONLY: ${{ github.ref == 'refs/heads/main' && steps.pilot_scope.outputs.private == 'true' && 'true' || 'false' }}
           ZEN_CORE_TELEGRAM_DOCX_JOB: ${{ github.ref == 'refs/heads/main' && vars.ZEN_CORE_TELEGRAM_DOCX_JOB || '' }}
           TELEGRAM_BOT_TOKEN: ${{ github.ref == 'refs/heads/main' && secrets.TELEGRAM_BOT_TOKEN || '' }}
           TELEGRAM_OWNER_ID: ${{ github.ref == 'refs/heads/main' && secrets.TELEGRAM_OWNER_ID || '' }}
