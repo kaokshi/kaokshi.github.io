@@ -47,6 +47,12 @@ class ThreeChannelRegression(unittest.TestCase):
     def test_unusable_patch_has_one_retry_and_preserves_later_paid_edits(self):
         self.assertEqual(self.run_fixture("invalid-patch-retry"), "patch retry verified")
 
+    def test_cinema_intro_repairs_do_not_pay_repeatedly_to_drop_a_section(self):
+        self.assertEqual(self.run_fixture("cinema-intro-retry"), "intro retry verified")
+
+    def test_pinned_intro_only_cinema_preserves_six_sections_and_routes_failure(self):
+        self.assertEqual(self.run_fixture("cinema-intro-contract"), "intro contract verified")
+
     def test_repeated_visible_prose_does_not_buy_another_audit(self):
         self.assertEqual(self.run_fixture("visible-recheck"), "same text stopped")
 
@@ -634,6 +640,149 @@ def verify_ambiguous_patch():
                     frozen = records, set(f.sent)
                 else:
                     assert frozen == (records, f.sent)
+
+
+def verify_cinema_intro_retry():
+    from src.editorial_zen_executor import Session, Pause
+
+    channel = "cinema"
+    prefix = "articles/" + digest(f"{JOB}/{channel}/1") + "/"
+    correct = article(channel)
+    intro, separator, base = correct.partition("\n\n")
+    first = base.split("\n\n", 1)[0]
+    assert first.startswith("**") and base.count("**") == 12
+    ops = [f"edit-correction-{n}" for n in range(2, 6)]
+    for case in ("hold", "older_paid", "clean_second", "mixed_failure"):
+        f = Fixture()
+        f.replies["edit"] = base
+        for n, op in enumerate(ops,2):
+            # Well-formed transport and patch, but moves the first section
+            # into the intro instead of preserving the six structural headings.
+            f.replies[op] = {"patches":[{"before":first, "after":"Вступление номер " + str(n) + "."}]}
+        clean = {"patches":[{"before":first, "after":intro + separator + first}]}
+        if case == "clean_second":
+            f.replies[ops[1]] = clean
+        if case in ("older_paid", "mixed_failure"):
+            f.replies[ops[2]] = clean
+        if case == "mixed_failure":
+            f.replies[ops[0]] = {"patches":[]}
+        with ExitStack() as stack:
+            # Exercise the historical correction format and existing replies.
+            from src import editorial_cinema_intro_contract as intro_contract
+            stack.enter_context(patch.object(intro_contract, "pinned", return_value=False))
+            f.install(stack)
+            if case == "older_paid":
+                with patch.object(Session,"stop_repeated_invalid_patch",return_value=False), patch.object(
+                        Session,"approve_visual_plan",side_effect=Pause("verified")):
+                    f.run(channel,target="visual_plan")
+            for replay in range(2):
+                with patch.object(Session,"approve_visual_plan",side_effect=Pause("verified")) as approved:
+                    try:
+                        f.run(channel,target="visual_plan")
+                    except (core.CoreBlocked, pipeline.UnsafeToTest) as exc:
+                        assert case == "hold" and str(exc) == "edited_text_structural_check_failed", (case,str(exc))
+                        approved.assert_not_called()
+                        reports = [json.loads(v) for k,v in f.store.data.items() if k.endswith("/text-structural-qa.json")]
+                        assert len(reports)==1 and reports[0]["issues"] == ["intro_missing"], reports
+                        assert reports[0]["patch_retry"]["reason"] == "intro_repair_lost_section"
+                        assert reports[0]["patch_retry"]["operations"] == ops[:2]
+                        assert not any(k.startswith(prefix+"accepted/") for k in f.store.data)
+                    else:
+                        assert case != "hold"
+                        approved.assert_called_once()
+                calls = {step for _,step in f.sent if step in ops}
+                assert calls == set(ops[:2 if case in ("hold","clean_second") else 3]), (case,calls)
+                snapshot = {k:v for k,v in f.store.data.items() if k.startswith(prefix+"requests/")}
+                if replay:
+                    assert frozen == snapshot
+                else:
+                    frozen = snapshot
+
+
+def verify_cinema_intro_contract():
+    from src.editorial_zen_executor import Session, Pause
+    from src import editorial_cinema_intro_contract as contract
+    channel = "cinema"
+    prefix = "articles/" + digest(f"{JOB}/{channel}/1") + "/"
+    good = FACTS[channel] + " Это синтетический абзац для проверки контракта."
+    base = article(channel).partition("\n\n")[2]
+    op2, op3 = "edit-correction-2", "edit-correction-3"
+    for case in ("first", "retry", "copied", "invalid", "ambiguous", "legacy", "bad-pin"):
+        f = Fixture()
+        f.replies["edit"] = base
+        source_lead = base.split("\n\n")[1][:450]
+        f.replies[op2] = {"intro":good}
+        f.replies[op3] = {"intro":good}
+        if case in ("retry", "invalid"):
+            f.replies[op2] = {"patches":[{"before":base[:90], "after":good}]}
+        if case == "invalid":
+            f.replies[op3] = {"intro": good + "\n\n**Заметка**"}
+        if case == "copied":
+            f.replies[op2] = f.replies[op3] = {"intro":source_lead}
+        if case == "ambiguous":
+            f.replies[op2] = '{"intro":"' + good + '","intro":"' + good + '"}'
+        prompts = {}
+        original_transport = f.transport
+        def observed(path, token, body=None, **kw):
+            ch, op = f.operation.get((None,None))
+            if op in (op2, op3) and path == "/chat/completions":
+                prompts[op] = str(body["messages"][-1]["content"])
+            return original_transport(path, token, body, **kw)
+        f.transport = observed
+        with ExitStack() as stack:
+            f.install(stack)
+            if case == "legacy":
+                # Represent an article already charged before installation of the contract.
+                with patch.object(contract, "pinned", return_value=False):
+                    f.run(channel, target="draft")
+                first = base.split("\n\n")[0]
+                f.replies[op2] = {"patches":[{"before":first, "after":good + "\n\n" + first}]}
+            if case == "bad-pin":
+                f.store.data[prefix + contract.KEY] = b"unexpected"
+            for replay in range(2):
+                with patch.object(Session,"approve_visual_plan",side_effect=Pause("verified")) as approved:
+                    try:
+                        f.run(channel,target="visual_plan")
+                    except (core.CoreBlocked, pipeline.UnsafeToTest) as exc:
+                        reason = str(exc)
+                        if case == "ambiguous":
+                            assert reason == "editorial_patch_ambiguous", reason
+                        elif case == "bad-pin":
+                            assert reason == "cinema_intro_contract_invalid", reason
+                        else:
+                            assert case in ("copied", "invalid") and reason == "edited_text_structural_check_failed", (case, reason)
+                            qa = [json.loads(v) for k,v in f.store.data.items() if k.endswith("/text-structural-qa.json")]
+                            assert len(qa) == 1 and qa[0]["patch_retry"]["reason"] == "intro_only_retry_exhausted"
+                            assert qa[0]["issues"] == ["intro_missing"] and qa[0]["patch_retry"]["operations"] == [op2, op3]
+                        approved.assert_not_called()
+                    else:
+                        assert case in ("first", "retry", "legacy"), case
+                        approved.assert_called_once()
+                        op = op3 if case == "retry" else op2
+                        v = f.store.data[prefix + "cinema/deepseek-correction-" + op[-1] + ".md"]
+                        assert v == (good + "\n\n").encode() + base.encode()
+                calls = sorted(o for _,o in f.sent if o.startswith("edit-correction-"))
+                expected = ([op2, op3] if case in ("retry", "copied", "invalid") else
+                            [] if case == "bad-pin" else [op2])
+                assert calls == expected, (case,calls)
+                if case != "bad-pin":
+                    assert (prefix + contract.KEY in f.store.data) == (case != "legacy"), case
+                if op3 in prompts:
+                    assert prompts[op2] != prompts[op3] and "Предыдущая попытка отклонена" in prompts[op3]
+                if case == "legacy":
+                    assert "Верни только JSON с массивом patches" in prompts[op2]
+                saved = {k:v for k,v in f.store.data.items() if k.startswith(prefix+"requests/") or k.startswith(prefix+"inputs/")}
+                if replay:
+                    assert frozen == saved, (case,"changed on replay")
+                else:
+                    frozen = saved
+            if case in ("first", "retry"):
+                # Exercise the entire private package path, not only the edit gate.
+                f.run(channel)
+                f.verify(channel)
+                m = json.loads(f.store.data[prefix + "delivery/manifest.json"])
+                assert m["publication_authorized"] is False
+                assert not any((channel,f"edit-correction-{n}") in f.sent for n in (4,5))
 
 
 def verify_invalid_patch_retry():
@@ -1316,6 +1465,17 @@ if __name__ == "__main__":
         verify_closed_pixel_review()
         assert not forbidden
         print("package receipts verified")
+        sys.exit(0)
+
+    if sys.argv[1:] == ["cinema-intro-contract"]:
+        verify_cinema_intro_contract()
+        assert not forbidden
+        print("intro contract verified")
+        sys.exit(0)
+    if sys.argv[1:] == ["cinema-intro-retry"]:
+        verify_cinema_intro_retry()
+        assert not forbidden
+        print("intro retry verified")
         sys.exit(0)
 
     if sys.argv[1:] == ["invalid-patch-retry"]:

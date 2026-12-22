@@ -3305,6 +3305,8 @@ def reviewed_layout_rows(rows):
 def evaluate_channel(channel, spend, save, report, index, path, catalogue, prior, resume, *, checkpoints=None):
     from .editorial_marker_cleanup import (RECOVERY_ARTICLE, clean_markers, pin_contract, recovery_text)
 
+    from . import editorial_cinema_intro_contract as cinema_intro
+
     scoped_marker_recovery = getattr(checkpoints, "article", None) == RECOVERY_ARTICLE
     marker_cleanup = bool(not resume and pin_contract(checkpoints, active_policy()))
     name = CHANNELS[channel]
@@ -3313,6 +3315,7 @@ def evaluate_channel(channel, spend, save, report, index, path, catalogue, prior
                          if channel in SCIENCE_CHANNELS and not resume else None)
     strict_title_contract = pinned_title_contract(checkpoints)
     patch_contract = pinned_editorial_patch_contract(checkpoints) if checkpoints and not resume else 0
+    scoped_intro = channel == "cinema" and patch_contract == 2 and cinema_intro.pinned(checkpoints)
     aligned_cover = False if resume else pinned_cover_brief(checkpoints)
     cinema_review_contract = channel in CINEMA_CHANNELS and strict_title_contract
     if (channel in CINEMA_CHANNELS and checkpoints and not strict_title_contract and
@@ -3577,19 +3580,33 @@ def evaluate_channel(channel, spend, save, report, index, path, catalogue, prior
     # Permit one retry. Match the proposed request too: for example,
     # a newer fact checker may supply different findings on resume.
     invalid_prompts = {}
+    missing_sections = {}
+    intro_failures = {}
 
     def repeated_patch(lane, attempt, prompt):
-        if attempt < 4 or not invalid_prompts:
+        if attempt < 4 or not (invalid_prompts or missing_sections or intro_failures):
             return False
         pair = [f"{lane}-correction-{n}" for n in (attempt - 2, attempt - 1)]
         sha = digest(prompt)
-        if (any(invalid_prompts.get(step) != sha for step in pair)
-                or not checkpoints.stop_repeated_invalid_patch(lane, attempt)):
+        if all(invalid_prompts.get(step) == sha for step in pair):
+            reason = "editorial_patch_invalid"
+        elif lane == "edit" and all(step in intro_failures for step in pair):
+            # Two failed answers to the bounded intro-only request, including
+            # one retry with explicit feedback. Neither ever replaces the body.
+            reason = "intro_only_retry_exhausted"
+        elif lane == "edit" and all(missing_sections.get(step) == sha for step in pair):
+            reason = "intro_repair_lost_section"
+        else:
+            return False
+        if not checkpoints.stop_repeated_invalid_patch(lane, attempt):
             return False
         # Preserve the stage blocker and its remaining findings. This is
         # exhaustion of one retry, not five edits or an assistant handoff.
-        retry = {"status": "exhausted", "reason": "editorial_patch_invalid",
+        retry = {"status": "exhausted", "reason": reason,
                  "operations": pair, "prompt_sha256": sha}
+        if reason == "intro_only_retry_exhausted":
+            retry.pop("prompt_sha256")
+            retry["findings"] = [intro_failures[step] for step in pair]
         checks.update(editorial_attempts=attempt - 1, patch_retry=retry)
         return True
 
@@ -3614,11 +3631,21 @@ def evaluate_channel(channel, spend, save, report, index, path, catalogue, prior
                 + f"{correction_rules}\n{facts}\n"
                 f"Проблемы: {issues_to_fix}\nСтатья:\n{revised}" + title_requirement
             )
+            intro_only = scoped_intro and issues_to_fix == ["intro_missing"] and len(article["sections"]) == 6
+            op = f"edit-correction-{attempt}"
+            if intro_only:
+                prompt = cinema_intro.prompt(revised, title, facts, intro_failures.get(f"edit-correction-{attempt-1}"))
             if repeated_patch("edit", attempt, prompt):
                 break
             edit_attempts = attempt
-            candidate = spend.chat(channel, f"edit-correction-{attempt}", "edit", prompt, 8000, reserve=reserve)
-            if patch_contract:
+            candidate = spend.chat(channel, op, "edit", prompt, 1200 if intro_only else 8000, reserve=reserve)
+            if intro_only:
+                candidate, why = cinema_intro.candidate(revised, article, candidate, object_response)
+                if why:
+                    intro_failures[op] = why
+                    save(f"{channel}/deepseek-correction-{attempt}-qa.json", json_bytes({"issues": [why]}))
+                    continue
+            elif patch_contract:
                 try:
                     candidate = apply_editorial_patches(revised, candidate)
                 except UnsafeToTest as exc:
@@ -3639,6 +3666,17 @@ def evaluate_channel(channel, spend, save, report, index, path, catalogue, prior
                 candidate_checks["issues"].append("requires_exactly_six_sections")
             save(f"{channel}/deepseek-correction-{attempt}-qa.json", json_bytes(candidate_checks))
             if not set(candidate_checks["issues"]) < set(issues_to_fix):
+                if intro_only:
+                    intro_failures[op] = "structural_qa"
+                # If two well-formed paid replies to precisely the same prompt
+                # only turn six headings/no intro into an intro/five headings,
+                # another identical structural edit has no useful new input.
+                # Preserve the selected original and the remaining blocker.
+                if (channel == "cinema" and patch_contract and issues_to_fix == ["intro_missing"]
+                        and len(article["sections"]) == 6 and candidate_article["intro"]
+                        and len(candidate_article["sections"]) == 5 and set(candidate_checks["issues"])
+                        == {"section_structure", "requires_exactly_six_sections"}):
+                    missing_sections[f"edit-correction-{attempt}"] = digest(prompt)
                 continue
             revised, article, checks = candidate, candidate_article, candidate_checks
     checks["grammar"] = grammar(canonical(article))
