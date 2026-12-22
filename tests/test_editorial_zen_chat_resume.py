@@ -1,6 +1,7 @@
 import json
 import unittest
 from contextlib import closing
+from time import time
 
 from src.editorial_zen_chat_resume import REQUEST, RECEIPTS, CLAIMS, RETRY_SCHEMA, LEGENDS_RETRY_SCHEMA, VISUAL_RETRY_SCHEMA, SEEDREAM_RECOVERY_SCHEMA, SCIENCE_REVIEW_SCHEMA, validate, preflight, process
 from src.editorial_plan_contract import LEGENDS_ASSIGNMENT_MAX, LEGENDS_PLAN_REASON, LEGENDS_VISUAL_REASON, STYLE_MAX, verify_paid_legends_plan
@@ -164,7 +165,9 @@ def seedream_recovery_fixture():
 def bridge(secret, route):
     return {
         "queue": {"schema": "zen-core/queue-v1", "stopped": False, "publicationAuthorized": False, "rssEnabled": False},
-        "account": {"schema": "zen-core/account-status-v1", "executionEnabled": True, "productionLanes": {}},
+        "account": {"schema": "zen-core/account-status-v1", "executionEnabled": True, "observedAt": int(time()*1000),
+                    "production": None, "claudyEditorial": None, "chat": None,
+                    "productionLanes": dict.fromkeys(("cinema", "legends", "science"))},
         "executor-settings": {"schema": "zen-core/budget-policy-v1", "mainKop": 30000, "reserveKop": 5000},
     }[route]
 
@@ -509,7 +512,7 @@ class ChatResumeTest(unittest.TestCase):
         def held(secret, route):
             result = bridge(secret, route)
             if route == "account":
-                result["productionLanes"] = {"legends": hold}
+                result["productionLanes"]["legends"] = {**hold, "startedAt": NOW}
             return result
         guard = lambda *a: lambda *b: 0
         payload = preflight(store, row, "", bridge=held, guard_factory=guard)

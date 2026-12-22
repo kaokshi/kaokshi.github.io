@@ -1,5 +1,6 @@
 import json
 import hashlib
+from time import time
 import unittest
 from unittest.mock import patch
 from urllib.error import HTTPError
@@ -136,8 +137,10 @@ class MailboxTest(unittest.TestCase):
             calls.append(route)
             return ({"schema": "zen-core/queue-v1", "stopped": True,
                      "publicationAuthorized": False, "rssEnabled": False} if route == "queue" else
-                    {"schema": "zen-core/account-status-v1", "executionEnabled": True,
-                     "productionLanes": {"science": {"operation": "PRIVATE_FIXTURE"}}})
+                    {"schema": "zen-core/account-status-v1", "executionEnabled": True, "observedAt": int(time()*1000),
+                     "production": None, "claudyEditorial": None, "chat": None,
+                     "productionLanes": {"cinema": None, "legends": None, "science":
+                                         {"id": "test", "startedAt": NOW, "operation": "PRIVATE_FIXTURE"}}})
         view = read_data(Store(), "get_status", "", bridge=bridge)
         self.assertEqual(calls, ["queue", "account"])
         self.assertTrue(view["stopped"])

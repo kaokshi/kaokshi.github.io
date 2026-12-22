@@ -16,7 +16,7 @@ from settings_client import owner_budget, synchronize, publish_catalogue
 from intake_runner import CHECKPOINT, CURSOR, validate_checkpoint
 from src.editorial_memory import digest
 from src.editorial_zen_cloud import CloudCore, Conflict, GitHubStore, STATE
-from src.editorial_zen_control import configured_account, configured_guard
+from src.editorial_zen_control import account_flags, configured_account, configured_guard
 from src.editorial_zen_core import (CoreBlocked, MAX_ARTICLES_PER_ORDER, amount,
                                SCOPED_PILOT_MAIN_CEILING)
 from src.editorial_zen_dispatch import dispatch_one
@@ -231,6 +231,32 @@ def owner_releases(core, raw, job_scope, channel=None, article_scope=None):
         return []
     if not job_scope:
         raise CoreBlocked("release_requires_pilot_job")
+    # An ambiguous account ACK is not permission to clear the stage. Validate the
+    # whole selector before any ledger mutation; never mix a guarded and a generic release.
+    account_replay = "legends/1:visual_plan:account_gate_unavailable"
+    items = [item.strip() for item in raw.split(",")]
+    if account_replay in items:
+        article = f"{job_scope}/legends/1"
+        if items != [account_replay] or channel != "legends" or article_scope != {article}:
+            raise CoreBlocked("account_release_requires_exact_scope")
+        guard, account = configured_guard(), configured_account()
+
+        def guarded(c):
+            plan, stage = c.article_work(article)
+            if stage != "visual_plan" or plan["mode"] != "autonomous":
+                raise CoreBlocked("recovery_state_changed")
+            if guard(job_scope, plan["mode"]) != plan["modeRevision"]:
+                raise CoreBlocked("control_mode_revision_changed")
+            flags = account_flags(account("status"))
+            if (not flags["privateExecutionConfigured"] or flags["productionHold"] or flags["chatHold"]
+                    or flags["laneHolds"]["legends"]):
+                raise CoreBlocked("resume_control_or_hold")
+            # Standard release rechecks the exact stored reason and ledger/billing gates.
+            return release_blocked_stage(c, article, stage, "account_gate_unavailable", confirm=True, store=core.store)
+
+        # A conflicting CAS repeats both authenticated reads before the next write.
+        result = core.access(guarded, change=True)
+        return [{"article": "legends/1", "stage": result["stage"], "releasedReason": result["releasedReason"]}]
     done = []
     for item in raw.split(",")[:9]:
         match = re.fullmatch(r"(cinema|legends|science)/([1-9]):([a-z_]{2,20}):([a-z0-9_]{1,80})", item.strip())
