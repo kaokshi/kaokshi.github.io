@@ -16,6 +16,8 @@ from zoneinfo import ZoneInfo
 sys.path.insert(0,str(Path(__file__).resolve().parent))
 import screen as base
 
+WORKFLOW='.github/workflows/zen-private-key-period.yml'
+FRESH_ROOT='private-finance/key-period/by-run'
 NOTE='private-finance/rss-launch-30-20261222/key-period-v1.json'
 VERSIONS={'2025-03-26','2025-06-18','2025-11-25'}
 TOTAL_WORDS=re.compile(r'lifetime|all[ -]time|total usage|total spend|за вс[её] время|суммарн.*расход|израсходовано всего',re.I)
@@ -139,22 +141,38 @@ def collect(key,*,request=wire):
             'verifiedPeriodRemainderRub':str(min(remaining,limit-day)) if status=='daily_readings_agree' else None}
 
 
-def persist(store,digest,source,probe,*,now=time.time):
+def fresh_context(env):
+    # No form inputs, filename, branch, tokens or monetary values supplied by the caller.
+    base.authorized(env)
+    require(env.get('GITHUB_ACTOR_ID')=='270664787'
+            and env.get('GITHUB_WORKFLOW_REF')==base.REPOSITORY+'/'+WORKFLOW+'@refs/heads/main'
+            and env.get('REVIEWED_WORKFLOW_SHA')==env['GITHUB_SHA']
+            and not env.get('RUNNER_DEBUG') and env.get('ACTIONS_RUNNER_DEBUG','').lower()!='true')
+    run=env.get('GITHUB_RUN_ID','')
+    require(type(run) is str and re.fullmatch(r'[1-9][0-9]{0,19}',run))
+    return run
+
+
+def persist(store,digest,source,probe,*,now=time.time,run_id=None):
     require(re.fullmatch(r'[a-f0-9]{40}',source) and store.branch=='main')
-    def empty():return store.verified_path(NOTE)==base.ROOT+'/'+NOTE and store.read(NOTE)==(None,None)
+    require(run_id is None or (type(run_id) is str and re.fullmatch(r'[1-9][0-9]{0,19}',run_id)))
+    note=NOTE if run_id is None else FRESH_ROOT+'/'+run_id+'.json'
+    def empty():return store.verified_path(note)==base.ROOT+'/'+note and store.read(note)==(None,None)
     require(empty());start=int(now());data=probe();end=int(now());require(0<=end-start<120)
     for tz in (timezone.utc,ZoneInfo('Europe/Moscow')):
         require(datetime.fromtimestamp(start,tz).date()==datetime.fromtimestamp(end,tz).date())
-    require(empty());raw=json.dumps({'schema':'rss-key-period-evidence-v1','workflowRevision':source,'inference':False,
+    identity=({'schema':'rss-key-period-evidence-v1'} if run_id is None else
+              {'schema':'rss-key-period-evidence-v2','ownerWorkflowRunId':run_id})
+    require(empty());raw=json.dumps({**identity,'workflowRevision':source,'inference':False,
         'approval':False,'budgetChanged':False,'observedStart':start,'observedEnd':end,**data},sort_keys=True,allow_nan=False).encode()
-    require(len(raw)<2400 and store.write(NOTE,raw,None)==digest(raw) and store.read(NOTE)==(raw,digest(raw)))
+    require(len(raw)<2400 and store.write(note,raw,None)==digest(raw) and store.read(note)==(raw,digest(raw)))
 
 
 def live(env):
-    base.authorized(env);p=Path.cwd()/'baseline';require((p/'src/editorial_zen_cloud.py').is_file());sys.path.insert(0,str(p))
+    run=fresh_context(env);p=Path.cwd()/'baseline';require((p/'src/editorial_zen_cloud.py').is_file());sys.path.insert(0,str(p))
     from src.editorial_zen_cloud import GitHubStore,REPO,ROOT,blob_sha
     require(REPO==base.PRIVATE_REPO and ROOT==base.ROOT);store=GitHubStore(env['EDITORIAL_PRIVATE_TOKEN'])
-    persist(store,blob_sha,env['GITHUB_SHA'],lambda:collect(env['ROUTERAI_API_KEY']))
+    persist(store,blob_sha,env['GITHUB_SHA'],lambda:collect(env['ROUTERAI_API_KEY']),run_id=run)
 
 
 def cli():

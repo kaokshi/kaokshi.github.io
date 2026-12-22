@@ -109,4 +109,63 @@ class Methods(unittest.TestCase):
         buf=io.StringIO()
         with patch.object(p,'live',fail),redirect_stdout(buf),redirect_stderr(buf):self.assertEqual(p.cli(),1)
         self.assertEqual(buf.getvalue(),'private_period_observation=not_confirmed\n')
+
+class FreshObservations(unittest.TestCase):
+    def env(self):
+        return dict(GITHUB_REPOSITORY=p.base.REPOSITORY, GITHUB_REF='refs/heads/main',
+                    GITHUB_EVENT_NAME='workflow_dispatch',GITHUB_RUN_ATTEMPT='1',
+                    GITHUB_ACTOR='kaokshi',GITHUB_TRIGGERING_ACTOR='kaokshi',
+                    GITHUB_ACTOR_ID='270664787',GITHUB_RUN_ID='12345',
+                    GITHUB_SHA=HASH,REVIEWED_WORKFLOW_SHA=HASH,
+                    GITHUB_WORKFLOW_REF=p.base.REPOSITORY+'/'+p.WORKFLOW+'@refs/heads/main')
+    def store(self):
+        import hashlib
+        class Memory:
+            branch='main'
+            def __init__(self):self.files={p.NOTE:(b'previous observation','historical')}; self.writes=[]
+            def verified_path(self,k):return p.base.ROOT+'/'+k
+            def read(self,k):return self.files.get(k,(None,None))
+            def write(self,k,b,prev):
+                assert k not in self.files and prev is None
+                self.writes.append(k);self.files[k]=(b,hashlib.sha256(b).hexdigest())
+                return self.files[k][1]
+        return Memory(),lambda b:hashlib.sha256(b).hexdigest()
+    def test_authenticated_workflow_and_run_required(self):
+        e=self.env();self.assertEqual(p.fresh_context(e),'12345')
+        for k,bad in {'GITHUB_ACTOR':'other','GITHUB_TRIGGERING_ACTOR':'other',
+            'GITHUB_ACTOR_ID':'123','GITHUB_SHA':'future','REVIEWED_WORKFLOW_SHA':'0'*40,
+            'GITHUB_REF':'refs/heads/test','GITHUB_RUN_ATTEMPT':'2',
+            'GITHUB_EVENT_NAME':'push','GITHUB_RUN_ID':'../old','GITHUB_WORKFLOW_REF':'other',
+            'ACTIONS_STEP_DEBUG':'true','RUNNER_DEBUG':'1','ACTIONS_RUNNER_DEBUG':'true'}.items():
+            with self.subTest(k=k),self.assertRaises((ValueError,p.base.Blocked)):p.fresh_context(dict(e,**{k:bad}))
+    def test_fresh_no_duplicate_no_old_write_and_missing_daily_stays_unknown(self):
+        mem,digest=self.store();f=Fake();del f.key['usage_daily'];f.key['usage_monthly']=200
+        for seq in ('123','124'):
+            p.persist(mem,digest,HASH,lambda:p.collect('fixture-token',request=f),run_id=seq,now=lambda:100)
+            k=p.FRESH_ROOT+'/'+seq+'.json';rr=json.loads(mem.read(k)[0])
+            self.assertEqual((rr['ownerWorkflowRunId'],rr['workflowRevision'],rr['schema']),(seq,HASH,'rss-key-period-evidence-v2'))
+            self.assertEqual(rr['status'],'hold_daily_reading_missing');self.assertIsNone(rr['verifiedPeriodRemainderRub'])
+            self.assertFalse(any(rr[x] for x in ('inference','approval','budgetChanged')))
+            with self.assertRaises(ValueError):p.persist(mem,digest,HASH,lambda:self.fail('duplicate queried live meter'),run_id=seq,now=lambda:100)
+        self.assertEqual(mem.writes,[p.FRESH_ROOT+'/123.json',p.FRESH_ROOT+'/124.json']);self.assertEqual(mem.read(p.NOTE),(b'previous observation','historical'))
+        self.assertEqual(f.trace,['key','credits','start','ack','list','balance','key','credits']*2)
+    def test_untrusted_or_noncanonical_copy_cannot_select_private_path(self):
+        for run in ['0','00','01','-1','1/../123',True,123,'١٢٣','a'*21,'1.2','1?','9'*21]:
+            mem,digest=self.store()
+            with self.subTest(run=run),self.assertRaises(ValueError):
+                p.persist(mem,digest,HASH,lambda:self.fail('unexpected probe'),run_id=run,now=lambda:100)
+            self.assertEqual(mem.writes,[])
+    def test_race_preserves_first_receipt(self):
+        mem,digest=self.store();path=p.FRESH_ROOT+'/123.json'
+        def intervene():
+            mem.files[path]=(b'other observation','other')
+            return p.collect('fixture-token',request=Fake())
+        with self.assertRaises(ValueError):p.persist(mem,digest,HASH,intervene,run_id='123',now=lambda:100)
+        self.assertEqual(mem.read(path),(b'other observation','other'));self.assertFalse(mem.writes)
+    def test_new_storage_never_treats_divergent_values_as_daily_proof(self):
+        mem,digest=self.store();f=Fake();f.meter['key']['limit_remaining_rub']='127'
+        p.persist(mem,digest,HASH,lambda:p.collect('fixture-token',request=f),run_id='11',now=lambda:100)
+        rr=json.loads(mem.read(p.FRESH_ROOT+'/11.json')[0])
+        self.assertEqual(rr['status'],'hold_meter_disagrees');self.assertIsNone(rr['verifiedPeriodRemainderRub'])
+
 if __name__=='__main__':unittest.main()
