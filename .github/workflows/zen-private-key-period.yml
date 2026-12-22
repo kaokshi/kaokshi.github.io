@@ -1,4 +1,4 @@
-name: Private one-shot daily key period observation
+name: Private read-only daily key period observation
 on:
   workflow_dispatch:
 permissions:
@@ -8,7 +8,7 @@ concurrency:
   cancel-in-progress: false
 jobs:
   screen:
-    if: github.repository == 'kaokshi/kaokshi.github.io' && github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && github.actor == 'kaokshi' && github.triggering_actor == 'kaokshi' && github.run_attempt == 1
+    if: github.repository == 'kaokshi/kaokshi.github.io' && github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && github.actor == 'kaokshi' && github.triggering_actor == 'kaokshi' && github.actor_id == '270664787' && github.run_attempt == 1
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -38,6 +38,7 @@ jobs:
       - name: Verify and record only the private observation
         if: runner.debug != '1'
         env:
+          REVIEWED_WORKFLOW_SHA: ${{ github.workflow_sha }}
           ROUTERAI_API_KEY: ${{ secrets.ROUTERAI_API_KEY }}
           EDITORIAL_PRIVATE_TOKEN: ${{ secrets.EDITORIAL_PRIVATE_TOKEN }}
         run: python -I -B reviewed/tools/rss_funding_screen/period.py
