@@ -197,11 +197,22 @@ def verify_terminal(Fixture, job):
               patch.object(runner, "GitHubStore", return_value=f.store),
               patch.object(runner, "CloudCore", return_value=f.cloud),
               patch.object(runner, "owner_budget", return_value="300"),
+              patch.object(runner, "pull", return_value=f.owner_envelope) as read_intent,
+              patch.object(runner, "push_receipt") as send_ack,
               patch.object(runner, "configured_guard", return_value=absent_work),
               patch.object(runner, "configured_account", return_value=absent_work),
               patch.object(runner, "dispatch_cycle", return_value={"attempted": 0, "receipts": 0}),
               patch.object(runner, "deliver_single_articles", side_effect=lambda *a: original(*a, send=send))):
             runner.main()
+        read_intent.assert_called_once_with(runner.ENDPOINT, env["ZEN_CORE_INTAKE_SECRET"], job)
+        send_ack.assert_called_once()
+        endpoint, secret, ack = send_ack.call_args.args
+        assert (endpoint, secret, ack["schema"], ack["jobId"]) == (
+            runner.ENDPOINT, env["ZEN_CORE_INTAKE_SECRET"], "zen-core/receipt-v1", job)
+        assert ack["editorialSettingsReport"]["models"] == {
+            k: f.owner_envelope["editorialSettings"]["models"][k] for k in ("hash", "revision")}
+        assert {a["id"] for a in ack["articles"]} == {a["id"] for a in orders(f)["articles"]}
+        assert all(ack[k] is False for k in ("executionEnabled", "publicationAuthorized", "rssEnabled"))
         return json.loads(out.getvalue().splitlines()[-1])["telegramDocuments"]
 
     good = Fixture()
