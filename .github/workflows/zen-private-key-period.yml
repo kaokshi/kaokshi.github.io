@@ -1,0 +1,43 @@
+name: Private one-shot daily key period observation
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: private-rss-key-period-20261222
+  cancel-in-progress: false
+jobs:
+  screen:
+    if: github.repository == 'kaokshi/kaokshi.github.io' && github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && github.actor == 'kaokshi' && github.triggering_actor == 'kaokshi' && github.run_attempt == 1
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Fetch immutable trusted budget code
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: 0002e7ef2bc15ff69e2b45f75107ddac02ef0faf
+          path: baseline
+          persist-credentials: false
+      - name: Fetch reviewed screen and its tests from triggering main commit
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.sha }}
+          path: reviewed
+          sparse-checkout: |
+            tools/rss_funding_screen
+          persist-credentials: false
+      - name: Validate source locks and test without secrets
+        env:
+          GH_SHA: ${{ github.sha }}
+        run: |
+          set -eu
+          test -z "${RUNNER_DEBUG:-}"
+          test "$(git -C baseline rev-parse HEAD)" = "0002e7ef2bc15ff69e2b45f75107ddac02ef0faf"
+          test "$(git -C reviewed rev-parse HEAD)" = "$GH_SHA"
+          python -I -B reviewed/tools/rss_funding_screen/test_period.py
+      - name: Verify and record only the private observation
+        if: runner.debug != '1'
+        env:
+          ROUTERAI_API_KEY: ${{ secrets.ROUTERAI_API_KEY }}
+          EDITORIAL_PRIVATE_TOKEN: ${{ secrets.EDITORIAL_PRIVATE_TOKEN }}
+        run: python -I -B reviewed/tools/rss_funding_screen/period.py
