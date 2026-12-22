@@ -877,7 +877,7 @@ def grammar(text):
         return {"status": "unavailable", "reason": type(exc).__name__}
 
 
-def qa(raw, channel, history, records, editorial_audit, left, *, local_checks=None):
+def qa(raw, channel, history, records, editorial_audit, left, *, local_checks=None, fact_check=None):
     article = parse_article(raw)
     text = canonical(article)
     checks = structural_checks(article, history)
@@ -908,7 +908,7 @@ def qa(raw, channel, history, records, editorial_audit, left, *, local_checks=No
     else:
         verdict = {}
         editorial = {"status": "unavailable", "reason": "deadline_or_empty"}
-    facts, fact_issues = fact_evidence(text, verdict, records) if channel in {"science", "cinema"} else ([], [])
+    facts, fact_issues = (fact_check or fact_evidence)(text, verdict, records) if channel in {"science", "cinema"} else ([], [])
     fact_status = ("not_applicable" if channel in LEGENDS_CHANNELS else "unavailable"
                    if editorial["status"] != "completed" else "findings" if fact_issues else "completed")
     threshold = threshold_review(detectors)

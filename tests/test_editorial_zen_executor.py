@@ -944,6 +944,61 @@ class ScienceSourceCheckpointTests(unittest.TestCase):
         fetch.assert_called_once()
         self.assertEqual(fetch.call_args.args[0], topics[0]["sources"])
 
+    def test_science_new_mars_sources_pin_before_plan_and_draft_uses_identical_bounded_views(self):
+        from unittest.mock import Mock
+        from src import editorial_science_source_contract as contract
+        from src.editorial_zen_executor import execute
+
+        urls = [contract.MARS, "https://science.nasa.gov/earth/facts/"]
+        self.store.data["sources/science.json"] = json.dumps([
+            {"title":"Red planet fixture", "angle":"Reader-facing mechanism fixture", "sources":urls}]).encode()
+        opening = "Synthetic unrelated publisher navigation. " * 85
+        docs = [
+            "Iron minerals in the Martian dirt oxidize. With a radius of 2,106 miles (3,390 kilometers), "
+            "Mars is about half the size of Earth. From an average distance of 142 million miles, sunlight arrives. "
+            "A year on Mars lasts 669.6 sols.",
+            "A very similar axial tilt causes seasons. Northern spring is 194 sols, northern fall 142 sols. "
+            "The very thin atmosphere traps very little heat.",
+            "A Mars solar day has a period of 24 hours 39 minutes. Due to orbital eccentricity seasons vary. "
+            "The Mars tropical year is 668.5921 sol."]
+        rows = [dict(url=u, text=u+". "+opening+b, status="accessible", body_sha256=str(i)*64)
+                for i,(u,b) in enumerate(zip((contract.MARS,contract.SEASONS,contract.CLOCK),docs),1)]
+        plan = dict(title="Synthetic Martian timing",assignment="A written fixture assignment",
+                    source_topic="Red planet fixture")
+        calls = []
+        def transport(path, _, body=None, **kw):
+            if path == "/models":
+                rates = {"prompt":"0.000001","completion":"0.000001"}
+                return {"data":[{"id":name,"pricing":rates,"pricing_units":dict.fromkeys(rates,"token")}
+                                for name in set(MODELS.values())]}
+            self.assertEqual(path,"/chat/completions")
+            user = body["messages"][-1]["content"]
+            if not isinstance(user,str):
+                user = next(x["text"] for x in user if x.get("type") == "text")
+            calls.append(user)
+            self.assertEqual(self.session().read(contract.KEY), contract.POLICY)
+            pinned = json.loads(self.session().read("inputs/history.json"))
+            self.assertEqual(pinned["scienceEvidencePolicy"],1)
+            self.assertEqual(pinned["scienceOptions"][0]["sources"],[row["url"] for row in rows])
+            answer = json.dumps(plan) if len(calls)==1 else "Недостаточно текста."
+            return {"usage":{"cost":"0.0001"},"choices":[{"finish_reason":"stop","message":{"content":answer}}]}
+
+        kwargs = dict(transport=transport,balance=lambda _:100,guard=lambda *_:0,account=lambda *a,**k:{},claudy=Mock())
+        with (patch("src.editorial_archive.archive",return_value=({"science":[]},[],[])),
+              patch("src.editorial_zen_executor.ImageIndex"),patch("src.editorial_zen_executor.sources",
+              return_value=rows) as read):
+            execute(self.cloud,self.article,"fixture",target="plan",**kwargs)
+            self.store.data["sources/science.json"] = b"[]"
+            execute(self.cloud,self.article,"fixture",target="draft",**kwargs)
+        self.assertEqual(self.session().next_stage,"edit")
+        self.assertEqual(len(calls),2)
+        self.assertIn("письменной статьи",calls[0])
+        self.assertIn("194 sols",calls[1])
+        self.assertIn("668.5921",calls[1])
+        self.assertNotIn("669.6",calls[1])
+        self.assertEqual(json.loads(self.session().read("inputs/sources.json")),rows)
+        read.assert_called_once()
+
     def test_science_history_rejects_lost_or_changed_choices_without_renewal(self):
         from src.editorial_memory import digest
         from src.editorial_routerai_two_articles import json_bytes

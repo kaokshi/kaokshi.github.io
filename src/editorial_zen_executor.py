@@ -1533,6 +1533,10 @@ class Session:
         # URLs. Freeze all three together before the first dispatch, and only
         # after an eligible selection exists. Unrelated private fields stay out.
         options = science_plan_options(self.channel, self._new_science_topics(), history["titles"], queued=True)
+        from . import editorial_science_source_contract as sci_context
+        if self.plan.get("lengthPolicy") == "v3" and sci_context.pinned(self, self.channel, create=True):
+            options = [sci_context.bind_sources(row) for row in options]
+            history["scienceEvidencePolicy"] = 1
         history.update(schema=schema, scienceOptions=options, scienceOptionsSha256=digest(json_bytes(options)))
         self.save("inputs/history.json", json_bytes(history))
         return options
@@ -2038,13 +2042,18 @@ class Session:
 
     @timed("article_quality")
     def quality(self, raw, audit, records, history, rows):
+        from . import editorial_science_source_contract as sci_context
+        from .editorial_review import fact_evidence
+        from functools import partial
+        options = ({"fact_check": partial(sci_context.fact_review, fact_evidence)}
+                   if sci_context.pinned(self, self.channel) and sci_context.is_profile(records) else {})
         args = (raw, self.channel, history, records, lambda *_: audit, lambda: 3600)
         if self._reuse_local_checks and hasattr(self.core, "local_text_checks"):
             def local_checks(kind, text, evaluate, completed):
                 return self.core.local_text_checks.run(self.article, kind, text, evaluate, completed)
-            report = qa(*args, local_checks=local_checks)
+            report = qa(*args, local_checks=local_checks, **options)
         else:
-            report = qa(*args)
+            report = qa(*args, **options)
         from html import escape
         from .editorial_enhancements import readability
         from .editorial_review import canonical
