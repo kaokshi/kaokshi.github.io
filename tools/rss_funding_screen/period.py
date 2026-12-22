@@ -1,4 +1,5 @@
 """One read-only daily-key observation. Never grants spending authority."""
+import hashlib
 import io
 import json
 import os
@@ -141,6 +142,32 @@ def collect(key,*,request=wire):
             'verifiedPeriodRemainderRub':str(min(remaining,limit-day)) if status=='daily_readings_agree' else None}
 
 
+def collect_observation(key,*,request=wire):
+    # Observation only. Do not change collect(), which is also called by the independent payer.
+    # Record optional canonical ancillary fields from both of the already-issued direct reads.
+    evidence=[]
+    def record(*args):
+        row,sid=request(*args)
+        if args[1]=='key':
+            require(type(row) is dict)
+            label=row.get('hash')
+            if label is not None:
+                # The provider documents this as a stable identifier, not the secret. Never store it raw.
+                require(type(label) is str and re.fullmatch(r'[A-Za-z0-9._:-]{1,256}',label))
+                fingerprint=hashlib.sha256(b'private-routerai-stable-key-id-v1\0'+label.encode('ascii')).hexdigest()
+            else:
+                fingerprint=None
+            usage_monthly=rub(row['usage_monthly']) if 'usage_monthly' in row else None
+            require(usage_monthly is None or usage_monthly<=rub(row['usage']))
+            evidence.append((fingerprint,usage_monthly))
+        return row,sid
+    measured=collect(key,request=record)
+    require(len(evidence)==2 and evidence[0]==evidence[1])
+    fingerprint,monthly=evidence[0]
+    return {**measured,'keyFingerprint':fingerprint,
+            'usageCurrentMonthRub':None if monthly is None else str(monthly)}
+
+
 def fresh_context(env):
     # No form inputs, filename, branch, tokens or monetary values supplied by the caller.
     base.authorized(env)
@@ -172,7 +199,7 @@ def live(env):
     run=fresh_context(env);p=Path.cwd()/'baseline';require((p/'src/editorial_zen_cloud.py').is_file());sys.path.insert(0,str(p))
     from src.editorial_zen_cloud import GitHubStore,REPO,ROOT,blob_sha
     require(REPO==base.PRIVATE_REPO and ROOT==base.ROOT);store=GitHubStore(env['EDITORIAL_PRIVATE_TOKEN'])
-    persist(store,blob_sha,env['GITHUB_SHA'],lambda:collect(env['ROUTERAI_API_KEY']),run_id=run)
+    persist(store,blob_sha,env['GITHUB_SHA'],lambda:collect_observation(env['ROUTERAI_API_KEY']),run_id=run)
 
 
 def cli():

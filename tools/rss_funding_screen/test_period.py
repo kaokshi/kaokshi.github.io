@@ -130,6 +130,27 @@ class FreshObservations(unittest.TestCase):
                 self.writes.append(k);self.files[k]=(b,hashlib.sha256(b).hexdigest())
                 return self.files[k][1]
         return Memory(),lambda b:hashlib.sha256(b).hexdigest()
+    def test_monthly_is_not_daily_private_key_id_not_exposed_and_reads_not_added(self):
+        f=Fake();h='provider-only-private-test-id';f.key.update(hash=h,usage_monthly=D('0.875'));del f.key['usage_daily']
+        result=p.collect_observation('fixture-token',request=f)
+        self.assertRegex(result['keyFingerprint'],'^[0-9a-f]{64}$');self.assertNotIn(h,json.dumps(result))
+        self.assertEqual(result['usageCurrentMonthRub'],'0.875');self.assertEqual(result['status'],'hold_daily_reading_missing')
+        self.assertIsNone(result['verifiedPeriodRemainderRub']);self.assertEqual(len(f.trace),8)
+        f.key['hash']='different-private-test-id';self.assertNotEqual(p.collect_observation('fixture-token',request=f)['keyFingerprint'],result['keyFingerprint'])
+        # Payer continues to call collect(), which returns the same contract and cannot use new fields.
+        fresh=p.collect('fixture-token',request=f);self.assertNotIn('usageCurrentMonthRub',fresh);self.assertNotIn('keyFingerprint',fresh)
+    def test_ancillary_fields_optional_but_not_ambiguous(self):
+        f=Fake();v=p.collect_observation('fixture-token',request=f);self.assertIsNone(v['keyFingerprint']);self.assertIsNone(v['usageCurrentMonthRub'])
+        for k,bad in [('usage_monthly',True),('usage_monthly','0'),('usage_monthly',-1),('usage_monthly',1201),
+                      ('hash',True),('hash','bad/identifier'),('hash','a'*257)]:
+            f=Fake();f.key[k]=bad
+            with self.subTest(k=k,bad=bad),self.assertRaises(ValueError):p.collect_observation('fixture-token',request=f)
+        for k,bad in [('usage_monthly',72),('hash','changed')]:
+            f=Fake();f.key.update(usage_monthly=70,hash='stable-test-id')
+            def drift(*a):
+                value,sid=f(*a)
+                return (dict(value,**{k:bad}),sid) if a[1]=='key' and f.trace.count('key')==2 else (value,sid)
+            with self.subTest(k=k),self.assertRaises(ValueError):p.collect_observation('fixture-token',request=drift)
     def test_authenticated_workflow_and_run_required(self):
         e=self.env();self.assertEqual(p.fresh_context(e),'12345')
         for k,bad in {'GITHUB_ACTOR':'other','GITHUB_TRIGGERING_ACTOR':'other',
