@@ -2,6 +2,7 @@
 import base64
 from collections import OrderedDict
 import os
+import random
 from contextlib import closing
 from dataclasses import dataclass
 import hashlib
@@ -339,7 +340,7 @@ class CloudCore:
             return self._access(operation, change=True, expected_revision=expected_revision)
 
     def _access(self, operation, *, change, expected_revision):
-        for _ in range(5):
+        for attempt in range(5):
             raw, previous = self.store.read(STATE)
             if expected_revision is not None and previous != expected_revision:
                 raise CoreBlocked("resume_ledger_changed")
@@ -355,7 +356,12 @@ class CloudCore:
                 self.store.write(STATE, data, previous)
                 return result
             except Conflict:
-                # Only retry local state changes. No provider calls inside this transaction.
+                # Only a definitive CAS conflict retries this local transaction.
+                # Desynchronize parallel channel writers; no more than 1.875s
+                # of backoff over all five attempts. Never retry ambiguous PUTs.
+                if attempt < 4:
+                    ceiling = 0.125 * (2 ** attempt)
+                    time.sleep(random.uniform(ceiling / 2, ceiling))
                 continue
             except StorageUnavailable:
                 # A failed response can hide a successful write. Confirm the
