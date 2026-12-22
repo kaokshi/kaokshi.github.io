@@ -85,8 +85,11 @@ def configured_account():
                       headers={"Authorization": "Bearer " + secret, "Content-Type": "application/json"})
         try:
             with opener.open(req, timeout=8) as response:
-                raw = response.read(1025)
-                if len(raw) > 1024:
+                # A status may contain three RouterAI lanes plus the other account
+                # and chat holds. Claim/close acknowledgments remain small.
+                limit = 4096 if action == "status" else 1024
+                raw = response.read(limit + 1)
+                if len(raw) > limit:
                     raise ValueError
                 # An ambiguous acknowledgement is not a definite rejection.
                 # Keep any pending reservation for reconciliation.
