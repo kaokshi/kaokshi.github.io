@@ -189,4 +189,61 @@ class FreshObservations(unittest.TestCase):
         rr=json.loads(mem.read(p.FRESH_ROOT+'/11.json')[0])
         self.assertEqual(rr['status'],'hold_meter_disagrees');self.assertIsNone(rr['verifiedPeriodRemainderRub'])
 
+
+class SafeFailureStages(unittest.TestCase):
+    def assertStage(self,code,fn):
+        with self.assertRaises(p.StageFailure) as problem:fn()
+        self.assertEqual(problem.exception.code,code)
+    def test_incomplete_credentials_or_owner_denial_stops_before_transport(self):
+        with patch.object(p,'collect_observation',side_effect=AssertionError('unexpected network')):
+            self.assertStage('owner_context',lambda:p.live({}))
+            synthetic=FreshObservations().env()
+            with patch.object(p.Path,'cwd',return_value=Path('absent-offline-fixture')):
+                self.assertStage('trusted_setup',lambda:p.live(synthetic))
+    def test_transport_stages_never_resend(self):
+        for op,code in {'key':'rest_key','credits':'rest_credits','start':'mcp_handshake','ack':'mcp_handshake','list':'mcp_catalog','balance':'mcp_balance'}.items():
+            f=Fake();ops=[]
+            def request(*args):
+                ops.append(args[1])
+                if args[1]==op:raise RuntimeError('private body, private credentials, balance')
+                return f(*args)
+            with self.subTest(op=op):
+                self.assertStage(code,lambda:p.collect_observation('fixture-token',request=request))
+                self.assertEqual(ops.count(op),1)
+    def test_independent_shapes_and_concurrent_changes(self):
+        for k,bad,code in [('hash','value/with/slash','key_identity_format'),('usage_monthly',None,'key_month_value'),
+                           ('usage_monthly',1201,'key_month_value'),('disabled',True,'meter_contract')]:
+            f=Fake();f.key[k]=bad
+            with self.subTest(k=k):self.assertStage(code,lambda:p.collect_observation('fixture-token',request=f))
+        f=Fake();f.drift=True
+        self.assertStage('meter_contract',lambda:p.collect_observation('fixture-token',request=f))
+        f=Fake();f.key['hash']='alpha'
+        def changed(*args):
+            row,sid=f(*args)
+            return (dict(row,hash='beta'),sid) if args[1]=='key' and f.trace.count('key')==2 else (row,sid)
+        self.assertStage('key_metadata_changed',lambda:p.collect_observation('fixture-token',request=changed))
+    def test_private_destination_write_verify_are_distinct(self):
+        def probe():return p.collect_observation('fixture-token',request=Fake())
+        path=p.FRESH_ROOT+'/123.json'
+        for stage in ['private_destination','private_write','private_verify']:
+            st,h=FreshObservations().store()
+            if stage=='private_destination':st.read=lambda k:(_ for _ in ()).throw(RuntimeError('private storage'))
+            if stage=='private_write':st.write=lambda *a:(_ for _ in ()).throw(RuntimeError('private storage'))
+            if stage=='private_verify':
+                oldread=st.read
+                def rd(k):return (b'changed','wrong') if k==path and k in st.files else oldread(k)
+                st.read=rd
+            with self.subTest(stage=stage):
+                self.assertStage(stage,lambda:p.persist(st,h,HASH,probe,run_id='123',now=lambda:100))
+        st,h=FreshObservations().store();tt=iter((100,220))
+        self.assertStage('observation_window',lambda:p.persist(st,h,HASH,probe,run_id='123',now=lambda:next(tt)))
+    def test_public_log_is_allowlist_only(self):
+        for secretish,expected in [('rest_key','rest_key'),('secret-or-provider-response','unknown'),('123456','unknown'),(True,'unknown')]:
+            def bad(_):
+                print('private value 765.435 and credential')
+                raise p.StageFailure(secretish)
+            out=io.StringIO()
+            with patch.object(p,'live',bad),redirect_stdout(out),redirect_stderr(out):self.assertEqual(p.cli(),1)
+            self.assertEqual(out.getvalue(),'private_period_observation=not_confirmed stage='+expected+'\n')
+
 if __name__=='__main__':unittest.main()

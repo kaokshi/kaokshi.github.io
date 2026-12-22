@@ -6,7 +6,7 @@ import os
 import re
 import sys
 import time
-from contextlib import redirect_stderr, redirect_stdout
+from contextlib import contextmanager, redirect_stderr, redirect_stdout
 from datetime import datetime, timezone
 from decimal import Decimal as D, localcontext
 from http.client import HTTPSConnection
@@ -27,6 +27,27 @@ PERIOD_WORDS=re.compile(r'daily|today|per day|weekly|monthly|period|сегодн
 
 def require(value):
     if not value: raise ValueError('unverified')
+
+
+STAGES=frozenset({'owner_context','trusted_setup','private_destination','rest_key','rest_credits',
+    'mcp_handshake','mcp_catalog','mcp_balance','key_identity_format','key_month_value','key_metadata_changed',
+    'meter_contract','observation_window','private_encode','private_write','private_verify'})
+
+
+class StageFailure(ValueError):
+    def __init__(self,code):
+        self.code=code
+
+
+@contextmanager
+def stage(code):
+    require(type(code) is str and code in STAGES)
+    try:
+        yield
+    except StageFailure:
+        raise
+    except Exception:
+        raise StageFailure(code) from None
 
 
 def parse(raw):
@@ -147,22 +168,31 @@ def collect_observation(key,*,request=wire):
     # Record optional canonical ancillary fields from both of the already-issued direct reads.
     evidence=[]
     def record(*args):
-        row,sid=request(*args)
-        if args[1]=='key':
-            require(type(row) is dict)
-            label=row.get('hash')
-            if label is not None:
-                # The provider documents this as a stable identifier, not the secret. Never store it raw.
-                require(type(label) is str and re.fullmatch(r'[A-Za-z0-9._:-]{1,256}',label))
-                fingerprint=hashlib.sha256(b'private-routerai-stable-key-id-v1\0'+label.encode('ascii')).hexdigest()
-            else:
-                fingerprint=None
-            usage_monthly=rub(row['usage_monthly']) if 'usage_monthly' in row else None
-            require(usage_monthly is None or usage_monthly<=rub(row['usage']))
+        op=args[1]
+        labels={'key':'rest_key','credits':'rest_credits','start':'mcp_handshake','ack':'mcp_handshake',
+                'list':'mcp_catalog','balance':'mcp_balance'}
+        with stage(labels[op]):
+            row,sid=request(*args)
+        if op=='key':
+            with stage('rest_key'):
+                require(type(row) is dict)
+            with stage('key_identity_format'):
+                label=row.get('hash')
+                if label is not None:
+                    # Provider identifier only; the secret and raw identifier never leave this process.
+                    require(type(label) is str and re.fullmatch(r'[A-Za-z0-9._:-]{1,256}',label))
+                    fingerprint=hashlib.sha256(b'private-routerai-stable-key-id-v1\0'+label.encode('ascii')).hexdigest()
+                else:
+                    fingerprint=None
+            with stage('key_month_value'):
+                usage_monthly=rub(row['usage_monthly']) if 'usage_monthly' in row else None
+                require(usage_monthly is None or usage_monthly<=rub(row['usage']))
             evidence.append((fingerprint,usage_monthly))
         return row,sid
-    measured=collect(key,request=record)
-    require(len(evidence)==2 and evidence[0]==evidence[1])
+    with stage('meter_contract'):
+        measured=collect(key,request=record)
+    with stage('key_metadata_changed'):
+        require(len(evidence)==2 and evidence[0]==evidence[1])
     fingerprint,monthly=evidence[0]
     return {**measured,'keyFingerprint':fingerprint,
             'usageCurrentMonthRub':None if monthly is None else str(monthly)}
@@ -185,27 +215,46 @@ def persist(store,digest,source,probe,*,now=time.time,run_id=None):
     require(run_id is None or (type(run_id) is str and re.fullmatch(r'[1-9][0-9]{0,19}',run_id)))
     note=NOTE if run_id is None else FRESH_ROOT+'/'+run_id+'.json'
     def empty():return store.verified_path(note)==base.ROOT+'/'+note and store.read(note)==(None,None)
-    require(empty());start=int(now());data=probe();end=int(now());require(0<=end-start<120)
-    for tz in (timezone.utc,ZoneInfo('Europe/Moscow')):
-        require(datetime.fromtimestamp(start,tz).date()==datetime.fromtimestamp(end,tz).date())
-    identity=({'schema':'rss-key-period-evidence-v1'} if run_id is None else
-              {'schema':'rss-key-period-evidence-v2','ownerWorkflowRunId':run_id})
-    require(empty());raw=json.dumps({**identity,'workflowRevision':source,'inference':False,
-        'approval':False,'budgetChanged':False,'observedStart':start,'observedEnd':end,**data},sort_keys=True,allow_nan=False).encode()
-    require(len(raw)<2400 and store.write(note,raw,None)==digest(raw) and store.read(note)==(raw,digest(raw)))
+    with stage('private_destination'):
+        require(empty())
+    start=int(now()); data=probe(); end=int(now())
+    with stage('observation_window'):
+        require(0<=end-start<120)
+        for tz in (timezone.utc,ZoneInfo('Europe/Moscow')):
+            require(datetime.fromtimestamp(start,tz).date()==datetime.fromtimestamp(end,tz).date())
+    with stage('private_destination'):
+        require(empty())
+    with stage('private_encode'):
+        identity=({'schema':'rss-key-period-evidence-v1'} if run_id is None else
+                  {'schema':'rss-key-period-evidence-v2','ownerWorkflowRunId':run_id})
+        raw=json.dumps({**identity,'workflowRevision':source,'inference':False,
+            'approval':False,'budgetChanged':False,'observedStart':start,'observedEnd':end,**data},sort_keys=True,allow_nan=False).encode()
+        require(len(raw)<2400)
+    with stage('private_write'):
+        require(store.write(note,raw,None)==digest(raw))
+    with stage('private_verify'):
+        require(store.read(note)==(raw,digest(raw)))
 
 
 def live(env):
-    run=fresh_context(env);p=Path.cwd()/'baseline';require((p/'src/editorial_zen_cloud.py').is_file());sys.path.insert(0,str(p))
-    from src.editorial_zen_cloud import GitHubStore,REPO,ROOT,blob_sha
-    require(REPO==base.PRIVATE_REPO and ROOT==base.ROOT);store=GitHubStore(env['EDITORIAL_PRIVATE_TOKEN'])
-    persist(store,blob_sha,env['GITHUB_SHA'],lambda:collect_observation(env['ROUTERAI_API_KEY']),run_id=run)
+    with stage('owner_context'):
+        run=fresh_context(env)
+    with stage('trusted_setup'):
+        p=Path.cwd()/'baseline';require((p/'src/editorial_zen_cloud.py').is_file());sys.path.insert(0,str(p))
+        from src.editorial_zen_cloud import GitHubStore,REPO,ROOT,blob_sha
+        require(REPO==base.PRIVATE_REPO and ROOT==base.ROOT);store=GitHubStore(env['EDITORIAL_PRIVATE_TOKEN'])
+        key=env['ROUTERAI_API_KEY']
+    persist(store,blob_sha,env['GITHUB_SHA'],lambda:collect_observation(key),run_id=run)
 
 
 def cli():
     try:
         with redirect_stdout(io.StringIO()),redirect_stderr(io.StringIO()),localcontext() as ctx:
             ctx.prec=96;live(os.environ)
+    except StageFailure as exc:
+        # Never serialize exception text, URLs, input values or untrusted / subclassed labels.
+        code=exc.code if type(exc.code) is str and exc.code in STAGES else 'unknown'
+        print('private_period_observation=not_confirmed stage='+code);return 1
     except Exception:
         print('private_period_observation=not_confirmed');return 1
     print('private_period_observation=recorded');return 0
