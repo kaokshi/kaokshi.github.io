@@ -10,6 +10,8 @@ from urllib.error import HTTPError, URLError
 from urllib.request import Request
 
 from .editorial_zen_transport import bridge_opener
+from .editorial_zen_control import account_flags
+from .editorial_plan_contract import checkpoint_record
 from .editorial_zen_cloud import GitHubStore, STATE
 from .editorial_zen_core import Core, CoreBlocked, validate_editorial_settings
 from .editorial_routerai import SUNBURST, call as routerai_read
@@ -68,6 +70,9 @@ def bridge_read(secret, route):
         raise CoreBlocked("chat_bridge_network_unavailable") from None
     if len(raw) > 16384:
         raise CoreBlocked("chat_bridge_response_too_large")
+    if route in ("queue", "account"):
+        # These reads gate releases: reject ambiguous duplicate fields at any depth.
+        return checkpoint_record(raw, "chat_bridge_invalid_json")
     try:
         data = json.loads(raw)
     except (ValueError, UnicodeError):
@@ -154,19 +159,16 @@ def read_data(store, command, secret, *, bridge=bridge_read):
     if command == "get_status":
         queue = bridge(secret, "queue")
         account = bridge(secret, "account")
-        if (queue.get("schema") != "zen-core/queue-v1"
+        if (not isinstance(queue, dict) or queue.get("schema") != "zen-core/queue-v1"
                 or queue.get("publicationAuthorized") is not False or queue.get("rssEnabled") is not False
-                or type(queue.get("stopped")) is not bool
-                or account.get("schema") != "zen-core/account-status-v1"
-                or type(account.get("executionEnabled")) is not bool):
+                or type(queue.get("stopped")) is not bool):
             raise CoreBlocked("chat_bridge_contract_invalid")
-        lanes = account.get("productionLanes") or {}
-        return {"source": "live_control", "stopped": queue["stopped"],
-                "privateExecutionConfigured": account["executionEnabled"],
-                "productionHold": bool(account.get("production")),
-                "claudyHold": bool(account.get("claudyEditorial")),
-                "laneHolds": {k: bool(lanes.get(k)) for k in ("science", "cinema", "legends")},
-                "chatHold": bool(account.get("chat")), "publicationAuthorized": False, "rssEnabled": False}
+        try:
+            flags = account_flags(account)
+        except CoreBlocked:
+            raise CoreBlocked("chat_bridge_contract_invalid") from None
+        return {"source": "live_control", "stopped": queue["stopped"], **flags,
+                "publicationAuthorized": False, "rssEnabled": False}
     raw, revision = store.read(STATE)
     if not raw or not revision:
         raise CoreBlocked("chat_ledger_unavailable")

@@ -34,6 +34,33 @@ def validate_control(row, job_id, mode, *, now=None, require_execution=True):
     return revision
 
 
+def account_flags(row, *, now=None):
+    """Project a fresh, complete Worker observation. Missing or malformed never means free."""
+    now = int(time.time() * 1000) if now is None else now
+    keys = {"schema", "observedAt", "executionEnabled", "production", "claudyEditorial", "chat", "productionLanes"}
+    if (not isinstance(row, dict) or not keys <= row.keys()
+            or row["schema"] != "zen-core/account-status-v1" or type(row["executionEnabled"]) is not bool
+            or type(row["observedAt"]) is not int or not now - 30000 <= row["observedAt"] <= now + 5000
+            or not isinstance(row["productionLanes"], dict)
+            or set(row["productionLanes"]) != {"cinema", "legends", "science"}):
+        raise CoreBlocked("account_status_invalid")
+
+    def occupied(hold, *, chat=False):
+        if hold is None:
+            return False
+        field = "status" if chat else "operation"
+        if (not isinstance(hold, dict) or not isinstance(hold.get("id"), str) or not hold["id"].strip()
+                or type(hold.get("startedAt")) is not int or hold["startedAt"] <= 0
+                or not isinstance(hold.get(field), str) or not hold[field].strip()):
+            raise CoreBlocked("account_status_invalid")
+        return True
+
+    return {"privateExecutionConfigured": row["executionEnabled"],
+            "productionHold": occupied(row["production"]), "claudyHold": occupied(row["claudyEditorial"]),
+            "chatHold": occupied(row["chat"], chat=True),
+            "laneHolds": {k: occupied(v) for k, v in row["productionLanes"].items()}}
+
+
 def control_guard(endpoint, secret):
     parsed = urlsplit(endpoint or "")
     if (parsed.scheme != "https" or not parsed.hostname or parsed.username or parsed.password
