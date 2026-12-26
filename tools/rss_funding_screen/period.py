@@ -163,6 +163,22 @@ def collect(key,*,request=wire):
             'verifiedPeriodRemainderRub':str(min(remaining,limit-day)) if status=='daily_readings_agree' else None}
 
 
+def key_id_fingerprint(value, token):
+    # GET /v1/key -> KeyResponse.data -> Key.hash in https://routerai.ru/api/openapi.json:
+    # an opaque JSON string (no declared charset, pattern or digest encoding). The
+    # authentication guide distinguishes this rotation-stable ID from the bearer token.
+    # Apply a conservative local size/control policy, not a made-up hash alphabet.
+    # Never normalize, strip, URL-decode, or round-trip the value through a path.
+    require(type(value) is str and 1 <= len(value) <= 256 and value.isprintable()
+            and not any(c.isspace() for c in value) and token not in value
+            and not value.casefold().startswith(('sk-', 'rmcp_')))
+    raw=value.encode('utf-8', errors='strict')
+    require(len(raw) <= 256)
+    # Identical byte domain for previously accepted ASCII IDs. Only this fingerprint
+    # goes into the private receipt; no (possibly sensitive) provider field is logged.
+    return hashlib.sha256(b'private-routerai-stable-key-id-v1\0'+raw).hexdigest()
+
+
 def collect_observation(key,*,request=wire):
     # Observation only. Do not change collect(), which is also called by the independent payer.
     # Record optional canonical ancillary fields from both of the already-issued direct reads.
@@ -177,13 +193,9 @@ def collect_observation(key,*,request=wire):
             with stage('rest_key'):
                 require(type(row) is dict)
             with stage('key_identity_format'):
-                label=row.get('hash')
-                if label is not None:
-                    # Provider identifier only; the secret and raw identifier never leave this process.
-                    require(type(label) is str and re.fullmatch(r'[A-Za-z0-9._:-]{1,256}',label))
-                    fingerprint=hashlib.sha256(b'private-routerai-stable-key-id-v1\0'+label.encode('ascii')).hexdigest()
-                else:
-                    fingerprint=None
+                # Missing ancillary metadata remains unknown; a *present* invalid ID is never
+                # silently discarded or replaced with the token, key name or another identifier.
+                fingerprint=key_id_fingerprint(row['hash'],key) if 'hash' in row else None
             with stage('key_month_value'):
                 usage_monthly=rub(row['usage_monthly']) if 'usage_monthly' in row else None
                 require(usage_monthly is None or usage_monthly<=rub(row['usage']))

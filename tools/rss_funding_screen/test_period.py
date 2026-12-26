@@ -142,7 +142,7 @@ class FreshObservations(unittest.TestCase):
     def test_ancillary_fields_optional_but_not_ambiguous(self):
         f=Fake();v=p.collect_observation('fixture-token',request=f);self.assertIsNone(v['keyFingerprint']);self.assertIsNone(v['usageCurrentMonthRub'])
         for k,bad in [('usage_monthly',True),('usage_monthly','0'),('usage_monthly',-1),('usage_monthly',1201),
-                      ('hash',True),('hash','bad/identifier'),('hash','a'*257)]:
+                      ('hash',True),('hash','bad identifier'),('hash','a'*257)]:
             f=Fake();f.key[k]=bad
             with self.subTest(k=k,bad=bad),self.assertRaises(ValueError):p.collect_observation('fixture-token',request=f)
         for k,bad in [('usage_monthly',72),('hash','changed')]:
@@ -151,6 +151,34 @@ class FreshObservations(unittest.TestCase):
                 value,sid=f(*a)
                 return (dict(value,**{k:bad}),sid) if a[1]=='key' and f.trace.count('key')==2 else (value,sid)
             with self.subTest(k=k),self.assertRaises(ValueError):p.collect_observation('fixture-token',request=drift)
+    def test_opaque_identity_preserves_exact_bytes_and_previous_receipt_domain(self):
+        values=['old-id.1:example','id+/=:$%a','id%2Fpart','id/part','\u00e9','e\u0301','a'*256,'\u00e9'*128]
+        seen=set()
+        for value in values:
+            f=Fake();f.key['hash']=value;del f.key['usage_daily']
+            row=p.collect_observation('fixture-token',request=f)
+            expected=p.hashlib.sha256(b'private-routerai-stable-key-id-v1\0'+value.encode('utf-8')).hexdigest()
+            self.assertEqual(row['keyFingerprint'],expected)
+            self.assertNotIn(expected,seen);seen.add(expected)
+            self.assertNotIn('hash',row);self.assertFalse(any(raw==value for raw in row.values()))
+            self.assertEqual((row['status'],row['verifiedPeriodRemainderRub']),('hold_daily_reading_missing',None))
+            self.assertEqual(f.trace,['key','credits','start','ack','list','balance','key','credits'])
+    def test_present_invalid_identity_fails_closed_without_secret_egress_or_next_read(self):
+        for value in [None,17,True,[],{},'', 'a'*257,'\u00e9'*129,
+                      'x\0x','x\ny','x\x7fy','a\u200bb','\ud800','id with space',
+                      'fixture-token','x/fixture-token','sk-example-only','RMCP_EXAMPLE_ONLY']:
+            f=Fake();f.key['hash']=value
+            with self.assertRaises(p.StageFailure) as err:p.collect_observation('fixture-token',request=f)
+            self.assertEqual(err.exception.code,'key_identity_format');self.assertEqual(f.trace,['key'])
+    def test_opaque_identity_changed_between_direct_reads_still_blocks_observation(self):
+        f=Fake();f.key['hash']='id%2Fpart'
+        def request(*args):
+            row,sid=f(*args)
+            if args[1]=='key' and f.trace.count('key')==2:row=dict(row,hash='id/part')
+            return row,sid
+        with self.assertRaises(p.StageFailure) as err:p.collect_observation('fixture-token',request=request)
+        self.assertEqual(err.exception.code,'key_metadata_changed')
+
     def test_authenticated_workflow_and_run_required(self):
         e=self.env();self.assertEqual(p.fresh_context(e),'12345')
         for k,bad in {'GITHUB_ACTOR':'other','GITHUB_TRIGGERING_ACTOR':'other',
@@ -211,7 +239,7 @@ class SafeFailureStages(unittest.TestCase):
                 self.assertStage(code,lambda:p.collect_observation('fixture-token',request=request))
                 self.assertEqual(ops.count(op),1)
     def test_independent_shapes_and_concurrent_changes(self):
-        for k,bad,code in [('hash','value/with/slash','key_identity_format'),('usage_monthly',None,'key_month_value'),
+        for k,bad,code in [('hash','value with space','key_identity_format'),('usage_monthly',None,'key_month_value'),
                            ('usage_monthly',1201,'key_month_value'),('disabled',True,'meter_contract')]:
             f=Fake();f.key[k]=bad
             with self.subTest(k=k):self.assertStage(code,lambda:p.collect_observation('fixture-token',request=f))
