@@ -121,6 +121,19 @@ def _title_terms(key):
             and (len(word) >= 4 or re.search(r"[^a-zа-я0-9]", word))}
 
 
+# Match the specific published device, not all elevator or floor stories.
+# Historical titles can use an adjective or a relative clause for the floor.
+_LIFT_WORD = re.compile(r"\bлифт(?:а|у|ом|е|ы|ов|ам|ами|ах)?\b")
+_ABSENT_FLOOR = re.compile(
+    r"\b(?:несуществующ(?:ий|его|ему|им|ем) этаж(?:а|у|ом|е)?"
+    r"|этаж(?:а|у|ом|е)? которого (?:нет|не существует))\b"
+)
+
+
+def _missing_floor_lift(key):
+    return bool(_LIFT_WORD.search(key) and _ABSENT_FLOOR.search(key))
+
+
 def topic_duplicate_reason(channel, topic, prior_titles=(), *, original_titles=False):
     """Use full film titles only for orders which pinned the new comparison."""
     original_titles = original_titles and channel == "cinema"
@@ -131,12 +144,16 @@ def topic_duplicate_reason(channel, topic, prior_titles=(), *, original_titles=F
     if _catalog_match(channel,topic):
         return "previously_covered_subject"
     proposed=_title_terms(key) if original_titles else words(topic)
+    # Both titles must identify the same device, in this channel only.
+    absent_floor_lift = channel == "legends" and _missing_floor_lift(key)
     for old in prior_titles:
         old_key=key_for(old)
         if not old_key:
             continue
         if key==old_key:
             return "exact_previous_title"
+        if absent_floor_lift and _missing_floor_lift(old_key):
+            return "near_previous_topic"
         if min(len(key),len(old_key))>=16 and SequenceMatcher(None,key,old_key).ratio()>=0.82:
             return "near_previous_title"
         known=_title_terms(old_key) if original_titles else words(old)
