@@ -31,6 +31,7 @@ def require(value):
 
 STAGES=frozenset({'owner_context','trusted_setup','private_destination','rest_key','rest_credits',
     'mcp_handshake','mcp_catalog','mcp_balance','key_identity_format','key_month_value','key_metadata_changed',
+    'key_identity_changed','key_monthly_changed','key_identity_and_monthly_changed',
     'meter_contract','observation_window','private_encode','private_write','private_verify'})
 
 
@@ -204,8 +205,14 @@ def collect_observation(key,*,request=wire):
     with stage('meter_contract'):
         measured=collect(key,request=record)
     with stage('key_metadata_changed'):
-        require(len(evidence)==2 and evidence[0]==evidence[1])
-    fingerprint,monthly=evidence[0]
+        require(len(evidence)==2)
+    (fingerprint,monthly),(other_id,other_month)=evidence
+    # Same refusal for every differing pair. Only disclose which comparison failed,
+    # never either field, fingerprint, presence, amount or direction of the change.
+    if fingerprint!=other_id:
+        raise StageFailure('key_identity_and_monthly_changed' if monthly!=other_month else 'key_identity_changed')
+    if monthly!=other_month:
+        raise StageFailure('key_monthly_changed')
     return {**measured,'keyFingerprint':fingerprint,
             'usageCurrentMonthRub':None if monthly is None else str(monthly)}
 

@@ -177,7 +177,7 @@ class FreshObservations(unittest.TestCase):
             if args[1]=='key' and f.trace.count('key')==2:row=dict(row,hash='id/part')
             return row,sid
         with self.assertRaises(p.StageFailure) as err:p.collect_observation('fixture-token',request=request)
-        self.assertEqual(err.exception.code,'key_metadata_changed')
+        self.assertEqual(err.exception.code,'key_identity_changed')
 
     def test_authenticated_workflow_and_run_required(self):
         e=self.env();self.assertEqual(p.fresh_context(e),'12345')
@@ -228,6 +228,41 @@ class SafeFailureStages(unittest.TestCase):
             synthetic=FreshObservations().env()
             with patch.object(p.Path,'cwd',return_value=Path('absent-offline-fixture')):
                 self.assertStage('trusted_setup',lambda:p.live(synthetic))
+    def test_metadata_drift_refuses_write_and_reveals_only_fixed_category(self):
+        # Values exist only in this offline fixture. Absence is not zero or an identity.
+        cases=[
+            ({'hash':'old/private'},{'hash':'new/private'},'key_identity_changed'),
+            ({},{'hash':'new/private'},'key_identity_changed'),
+            ({'hash':'old/private'},{},'key_identity_changed'),
+            ({'usage_monthly':7},{'usage_monthly':8},'key_monthly_changed'),
+            ({},{'usage_monthly':0},'key_monthly_changed'),
+            ({'usage_monthly':0},{},'key_monthly_changed'),
+            ({'hash':'old/private','usage_monthly':8},{'hash':'new/private','usage_monthly':7},'key_identity_and_monthly_changed'),
+            ({'hash':'old/private'},{'usage_monthly':0},'key_identity_and_monthly_changed')]
+        for first,second,code in cases:
+            f=Fake();mem,h=FreshObservations().store()
+            def request(*args):
+                row,sid=f(*args)
+                if args[1]=='key':row={**row,**(first if f.trace.count('key')==1 else second)}
+                return row,sid
+            def live(_):
+                p.persist(mem,h,HASH,lambda:p.collect_observation('fixture-token',request=request),run_id='123',now=lambda:100)
+            out=io.StringIO()
+            with self.subTest(code=code),patch.object(p,'live',live),redirect_stdout(out),redirect_stderr(out):
+                self.assertEqual(p.cli(),1)
+                self.assertEqual(out.getvalue(),'private_period_observation=not_confirmed stage='+code+'\n')
+                self.assertEqual(f.trace,['key','credits','start','ack','list','balance','key','credits'])
+                self.assertFalse(mem.writes)
+    def test_different_decimal_scale_is_not_drift_nor_a_daily_reading(self):
+        f=Fake();del f.key['usage_daily']
+        def request(*args):
+            row,sid=f(*args)
+            if args[1]=='key':row={**row,'hash':'id%2Fpart','usage_monthly':7 if f.trace.count('key')==1 else D('7.00')}
+            return row,sid
+        out=p.collect_observation('fixture-token',request=request)
+        self.assertEqual(out['status'],'hold_daily_reading_missing')
+        self.assertIsNone(out['verifiedPeriodRemainderRub'])
+        self.assertEqual(out['usageCurrentMonthRub'],'7')
     def test_transport_stages_never_resend(self):
         for op,code in {'key':'rest_key','credits':'rest_credits','start':'mcp_handshake','ack':'mcp_handshake','list':'mcp_catalog','balance':'mcp_balance'}.items():
             f=Fake();ops=[]
@@ -249,7 +284,7 @@ class SafeFailureStages(unittest.TestCase):
         def changed(*args):
             row,sid=f(*args)
             return (dict(row,hash='beta'),sid) if args[1]=='key' and f.trace.count('key')==2 else (row,sid)
-        self.assertStage('key_metadata_changed',lambda:p.collect_observation('fixture-token',request=changed))
+        self.assertStage('key_identity_changed',lambda:p.collect_observation('fixture-token',request=changed))
     def test_private_destination_write_verify_are_distinct(self):
         def probe():return p.collect_observation('fixture-token',request=Fake())
         path=p.FRESH_ROOT+'/123.json'
