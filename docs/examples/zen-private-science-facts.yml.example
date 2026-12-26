@@ -1,0 +1,50 @@
+name: One private Mars fact correction (DeepSeek, separately approved cap)
+on:
+  workflow_dispatch:
+    inputs:
+      confirm_science_one:
+        description: One Mars fact repair only. No other calls, QA purchase, delivery, or publication.
+        required: true
+        type: boolean
+        default: false
+      max_rub:
+        description: Fresh total RUB cap for this science repair (0.01 to 10.00). No default.
+        type: string
+        required: true
+      expires_utc:
+        description: UTC expiry YYYY-MM-DDTHH:MM:SSZ, no more than 30 minutes from dispatch.
+        type: string
+        required: true
+permissions:
+  contents: read
+concurrency:
+  group: zen-core-intake-runner-science
+  cancel-in-progress: false
+jobs:
+  private-revision:
+    if: github.repository == 'kaokshi/kaokshi.github.io' && github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && github.actor == 'kaokshi' && github.triggering_actor == 'kaokshi' && github.actor_id == '270664787' && github.run_attempt == 1 && inputs.confirm_science_one
+    runs-on: ubuntu-latest
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Test release boundaries without secrets
+        run: |
+          set -eu
+          test -z "${RUNNER_DEBUG:-}"
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          python -m pip install -r requirements-quality.txt
+          python -B -m unittest -q tests.test_editorial_blocked_revision tests.test_editorial_science_source_contract tests.test_editorial_science_repair_packet tests.test_editorial_science_one_shot
+      - name: Review-only template (no live adapter installed)
+        if: runner.debug != '1'
+        env:
+          SCIENCE_MAX_RUB: ${{ inputs.max_rub }}
+          SCIENCE_EXPIRES_UTC: ${{ inputs.expires_utc }}
+          CONFIRM_SCIENCE_ONE: ${{ inputs.confirm_science_one }}
+          # GITHUB_WORKFLOW_SHA is set explicitly for runners lacking the built-in variable.
+          TRUSTED_WORKFLOW_SHA: ${{ github.workflow_sha }}
+        run: |
+          echo 'Review only. No independent key binding, trusted dispatch receipt, or live inference adapter installed.'
+          exit 1
