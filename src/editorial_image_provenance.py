@@ -158,3 +158,72 @@ def with_attribution(body, sources):
         if matches != 1:
             raise ProvenanceError("attribution_figure_mismatch")
     return result
+
+
+def require_release_rights(sources):
+    """Require affirmative evidence at the new-release boundary, never at discovery.
+
+    A verified origin, a private visual QA and a general release decision are
+    separate facts. This function neither interprets an unreviewed licence
+    nor promotes a private status. Historical site records are not rewritten.
+    """
+    from urllib.parse import urlsplit
+    from .editorial_images import LICENSES
+
+    def has_url(value):
+        if not isinstance(value, str) or re.search(r"[\s\x00-\x1f\x7f\\]", value):
+            return False
+        try:
+            url = urlsplit(value)
+            return (url.scheme == "https" and bool(url.hostname) and url.username is None
+                    and url.password is None and url.port in (None, 443) and not url.netloc.endswith(":"))
+        except ValueError:
+            return False
+
+    if not isinstance(sources, list) or not sources:
+        raise ProvenanceError("image_rights_unconfirmed")
+    for row in sources:
+        if (not isinstance(row, dict) or not isinstance(row.get("source"), str)
+                or not row["source"].strip() or row.get("ai_generated") is not False):
+            raise ProvenanceError("image_rights_unconfirmed")
+        status = row.get("rights_status")
+        if status == "original_programmatic_graphic" and row.get("kind") == "diagram":
+            continue
+        if (status != "license_metadata_verified" or row.get("kind") not in ("photo", "diagram")
+                or not isinstance(row.get("license"), str) or not row["license"].strip()
+                or not has_url(row.get("source_page")) or not has_url(row.get("license_url"))):
+            raise ProvenanceError("image_rights_unconfirmed")
+        _credit(row)
+        # Match the production licence registry, including alternate CC labels
+        # in the reviewed science catalogue. Reject unrecognised CC grants.
+        name = row["license"].strip().upper().replace(" ", "-")
+        if name.startswith("CC"):
+            if LICENSES.get(name) != row["license_url"].rstrip("/") + "/":
+                raise ProvenanceError("image_license_mismatch")
+        elif not _catalogued_grant(row):
+            raise ProvenanceError("image_rights_unconfirmed")
+
+
+def _catalogued_grant(row):
+    """For non-CC assets require the original bytes and the pinned source terms."""
+    from pathlib import Path
+
+    fingerprint = row.get("original_sha256") or row.get("sha256")
+    if not isinstance(fingerprint, str) or not re.fullmatch(r"[a-f0-9]{64}", fingerprint):
+        return False
+    if (row.get("source") == "National Park Service" and row["license"] == "Public domain (NPS)"
+            and row["license_url"] == "https://www.nps.gov/aboutus/disclaimer.htm"):
+        from .editorial_routerai_two_articles import (CAVE_SOURCE, NPS_ARCHIVED_PHOTOS,
+                                                     NPS_DETAIL_PAGE, NPS_DETAIL_PHOTOS)
+        catalogues = {CAVE_SOURCE: NPS_ARCHIVED_PHOTOS, NPS_DETAIL_PAGE: NPS_DETAIL_PHOTOS}
+        if any(item[2] == fingerprint for item in catalogues.get(row.get("source_page"), {}).values()):
+            return True
+    path = Path(__file__).resolve().parents[1] / "config" / "editorial_science_recovery_assets.json"
+    try:
+        entries = json.loads(path.read_bytes())
+    except (OSError, ValueError):
+        return False
+    return isinstance(entries, list) and any(
+        isinstance(item, dict) and item.get("sha256") == fingerprint
+        and all(item.get(key) == row.get(key) for key in ("source", "source_page", "license", "license_url", "kind"))
+        for item in entries)
