@@ -1,5 +1,6 @@
 """One read-only daily-key observation. Never grants spending authority."""
 import hashlib
+from hmac import compare_digest
 import io
 import json
 import os
@@ -31,7 +32,7 @@ def require(value):
 
 STAGES=frozenset({'owner_context','trusted_setup','private_destination','rest_key','rest_credits',
     'mcp_handshake','mcp_catalog','mcp_balance','key_identity_format','key_month_value','key_metadata_changed',
-    'key_identity_changed','key_monthly_changed','key_identity_and_monthly_changed',
+    'project_pin_missing','project_key_mismatch','key_identity_changed','key_monthly_changed','key_identity_and_monthly_changed',
     'meter_contract','observation_window','private_encode','private_write','private_verify'})
 
 
@@ -165,13 +166,18 @@ def collect(key,*,request=wire):
 
 
 def key_id_fingerprint(value, token):
+    require(type(value) is str and type(token) is str and token not in value)
+    return inventory_id_fingerprint(value)
+
+
+def inventory_id_fingerprint(value):
     # GET /v1/key -> KeyResponse.data -> Key.hash in https://routerai.ru/api/openapi.json:
     # an opaque JSON string (no declared charset, pattern or digest encoding). The
     # authentication guide distinguishes this rotation-stable ID from the bearer token.
     # Apply a conservative local size/control policy, not a made-up hash alphabet.
     # Never normalize, strip, URL-decode, or round-trip the value through a path.
     require(type(value) is str and 1 <= len(value) <= 256 and value.isprintable()
-            and not any(c.isspace() for c in value) and token not in value
+            and not any(c.isspace() for c in value)
             and not value.casefold().startswith(('sk-', 'rmcp_')))
     raw=value.encode('utf-8', errors='strict')
     require(len(raw) <= 256)
@@ -215,6 +221,30 @@ def collect_observation(key,*,request=wire):
         raise StageFailure('key_monthly_changed')
     return {**measured,'keyFingerprint':fingerprint,
             'usageCurrentMonthRub':None if monthly is None else str(monthly)}
+
+
+def anchored_observation(key, pin, *, request=wire):
+    """Compare both service reads to a separately supplied admin fingerprint.
+
+    Fail before any remote read if unconfigured. A mismatch stops immediately,
+    including on the first GET. Never turn a different balance into evidence
+    for the project. The original daily and mirror checks stay mandatory.
+    """
+    with stage("project_pin_missing"):
+        require(type(pin) is str and re.fullmatch(r"[0-9a-f]{64}", pin))
+
+    def pinned(*args):
+        row, sid = request(*args)
+        if args[1] == "key":
+            with stage("project_key_mismatch"):
+                observed = key_id_fingerprint(row["hash"], key)
+                require(compare_digest(observed, pin))
+        return row, sid
+
+    result = collect_observation(key, request=pinned)
+    with stage("project_key_mismatch"):
+        require(compare_digest(result["keyFingerprint"], pin))
+    return {**result, "independentProjectPinMatched": True}
 
 
 def fresh_context(env):
@@ -263,7 +293,8 @@ def live(env):
         from src.editorial_zen_cloud import GitHubStore,REPO,ROOT,blob_sha
         require(REPO==base.PRIVATE_REPO and ROOT==base.ROOT);store=GitHubStore(env['EDITORIAL_PRIVATE_TOKEN'])
         key=env['ROUTERAI_API_KEY']
-    persist(store,blob_sha,env['GITHUB_SHA'],lambda:collect_observation(key),run_id=run)
+    pin = env.get("ZEN_PROJECT_KEY_FINGERPRINT")
+    persist(store,blob_sha,env['GITHUB_SHA'],lambda:anchored_observation(key,pin),run_id=run)
 
 
 def cli():

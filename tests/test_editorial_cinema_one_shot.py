@@ -10,11 +10,12 @@ from src.editorial_zen_core import Core, CoreBlocked
 from src.editorial_zen_cloud import CloudCore, Conflict
 
 JOB='agent:00000000-0000-0000-0000-000000000001'; ART=JOB+'/cinema/1'; OP=ART+'/'+s.STEP
-REF='a'*40; SHA='e'*40
+REF='a'*40; SHA='e'*40; FIXTURE_PIN='2'*64
 ENV=dict(GITHUB_ACTOR='kaokshi',GITHUB_TRIGGERING_ACTOR='kaokshi',GITHUB_REPOSITORY=s.REPO,
          GITHUB_ACTOR_ID='270664787',GITHUB_EVENT_NAME='workflow_dispatch',GITHUB_RUN_ATTEMPT='1',
          GITHUB_REF='refs/heads/main',GITHUB_WORKFLOW_REF=s.REPO+'/'+s.WF+'@refs/heads/main',
-         GITHUB_SHA=SHA,TRUSTED_WORKFLOW_SHA=SHA,GITHUB_RUN_ID='200',CONFIRM_ONE='true')
+         GITHUB_SHA=SHA,TRUSTED_WORKFLOW_SHA=SHA,GITHUB_RUN_ID='200',CONFIRM_ONE='true',
+         ZEN_PROJECT_KEY_FINGERPRINT=FIXTURE_PIN)
 
 class Store:
     branch='main'
@@ -46,7 +47,7 @@ class Dispatch(unittest.TestCase):
         self.b=SimpleNamespace(article=ART,operation=OP,variant='cinema-intro',mode_revision=1,
                 original_author_model='oldwriter',original_editor_model='oldeditor',evidence_sha256='d'*64,
                 parent_text_sha256=s.digest(b'old synthetic text'))
-        self.meter=dict(status='daily_readings_agree',dailyFieldPresent=True,mirrorMatches=True,schemaDeclaresTotal=True,
+        self.meter=dict(keyFingerprint=FIXTURE_PIN,status='daily_readings_agree',dailyFieldPresent=True,mirrorMatches=True,schemaDeclaresTotal=True,
                         usageDailyRub='5',verifiedPeriodRemainderRub='40',creditsRub='50',reportedRemainingRub='40',declaredDayLimitRub='45')
         self.body={'model':s.MODEL,'reasoning':{'enabled':False},'max_tokens':1200,
             'messages':[{'role':'system','content':'fixture'},{'role':'user','content':'sample'}]}
@@ -67,6 +68,7 @@ class Dispatch(unittest.TestCase):
         self.events.append(args)
         if self.failure=='claim_error' and args[0]=='claim':raise CoreBlocked('account_gate_unavailable')
         if self.failure=='change_tariff' and args[0]=='claim':self.rates['prompt']*=2
+        if self.failure=='change_key' and args[0]=='claim':self.meter['keyFingerprint']='3'*64
         if self.failure=='change_room' and args[0]=='claim':self.meter['reportedRemainingRub']='0.01'
     def route(self,path,key,body=None,**options):
         if body is None:
@@ -130,6 +132,50 @@ class Dispatch(unittest.TestCase):
             with self.subTest(k=k),patch.dict(self.meter,{k:v}),self.assertRaises(CoreBlocked):self.invoke()
         with patch.dict(self.rates,prompt=D('1')),self.assertRaises(CoreBlocked):self.invoke()
         self.assertFalse(self.sends or self.events)
+    def test_real_cli_wires_identity_observation_without_printing_the_pin(self):
+        import io
+        from contextlib import redirect_stdout
+        from tools.rss_funding_screen import period
+        output = io.StringIO()
+        env = {**ENV, 'EDITORIAL_PRIVATE_TOKEN': 'fixture', 'ROUTERAI_API_KEY': 'fixture'}
+        with patch.dict(os.environ, env, clear=True), redirect_stdout(output), \
+                patch.object(s, 'configured_guard'), patch.object(s, 'configured_account'), \
+                patch.object(s, 'GitHubStore'), patch.object(s, 'run', side_effect=CoreBlocked(
+                    'project_key_unconfirmed')) as route:
+            self.assertEqual(s.cli(), 1)
+        self.assertIs(route.call_args.kwargs['meter'], period.collect_observation)
+        self.assertNotIn(FIXTURE_PIN, output.getvalue())
+        self.assertIn('project_key_unconfirmed', output.getvalue())
+
+    def test_missing_or_wrong_identity_never_claims_even_when_balances_match(self):
+        for invalid in (None, '', False, '2'*63, '3'*64, '\u0430'*64):
+            with self.subTest(invalid=invalid), patch.dict(self.meter, keyFingerprint=invalid):
+                with self.assertRaisesRegex(CoreBlocked, 'project_key_unconfirmed'):
+                    self.invoke()
+        with self.assertRaisesRegex(CoreBlocked, 'project_key_unconfirmed'):
+            self.invoke({k:v for k,v in ENV.items() if k!='ZEN_PROJECT_KEY_FINGERPRINT'})
+        self.assertFalse(self.events or self.sends)
+        self.assertEqual(set(self.store.data), {s.STATE})
+
+    def test_identity_changes_under_account_lock_never_send_or_retry(self):
+        self.failure = 'change_key'
+        with self.assertRaisesRegex(CoreBlocked, 'project_key_unconfirmed'):
+            self.invoke()
+        self.assertEqual([event[0] for event in self.events], ['claim'])
+        self.assertFalse(self.sends)
+        self.meter['keyFingerprint'] = FIXTURE_PIN
+        with self.assertRaises(CoreBlocked):
+            self.invoke()
+        self.assertFalse(self.sends)
+
+    def test_meter_staleness_including_midnight_in_either_zone(self):
+        from datetime import datetime, timedelta, timezone
+        for hour, seconds in [(20,2), (23,2), (12,120), (12,-1)]:
+            start = datetime(2026,1,1,hour,59,59,tzinfo=timezone.utc)
+            with self.subTest(hour=hour,seconds=seconds), self.assertRaisesRegex(
+                    CoreBlocked, 'provider_observation_stale'):
+                s._fresh(start,start+timedelta(seconds=seconds))
+
     def test_known_provider_shape_without_daily_is_a_free_stop(self):
         self.meter.update(status='hold_daily_reading_missing',dailyFieldPresent=False,usageDailyRub=None,
                 creditsRub='900',reportedRemainingRub='550',declaredDayLimitRub='550',verifiedPeriodRemainderRub=None)
@@ -163,6 +209,8 @@ class Dispatch(unittest.TestCase):
         for x in ('schedule:', 'push:', 'pull_request','actions: write','TELEGRAM_BOT_TOKEN','ZEN_CORE_PRODUCTION_ENABLED','inputs.pilot_job'):
             self.assertNotIn(x,t)
         self.assertIn('default: false',t);self.assertIn('github.event_name == \'workflow_dispatch\'',t)
+        self.assertIn('ZEN_PROJECT_KEY_FINGERPRINT: ${{ secrets.ZEN_PROJECT_KEY_FINGERPRINT }}',t)
+        self.assertNotIn('inputs.key', t)
 
 
 class EndToEnd(unittest.TestCase):
@@ -190,7 +238,7 @@ class EndToEnd(unittest.TestCase):
         def budget():return dict(source='private_ledger_and_live_owner_policy',ledgerRevision=live.read(s.STATE)[1],budget=c.access(lambda x:x.budget(x.day())))
         def call():
             s.run(ENV,live=live,frozen=lambda r:arc,control=lambda j,m:1,account=lambda *x:actions.append(x),budget=budget,
-                token='test-only',router=route,meter=lambda _:dict(mirrorMatches=True,schemaDeclaresTotal=True,status='daily_readings_agree',
+                token='test-only',router=route,meter=lambda _:dict(keyFingerprint=FIXTURE_PIN,mirrorMatches=True,schemaDeclaresTotal=True,status='daily_readings_agree',
                 dailyFieldPresent=True,usageDailyRub='0',reportedRemainingRub='50',verifiedPeriodRemainderRub='50',declaredDayLimitRub='50',creditsRub='50'))
         with patch.object(s,'TARGET',scope),patch.object(s.cinema,'TARGET',scope),patch.object(s,'REPORT',film.basis.report_sha256):
             call()

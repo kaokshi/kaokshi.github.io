@@ -54,7 +54,7 @@ PREFIX = "articles/" + publish.digest(ARTICLE) + "/"
 @lru_cache(maxsize=12)
 def packaged(images=7, width=1440, chars=4200, reason=None, *, original_graphics=False,
              first_heading="Место и порядок", final_paragraph=None, first_paragraph=None,
-             expect_replay_block=False, pin_images=False):
+             expect_replay_block=False, pin_images=False, pending=False):
     """Use the actual private DOCX/RSS assembly and content-addressed paths."""
     headings = [first_heading, "Первая подмена", "Правила, выведенные опытным путём",
                 "Цена любопытства", "Объяснение изнутри мира", "Утренний рейс", "Последняя смена"]
@@ -88,7 +88,12 @@ def packaged(images=7, width=1440, chars=4200, reason=None, *, original_graphics
                    "kind": "illustration", "source": "fixture", "section": max(i, 1),
                    "cover_score": int(i == 0), "ai_generated": True, "rights_status": "rights_review_pending"}
             if original_graphics:
-                row.update(ai_generated=False, rights_status="original_programmatic_graphic")
+                row.update(ai_generated=False, kind="diagram", rights_status="original_programmatic_graphic")
+            elif not pending:
+                # The generated pending fixture is retained for explicit negative tests.
+                row.update(kind="photo", ai_generated=False, rights_status="license_metadata_verified",
+                           source_page="https://example.invalid/fixture", license="CC0-1.0",
+                           license_url="https://creativecommons.org/publicdomain/zero/1.0/")
             if pin_images:
                 # These are CLIP scores; the ordered review still chose slot zero.
                 row.update(cover_score=i + .25, model="fixture", scene="Кадр " + str(i))
@@ -929,13 +934,51 @@ class PublishTest(unittest.TestCase):
             self.assertEqual(len(source["sha256"]), 64)
 
     def test_pending_rights_are_not_upgraded(self):
-        record = publish.public_article(Store(artifacts()), ARTICLE, owner_approved=True)
+        data = packaged(pending=True, pin_images=True)
+        record = publish.inspect_candidate(Store(data), ARTICLE)
+        self.assertFalse(record["publication_authorized"])
+        self.assertFalse(record["rights_reviewed"])
+        self.assertIs(record["release_hold"], True)
+        self.assertEqual(record["status"], "draft")
+        with self.assertRaisesRegex(publish.PublishBlocked, "image_rights_unconfirmed"):
+            publish.public_article(Store(data), ARTICLE, owner_approved=True)
         self.assertEqual(record["image_rights_audit"]["rights_status_counts"],
                          {"rights_review_pending": 7})
         self.assertIsNone(record["image_sources"][0]["license"])
         self.assertEqual(record["image_sources"][0]["source"], "fixture")
         self.assertEqual(record["image_rights_audit"]["legal_clearance"],
                          "not_established_by_metadata")
+
+    def test_one_unconfirmed_slot_blocks_release_even_with_the_owner_flag(self):
+        data = artifacts()
+        accepted = PREFIX + "accepted/5.json"
+        sidecar = PREFIX + "legends/images/image-05.json"
+        row = json.loads(data[accepted])
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            config = root / "site.json"
+            config.write_text('{"publication_enabled":true}', encoding="utf-8")
+            with patch.multiple(publish, ROOT=root, SITE_CONFIG=config, ARTICLES=root / "content/articles"):
+                for change in ({"rights_status": None}, {"rights_status": "not_checked"},
+                               {"rights_status": "rights_review_pending"}, {"rights_status": "ok"},
+                               {"ai_generated": True}, {"license": "unknown"}, {"license_url": None},
+                               {"license_url": "https://example.invalid/unknown"},
+                               {"source_page": "https://user@example.invalid"},
+                               {"rights_status": "original_programmatic_graphic"}):
+                    raw = json_bytes({**row, **change})
+                    for dry in (False, True):
+                        with self.subTest(change=change, dry=dry), self.assertRaisesRegex(
+                                publish.PublishBlocked, "image_(rights_unconfirmed|license_mismatch)"):
+                            publish.publish(Store({**data, accepted: raw, sidecar: raw}), ARTICLE,
+                                            owner_approved=True, dry_run=dry)
+            self.assertFalse((root / "content").exists())
+
+    def test_original_programmatic_diagrams_still_require_a_separate_decision(self):
+        store = Store(packaged(original_graphics=True, pin_images=True))
+        self.assertFalse(publish.inspect_candidate(store, ARTICLE)["publication_authorized"])
+        with self.assertRaisesRegex(publish.PublishBlocked, "owner_approval_missing"):
+            publish.public_article(store, ARTICLE)
+        self.assertTrue(publish.public_article(store, ARTICLE, owner_approved=True)["rights_reviewed"])
 
     def test_incomplete_credits_or_broken_sidecars_block_even_before_the_first_write(self):
         from src.editorial_image_provenance import with_attribution

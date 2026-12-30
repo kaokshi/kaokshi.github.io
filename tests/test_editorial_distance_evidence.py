@@ -107,6 +107,28 @@ class DistanceEvidenceTest(TestCase):
         self.assertEqual(preview_distance_evidence_v10(claim, audit(claim, quote), [source]),
                          ([], ["unsupported_claim: " + claim]))
 
+    def test_english_multi_group_length_is_one_whole_measurement(self):
+        self.assert_supported("Датчик зафиксировал 17 203 426 метров",
+                              "The sensor recorded 17,203,426 meters.")
+        self.assert_supported("Датчик зафиксировал −17203426500 м",
+                              "The sensor recorded −17,203,426.5 kilometers.")
+        quote = "The measured distance was 17,203,426 kilometers."
+        # A shorter excerpt that starts just after a comma is still a substring
+        # of the page. It does not contain the full typed measurement.
+        for citation in (quote, "426 kilometers.", "203,426 kilometers."):
+            claim = "Датчик зафиксировал 426 километров"
+            self.assertFalse(preview_distance_evidence_v10(claim, audit(claim, citation), [document(quote)])[0])
+
+    def test_punctuated_or_ambiguous_suffix_does_not_supply_a_length(self):
+        for literal in ("17,20,426 meters", "1,23,426 meters", "17.203.426 meters",
+                        "17,203,426 м", "2,,426 meters", ".426 meters", "17,203,426 m/s",
+                        "1,426 meters", "01,203,426 meters", "17,203,426.5.426 meters"):
+            quote = "The measured value was " + literal
+            with self.subTest(literal=literal):
+                for n in ("426", "17203426"):
+                    claim = "Датчик зафиксировал " + n + " метров"
+                    self.assertFalse(preview_distance_evidence_v10(claim, audit(claim, quote), [document(quote)])[0])
+
     def test_paid_checker_v9_retains_the_original_findings(self):
         claim = "Перепад превысил 15 километров"
         quote = "The recorded tidal range exceeded 15 meters."

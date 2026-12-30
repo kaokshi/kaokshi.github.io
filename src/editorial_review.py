@@ -386,7 +386,10 @@ def _unit_conflict(asserted, evidence):
 
 # v10 only. Preserve v9's exact checks/complaint strings for paid corrections.
 # A whole unit is required: м is not мин, and m/s or м² is not a distance.
-_LINEAR_NUMBER = re.compile(r"(?:\d{1,3}(?:[ \u00a0\u2009\u202f]\d{3})+|\d+)(?:[.,]\d+)?(?!\d)")
+# Consume the entire punctuated number, even if malformed. Treating its
+# trailing group as a second token could turn a seven-digit length into meters.
+_LINEAR_NUMBER = re.compile(r"(?:\d{1,3}(?:[ \u00a0\u2009\u202f]\d{3})+|\d+)(?:[.,]+\d+)*(?!\d)")
+_GROUPED_EN_INTEGER = re.compile(r"-?[1-9][0-9]{0,2}(?:,[0-9]{3}){2,}(?:\.[0-9]+)?")
 _LINEAR_UNIT = re.compile(
     r"[^\S\r\n]*(?:(?P<km>км|километр(?:а|ов|ы|ам|е|ах|ом|ами)?|km|kilomet(?:er|re)s?)|"
     r"(?P<m>м|метр(?:а|ов|ы|ам|е|ах|ом|ами)?|m|met(?:er|re)s?)|"
@@ -401,7 +404,11 @@ def _linear_measurements(text):
     spans, previous = {}, None
 
     def value(number, kind, unit):
+        if unit.isascii() and _GROUPED_EN_INTEGER.fullmatch(number):
+            number = number.replace(",", "")
         number = "".join(number.split())
+        if not re.fullmatch(r"-?\d+(?:[.,]\d+)?", number):
+            return None
         # In an English excerpt, 1,000 m is ambiguous with decimal comma.
         # Require a non-ambiguous representation instead of guessing its scale.
         if unit.isascii() and re.fullmatch(r"-?[1-9]\d{0,2},\d{3}", number):
@@ -415,6 +422,9 @@ def _linear_measurements(text):
         if prefix:
             start = prefix.start()
         literal = ("-" if prefix else "") + num[0]
+        if start and text[start - 1] in ".,":
+            # No implicit leading zero or detached suffix of a longer value.
+            literal = ""
         unit = _LINEAR_UNIT.match(text, end)
         if unit:
             kind, label = unit.lastgroup, unit[unit.lastgroup]

@@ -37,7 +37,8 @@ from src.editorial_ai_check import ROOT
 from src.editorial_channels import CHANNEL_KEYS
 from src.editorial_dzen_feed import MIN_IMAGE_WIDTH, jpeg_size, publication_time, FeedContractError
 from src.editorial_length import check_length
-from src.editorial_image_provenance import image_source, image_record, audit as provenance_audit, ProvenanceError
+from src.editorial_image_provenance import (image_source, image_record, audit as provenance_audit,
+                                            require_release_rights, ProvenanceError)
 from src.editorial_memory import digest, install_new_file
 from src.editorial_manifest import delivery_hashes
 from src.editorial_plan_contract import checkpoint_record
@@ -236,15 +237,12 @@ def checked_time(value, reason="publish_at_invalid"):
         raise PublishBlocked(reason) from None
 
 
-def public_article(store, article_id, *, owner_approved=False, publish_at=None):
-    """The public article record of one private article.
+def inspect_candidate(store, article_id, *, publish_at=None):
+    """Verify the exact candidate without supplying or simulating an owner decision.
 
-    `store` must provide `read(name)` and return the bytes of a private
-    artifact. Nothing is written here: the caller decides whether the record
-    may enter the public repository.
+    The resulting draft must stay private. A caller may inspect pending rights
+    and test rendering, but cannot pass it to build.read_posts for publication.
     """
-    if owner_approved is not True:
-        raise PublishBlocked("owner_approval_missing")
     slug = slug_of(article_id)
     if publish_at is None:
         publish_at = datetime.now(timezone.utc).isoformat()
@@ -313,22 +311,42 @@ def public_article(store, article_id, *, owner_approved=False, publish_at=None):
         # publication time is the moment the owner released the article, not
         # a date far in the future that would keep it out of every feed.
         "publish_at": publish_at,
+        "status": "draft",
+        "editorial_reviewed": False,
+        "rights_reviewed": False,
+        "ai_reviewed": False,
+        "ai_checks": checks,
+        "length_exception_reason": reason,
+        "publication_authorized": False,
+        "release_hold": True,
+        "publish_source": {"article": article_id, "version": VERSION,
+                           "package_sha256": manifest.get("sha256"),
+                           "text_sha256": manifest["text_sha256"],
+                           "body_sha256": digest(body), **evidence},
+        "editorial_format": "private_pipeline_to_public_site",
+    }
+
+
+def public_article(store, article_id, *, owner_approved=False, publish_at=None):
+    """Require a separate owner decision AND image rights before creating a public record."""
+    if owner_approved is not True:
+        raise PublishBlocked("owner_approval_missing")
+    candidate = inspect_candidate(store, article_id, publish_at=publish_at)
+    try:
+        require_release_rights(candidate["image_sources"])
+    except ProvenanceError as exc:
+        raise PublishBlocked(str(exc)) from exc
+    return {
+        **candidate,
         "status": "approved",
         "editorial_reviewed": True,
         "rights_reviewed": True,
         "rights_basis": ("Private image provenance retained; recorded rights statuses "
                          "are not independent legal clearance."),
         "ai_reviewed": True,
-        "ai_checks": checks,
-        "length_exception_reason": reason,
         "publication_authorized": True,
         "release_hold": False,
         "release_mode": "owner_approved_private_publication",
-        "publish_source": {"article": article_id, "version": VERSION,
-                           "package_sha256": manifest.get("sha256"),
-                           "text_sha256": manifest["text_sha256"],
-                           "body_sha256": digest(body), **evidence},
-        "editorial_format": "private_pipeline_to_public_site",
     }
 
 

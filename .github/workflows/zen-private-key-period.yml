@@ -35,10 +35,12 @@ jobs:
           test "$(git -C baseline rev-parse HEAD)" = "0002e7ef2bc15ff69e2b45f75107ddac02ef0faf"
           test "$(git -C reviewed rev-parse HEAD)" = "$GH_SHA"
           python -I -B reviewed/tools/rss_funding_screen/test_period.py
+          python -I -B reviewed/tools/rss_funding_screen/test_project_pin.py
       - name: Verify and record only the private observation
         if: runner.debug != '1'
         env:
           REVIEWED_WORKFLOW_SHA: ${{ github.workflow_sha }}
           ROUTERAI_API_KEY: ${{ secrets.ROUTERAI_API_KEY }}
+          ZEN_PROJECT_KEY_FINGERPRINT: ${{ secrets.ZEN_PROJECT_KEY_FINGERPRINT }}
           EDITORIAL_PRIVATE_TOKEN: ${{ secrets.EDITORIAL_PRIVATE_TOKEN }}
         run: python -I -B reviewed/tools/rss_funding_screen/period.py

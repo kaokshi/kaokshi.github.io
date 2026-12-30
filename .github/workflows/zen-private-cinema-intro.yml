@@ -37,6 +37,7 @@ jobs:
           TRUSTED_WORKFLOW_SHA: ${{ github.workflow_sha }}
           EDITORIAL_PRIVATE_TOKEN: ${{ secrets.EDITORIAL_PRIVATE_TOKEN }}
           ROUTERAI_API_KEY: ${{ secrets.ROUTERAI_API_KEY }}
+          ZEN_PROJECT_KEY_FINGERPRINT: ${{ secrets.ZEN_PROJECT_KEY_FINGERPRINT }}
           ZEN_CORE_INTAKE_SECRET: ${{ secrets.ZEN_CORE_INTAKE_SECRET }}
           ZEN_CORE_CONTROL_ENDPOINT: 'https://zen-editorial-control.kvasrapr.workers.dev/internal/zen-core/control'
         run: python -B -m src.editorial_cinema_one_shot
