@@ -5,7 +5,10 @@ Only fixed server reads supply the actual order and frozen evidence. No generic
 command-line arguments/configurable endpoints, roles, operation IDs, or retries.
 """
 from contextlib import redirect_stderr, redirect_stdout
+from datetime import datetime, timezone
 from decimal import Decimal, localcontext
+from hmac import compare_digest
+from zoneinfo import ZoneInfo
 import io
 import json
 import os
@@ -78,6 +81,20 @@ def funding_room(meter):
     return min(amount(meter['creditsRub']),left)
 
 
+def _fresh(start, end):
+    # Same period boundaries as the independent read-only observation.
+    require(0 <= (end - start).total_seconds() < 120 and all(
+        start.astimezone(tz).date() == end.astimezone(tz).date()
+        for tz in (timezone.utc, ZoneInfo("Europe/Moscow"))), 'provider_observation_stale')
+
+
+def _checked_room(reading, pin):
+    observed = reading.get('keyFingerprint') if type(reading) is dict else None
+    require(type(observed) is str and re.fullmatch('[0-9a-f]{64}', observed)
+            and compare_digest(observed, pin), 'project_key_unconfirmed')
+    return funding_room(reading)
+
+
 def other_risk(c, operation):
     c.check_billing_links(); held=Decimal(0)
     for r in c.db.execute('SELECT s.id,s.main,s.reserve,b.maximum,b.evidence_sha FROM spend s LEFT JOIN '
@@ -88,7 +105,12 @@ def other_risk(c, operation):
 
 
 def run(env, *, live, frozen, meter, control, account, budget, token, router=call):
-    owner(env); cloud=CloudCore(live);tip=live.api('/git/ref/heads/main');ref=tip['object']['sha']
+    owner(env)
+    # Never learn the expected identity from this request, its bearer or a
+    # dispatch parameter. A missing independent project pin is a free stop.
+    pin = env.get('ZEN_PROJECT_KEY_FINGERPRINT')
+    require(type(pin) is str and re.fullmatch('[0-9a-f]{64}', pin), 'project_key_unconfirmed')
+    cloud=CloudCore(live);tip=live.api('/git/ref/heads/main');ref=tip['object']['sha']
     require(tip['ref']=='refs/heads/main' and tip['object']['type']=='commit' and re.fullmatch('[a-f0-9]{40}',ref))
     archive=frozen(ref); require(archive.branch==ref and live.branch=='main');cache={}
     def read_at(commit,name):
@@ -106,13 +128,17 @@ def run(env, *, live, frozen, meter, control, account, budget, token, router=cal
     def current_price():return quote(body,router('/models',token,limit=8000000,exact_numbers=True)['data'])
     bound=current_price(); job=art.split('/')[0]
     def clear():require(control(job,'autonomous')==b.mode_revision,'control_mode_changed')
-    def funds():return funding_room(meter(token))
+    def funds():
+        started_at = datetime.now(timezone.utc)
+        room = _checked_room(meter(token), pin)
+        _fresh(started_at, datetime.now(timezone.utc))
+        return room, started_at
     def policy(c, rev):
         snap=budget(); bb=snap['budget']; require(snap['source']=='private_ledger_and_live_owner_policy' and snap['ledgerRevision']==rev
             and bb['day']==c.day() and bb['timezone']=='Europe/Moscow' and bb['overrun'] is False and bb['rollingOverrun'] is False)
         c.main=amount(bb['mainDailyRub']); c.rolling_cap=amount(bb['rollingCapRub']);require(1<=c.main<=10000 and c.rolling_cap==30*c.main)
         require(c.budget(c.day())['mainRemainingRub']==bb['mainRemainingRub'] and amount(bb['mainRemainingRub'])>=bound,'insufficient_day_room')
-    clear();room=funds()
+    clear();room,first_read=funds()
     def preflight(c):
         require(c.article_work(art)[1]=='edit' and not c.checked_spend(op)); policy(c,ledger_sha)
         require(other_risk(c,op)+bound<=room,'insufficient_provider_room')
@@ -124,13 +150,14 @@ def run(env, *, live, frozen, meter, control, account, budget, token, router=cal
             and live.read(prefix+'requests/'+STEP+'.generation.json')==(None,None),'revision_already_claimed')
     # Atomic create, not immutable(): a collision, including identical content,
     # or an ambiguous write NEVER grants permission to call the model.
+    _fresh(first_read, datetime.now(timezone.utc))
     require(live.write(claim_name,claim,None)==blob_sha(claim));require(live.read(claim_name)==(claim,blob_sha(claim)))
     def reserve(c):
         preflight(c);c.reserve_call(op,art,'edit','required_correction',bound)
     cloud.access(reserve,change=True,expected_revision=ledger_sha);account('claim',job,op,None)
     # Use the shared exclusive account lock, not a channel-only lock: no new
     # partner spend between the final rate/headroom check and dispatch.
-    clear(); require(current_price()<=bound,'tariff_changed');room=funds()
+    clear(); require(current_price()<=bound,'tariff_changed');room,final_read=funds()
     def last(c):
         row=c.checked_spend(op);require(row and row['actual'] is None and amount(row['main'])+amount(row['reserve'])==bound
             and c.article_work(art)[1]=='edit' and other_risk(c,op)+bound<=room,'funding_or_scope_changed')
@@ -146,6 +173,8 @@ def run(env, *, live, frozen, meter, control, account, budget, token, router=cal
         require(generation is None and re.fullmatch(r'rai-[a-zA-Z0-9_-]{1,180}',g));generation=g
         live.immutable(name+'.generation.json',json_bytes({'schema':'zen-core/provider-generation-v1','operation':op,
                    'model':MODEL,'fingerprint':fp,'generationId':g}))
+    _fresh(final_read, datetime.now(timezone.utc))
+    _fresh(first_read, datetime.now(timezone.utc))
     started=monotonic(); answer=router(PATH,token,body,limit=350000,timeout=180,exact_numbers=True,on_generation_id=observed)
     proof=reply_proof(op,MODEL,fp,answer,generation)
     response=json.dumps({'fingerprint':fp,'answer':answer,'transport_seconds':round(monotonic()-started,3),**proof},
@@ -175,12 +204,12 @@ def cli():
         # Never expose private inputs, errors from provider bodies or financial data in Action logs.
         with redirect_stdout(io.StringIO()),redirect_stderr(io.StringIO()):
             owner(os.environ);pt=os.environ['EDITORIAL_PRIVATE_TOKEN'];live=GitHubStore(pt)
-            from tools.rss_funding_screen.period import collect
-            run(os.environ,live=live,frozen=lambda r:GitHubStore(pt,r),meter=collect,control=configured_guard(),
+            from tools.rss_funding_screen.period import collect_observation
+            run(os.environ,live=live,frozen=lambda r:GitHubStore(pt,r),meter=collect_observation,control=configured_guard(),
                 account=configured_account(),budget=lambda:read_data(live,'get_budget',os.environ['ZEN_CORE_INTAKE_SECRET']),
                 token=os.environ['ROUTERAI_API_KEY'])
     except Exception as exc:
-        known={'provider_period_unconfirmed','revision_quote_over_cap','tariff_unverified','tariff_changed',
+        known={'project_key_unconfirmed','provider_observation_stale','provider_period_unconfirmed','revision_quote_over_cap','tariff_unverified','tariff_changed',
                'unbounded_charge','insufficient_provider_room','insufficient_day_room','resume_ledger_changed',
                'revision_already_claimed','owner_dispatch_required','blocked_revision_basis_unverified',
                'control_blocked','control_mode_changed','account_claim_rejected','account_gate_unavailable',
